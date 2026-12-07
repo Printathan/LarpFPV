@@ -1,11 +1,14 @@
 # LarpFPV
 
-An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp) 1.2.2. Fly a
+An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp). Fly a
 simulated quad with your EdgeTX radio or a gamepad (Xbox, PlayStation): a real Betaflight flight controller (via
 [libfpv](https://github.com/hammerill/libfpv)), analog or digital video, Betaflight's own OSD, prop
 and motor sound, and the Betaflight Configurator for tuning, rates and switches.
 
 No trainer, no patched game files: Larp loads the mod from its `mods` folder.
+
+**Tested with:** Larp v1.2.2, v1.2.3 and v1.2.4, and the latest CNF release (12/05/2026), the
+build Larp is forked from.
 
 ## Install
 
