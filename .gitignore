@@ -1,0 +1,23 @@
+# Build output
+target/
+build/
+dist/
+
+# Local copies: upstream sources, the Larp test install, downloaded tools
+refs/
+sandbox/
+tools/dl/
+tools/haxe/
+
+# Runtime files the mod writes
+*.log
+*.trace
+larpfpv.ini
+
+# Never commit signing keys (zrox/keys/update.pub is public and fine)
+*.key
+*.pem
+*.pdb
+
+# Machine-specific tool paths
+tools/env.local.ps1

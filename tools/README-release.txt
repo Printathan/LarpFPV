@@ -1,0 +1,33 @@
+LarpFPV v0.1 - FPV drone mod for Larp 1.2.2
+
+INSTALL (close the game first; nothing in the game folder is changed)
+Any of these works:
+  A. Copy the "Larp" folder from this zip into the folder that holds your Larp folder
+     (the one with series-x.cmd in it) and say yes to merging folders.
+  B. Copy the "mods" folder from this zip's Larp folder into your Larp folder.
+  C. If you already have a Larp\mods folder with other mods, copy LarpFPV.dll and the
+     LarpFPV folder (keep everything inside it) into it. Your other mods stay as they are.
+
+You should end up with:
+  Larp\mods\LarpFPV.dll
+  Larp\mods\LarpFPV\fpvhost.dll
+  Larp\mods\LarpFPV\libfpv.dll
+  Larp\mods\LarpFPV\mods\larp_fpv.dll
+
+Then start the game with Larp as usual.
+
+CONTROLS
+  F6  start / stop flying
+  F5  flip the drone upright
+  F8  options menu (arrows to choose and change, Enter to open, F8 or Backspace to close)
+  Fly with an EdgeTX radio plugged in by USB (joystick mode). Set your arm switch and flight
+  modes in Betaflight's Modes tab: F8 menu > Betaflight Configurator > Enter.
+
+UNINSTALL
+  Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
+
+Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
+shared with other libfpv games in %APPDATA%\libfpv.
+
+LICENSE
+  GPL-3.0 (uses libfpv, Betaflight and the Z-ROX SDK). See the licenses folder.

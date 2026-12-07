@@ -1,0 +1,21 @@
+diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
+index 5426546b0..39934396c 100644
+--- a/src/main/msp/msp.c
++++ b/src/main/msp/msp.c
+@@ -3627,13 +3627,13 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP,
+                 disableRunawayTakeoff = sbufReadU8(src);
+             }
+             if (command) {
+-#ifndef SIMULATOR_BUILD // In simulator mode we can safely arm with MSP link.
+-                mspArmingDisableByDescriptor(srcDesc);
++                /* LarpFPV: like a real flight controller, no arming while the Configurator is
++                 * connected (Betaflight refuses to save while armed). Upstream skips this in
++                 * SIMULATOR_BUILD (where the per-port bookkeeping is not built). */
+                 setArmingDisabled(ARMING_DISABLED_MSP);
+                 if (ARMING_FLAG(ARMED)) {
+                     disarm(DISARM_REASON_ARMING_DISABLED);
+                 }
+-#endif
+ #ifdef USE_RUNAWAY_TAKEOFF
+                 runawayTakeoffTemporaryDisable(false);
+ #endif

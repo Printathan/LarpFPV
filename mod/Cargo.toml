@@ -1,0 +1,28 @@
+﻿[package]
+name = "larp-fpv"
+description = "LarpFPV: FPV drone mod (Z-ROX mod image linked into the game by LarpFPV.dll)."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "larp_fpv"
+crate-type = ["cdylib"]
+
+[dependencies]
+zrox = { path = "../zrox/crates/zrox", features = ["short-camera-handoff"] }
+zrox-rt = { path = "../zrox/crates/zrox-rt" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true

@@ -1,0 +1,1286 @@
+/* fpvhost.dll: runs libfpv for LarpFPV.
+ *
+ * LarpFPV.dll (the loader) calls fpvhost_start() once while Larp starts. That starts one thread
+ * of our own, which owns everything libfpv: it initialises libfpv, creates and removes the drone
+ * when the in-game mod asks, ticks it about 500 times a second and writes the drone's camera
+ * straight into the game's script camera object. The game draws whatever that object holds at
+ * its next frame, so the picture lags the simulation by at most ~2 ms plus the game's own frame,
+ * and no game code ever runs on our thread (game code expects the game's own threads).
+ *
+ * The in-game mod (a Z-ROX mod, game thread, ~30 calls a second) talks to us only through the
+ * FpvBridge struct below: plain memory, no calls. Its Rust twin is in mod/src/bridge.rs.
+ */
+#include <winsock2.h>
+#include <windows.h>
+#include <shellapi.h>
+#include <mmreg.h>
+#include <immintrin.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "libfpv.h"
+
+#define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
+#define BRIDGE_VERSION 5u
+#define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
+#define SIGNAL_BYTES 5
+#define MAX_PLANES 48
+#define MAX_OPTIONS 16
+#define OSD_CELLS (FPV_OSD_ROWS * FPV_OSD_COLS)
+
+/* A surface one of the game's line probes hit: valid as a flat disc of `radius` around `point`
+ * (probes are a few tens of degrees apart, so a hit stands for the area around it). */
+typedef struct WorldPlane {
+    float point[3];
+    float normal[3];   /* unit, facing where the probe came from */
+    float radius;
+    uint32_t object;   /* 0 the map, else what was hit (for impacts later) */
+} WorldPlane;
+
+enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3 };
+enum { STATE_STARTING = 0, STATE_READY = 1, STATE_FLYING = 2, STATE_FAILED = -1 };
+
+typedef struct FpvBridge {
+    uint32_t magic, version;
+    /* mod -> host: fill the command fields, then increment `request`. */
+    volatile LONG request;
+    volatile LONG done;       /* host: the last request handled */
+    uint32_t command;         /* CMD_* */
+    float spawn[3];           /* game coords, where the bottom of the frame rests */
+    float heading;            /* radians about +Z, 0 = facing +Y */
+    float ground;             /* height of the flat test ground */
+    /* The script camera object to write (0 = none). The mod sets it to 0, then waits while
+     * `writing` is 1, before it lets the game destroy the camera. */
+    volatile int64_t camera;
+    volatile LONG writing;
+    /* host -> mod */
+    volatile LONG state;      /* STATE_* */
+    volatile LONG writes;     /* camera writes so far */
+    float position[3];
+    float speed_kmh;
+    uint32_t armed;
+    char message[160];
+    float velocity[3];        /* host -> mod, game units / s */
+    /* mod -> host, the world around the drone as the game's line probes found it. The mod makes
+     * `world_seq` odd while it writes and even when done; the host copies only a whole set. */
+    volatile LONG world_seq;
+    float water;              /* water surface height under the drone, if has_water */
+    uint32_t has_water;
+    uint32_t plane_count;
+    uint32_t world_pad;
+    WorldPlane planes[MAX_PLANES];
+    /* host -> mod, for the OSD */
+    float cell_voltage;       /* average per cell, under load */
+    float throttle;           /* average motor command 0..1 */
+    /* mod -> host, the menu: fill opt_index and opt_delta (+1 next value, -1 previous, 0 the
+     * row's action), then increment opt_request. */
+    volatile LONG opt_request;
+    volatile LONG opt_done;
+    int32_t opt_index;
+    int32_t opt_delta;
+    /* host -> mod, the menu's rows. menu_seq is odd while the host writes them. */
+    volatile LONG menu_seq;
+    uint32_t opt_count;
+    int32_t opt_values[MAX_OPTIONS];
+    char opt_labels[MAX_OPTIONS][24];
+    char opt_texts[MAX_OPTIONS][40];
+    char configurator[64];    /* "ws://localhost:5761", or "" when the server is off */
+    /* host -> mod, Betaflight's OSD as character codes of its font; odd while written. */
+    volatile LONG osd_seq;
+    uint32_t osd_rows;
+    uint8_t osd[OSD_CELLS];
+    /* mod -> host: the character's feet, for hearing the drone from the character. */
+    float pilot[3];
+    uint32_t pilot_valid;
+    uint32_t flags;           /* host -> mod: fpv_drone_flags of the last frame */
+    float video_noise;        /* host -> mod: the analog link's noise, 0 perfect .. 1 unwatchable */
+    /* host -> mod, the analog signal of the last field, per line (libfpv's video feed); odd
+     * while written. video_lines: SIGNAL_BYTES per line, see publish_signal. */
+    volatile LONG video_seq;
+    uint32_t video_line_count;   /* lines in video_lines: the picture's, then the blanking */
+    uint32_t video_picture_lines;
+    float video_roll;            /* 0 locked, else the fraction of the frame the picture rolled */
+    uint8_t video_lines[MAX_SIGNAL_LINES * SIGNAL_BYTES];
+} FpvBridge;
+
+_Static_assert(offsetof(FpvBridge, camera) == 40, "bridge layout");
+_Static_assert(offsetof(FpvBridge, writing) == 48, "bridge layout");
+_Static_assert(offsetof(FpvBridge, message) == 80, "bridge layout");
+_Static_assert(offsetof(FpvBridge, world_seq) == 252, "bridge layout");
+_Static_assert(offsetof(FpvBridge, planes) == 272, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_request) == 1816, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_values) == 1840, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 1904, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 2288, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 2928, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 2992, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 3000, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 3480, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 3504, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 3520, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+
+/* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
+ * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
+enum { CAM_RIGHT = 0x20, CAM_FORWARD = 0x30, CAM_UP = 0x40, CAM_POS = 0x50, CAM_FOV = 0x70 };
+/* Positions are stored as a remainder inside a 32 m sector plus the sector index (two int16s
+ * in the w lane), exactly as the game's own setter does it. */
+static const float SECTOR = 32.0f;
+/* Per second: v' = -k v under water (the player asked for twice the first 0.6). */
+static const float WATER_DRAG = 1.2f;
+static const float SURFACE_MARGIN = 0.06f;
+
+static FpvBridge g_bridge;
+static FILE *g_log;
+static char g_data_dir[MAX_PATH * 3];
+static fpv_drone *g_drone;
+static float g_ground;
+
+/* Called from libfpv's threads too: one fputs per line keeps lines whole. */
+static void logf_(const char *fmt, ...) {
+    if (!g_log) return;
+    char line[1024];
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    int n = snprintf(line, sizeof line, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line + n, sizeof line - n - 1, fmt, ap);
+    va_end(ap);
+    strcat(line, "\n");
+    fputs(line, g_log);
+    fflush(g_log);
+}
+
+static void set_message(const char *text) {
+    strncpy(g_bridge.message, text, sizeof g_bridge.message - 1);
+    g_bridge.message[sizeof g_bridge.message - 1] = 0;
+}
+
+static void on_libfpv_log(void *user, fpv_log_level level, const char *message) {
+    (void)user;
+    logf_("libfpv[%d] %s", (int)level, message);
+}
+
+/* The host thread's copy of the world the mod last published. */
+static WorldPlane g_planes[MAX_PLANES];
+static uint32_t g_plane_count;
+static int g_have_world;   /* the mod has published at least one set since the spawn */
+static float g_water;
+static int g_has_water;
+static uint32_t g_world_sets;
+
+static float dot3(const float a[3], const float b[3]) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/* Copies the mod's latest set of planes if it is whole (not mid-write). */
+static void read_world(void) {
+    LONG s1 = g_bridge.world_seq;
+    if (s1 & 1) return;
+    MemoryBarrier();
+    uint32_t n = g_bridge.plane_count;
+    if (n > MAX_PLANES) n = MAX_PLANES;
+    static WorldPlane copy[MAX_PLANES];
+    memcpy(copy, (const void *)g_bridge.planes, n * sizeof(WorldPlane));
+    float water = g_bridge.water;
+    int has_water = g_bridge.has_water != 0;
+    MemoryBarrier();
+    if (g_bridge.world_seq != s1 || s1 == 0) return;
+    static LONG last;
+    if (s1 == last && g_have_world) return;
+    last = s1;
+    memcpy(g_planes, copy, n * sizeof(WorldPlane));
+    g_plane_count = n;
+    g_water = water;
+    g_has_water = has_water;
+    g_have_world = 1;
+    g_world_sets++;
+}
+
+/* libfpv's rays, answered from the planes: the nearest disc the ray enters within max_distance.
+ * Before the mod's first set arrives, a flat floor at the spawn ground keeps the drone up. */
+static int raycast(void *user, const float o[3], const float d[3], float max_distance, fpv_raycast_hit *hit) {
+    (void)user;
+    float best = max_distance;
+    const float *normal = NULL;
+    static const float up[3] = {0.0f, 0.0f, 1.0f};
+    uint32_t object = 0;
+    if (!g_have_world) {
+        if (d[2] < -1e-4f) {
+            float t = (o[2] - g_ground) / -d[2];
+            if (t < 0.0f) t = 0.0f;
+            if (t <= best) {
+                best = t;
+                normal = up;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < g_plane_count; i++) {
+        const WorldPlane *p = &g_planes[i];
+        float facing = dot3(d, p->normal);
+        if (facing > -1e-4f) continue; /* the ray runs along it or away from it */
+        float rel[3] = {o[0] - p->point[0], o[1] - p->point[1], o[2] - p->point[2]};
+        /* Surfaces count as a few centimetres proud of where the probe found them: the game's
+         * collision mesh sits a little inside what it draws, and the camera is at the front. */
+        float height = dot3(rel, p->normal) - SURFACE_MARGIN;
+        if (height < -0.5f) continue; /* well behind it: the other side of that surface */
+        float t = height > 0.0f ? height / -facing : 0.0f;
+        if (t > best) continue;
+        float q[3] = {rel[0] + d[0] * t, rel[1] + d[1] * t, rel[2] + d[2] * t};
+        if (dot3(q, q) > p->radius * p->radius) continue;
+        best = t;
+        normal = p->normal;
+        object = p->object;
+    }
+    if (!normal) return 0;
+    hit->distance = best;
+    memcpy(hit->normal, normal, sizeof hit->normal);
+    hit->material = 0;
+    hit->object_id = object;
+    return 1;
+}
+
+/* Rotates v by the unit quaternion q (x, y, z, w). */
+static void rotate(const float q[4], const float v[3], float out[3]) {
+    float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+    float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+    float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+    out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
+    out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
+    out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+}
+
+/* Water is not solid: under the surface the drone is held back by a light drag (about 30 %
+ * off its top speed at 0.6, doubled since) that never stops it flying. No prop damage, by the player's choice. */
+static void apply_water(const fpv_frame *f, float dt) {
+    static int was_in;
+    if (!g_has_water || dt <= 0.0f || dt > 0.1f) {
+        was_in = 0;
+        return;
+    }
+    int in = f->position[2] < g_water;
+    if (in != was_in) {
+        logf_("drone %s the water (surface %.2f, drone %.2f)", in ? "went into" : "came out of", g_water, f->position[2]);
+        was_in = in;
+    }
+    if (in) {
+        float k = 1.0f - expf(-WATER_DRAG * dt);
+        float dv[3] = {-f->velocity[0] * k, -f->velocity[1] * k, -f->velocity[2] * k};
+        fpv_drone_push(g_drone, dv, 0);
+    }
+}
+
+static void store_row(uintptr_t cam, int offset, const float v[3]) {
+    float *p = (float *)(cam + offset);
+    __m128 row = _mm_set_ps(p[3], v[2], v[1], v[0]); /* keep the game's w */
+    _mm_store_ps(p, row);
+}
+
+static void store_position(uintptr_t cam, const float pos[3]) {
+    float out[4];
+    int16_t sector[2];
+    for (int i = 0; i < 2; i++) {
+        float s = truncf(pos[i] * (1.0f / SECTOR));
+        sector[i] = (int16_t)s;
+        out[i] = pos[i] - s * SECTOR;
+    }
+    out[2] = pos[2];
+    memcpy(&out[3], sector, 4);
+    _mm_store_ps((float *)(cam + CAM_POS), _mm_loadu_ps(out));
+}
+
+static int finite3(const float v[3]) {
+    return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
+
+/* Writes the drone camera into the game's camera object, unless the mod has let go of it. */
+static void write_camera(const fpv_camera *c, uintptr_t expected_vtable) {
+    InterlockedExchange(&g_bridge.writing, 1);
+    uintptr_t cam = (uintptr_t)InterlockedCompareExchange64((volatile LONG64 *)&g_bridge.camera, 0, 0);
+    if (cam && *(volatile uintptr_t *)cam == expected_vtable && finite3(c->position) && finite3(c->forward)) {
+        store_row(cam, CAM_RIGHT, c->right);
+        store_row(cam, CAM_FORWARD, c->forward);
+        store_row(cam, CAM_UP, c->up);
+        store_position(cam, c->position);
+        float fov = c->fov_y_degrees;
+        if (fov < 1.0f) fov = 1.0f;
+        if (fov > 150.0f) fov = 150.0f;
+        *(volatile float *)(cam + CAM_FOV) = fov;
+        InterlockedIncrement(&g_bridge.writes);
+    }
+    InterlockedExchange(&g_bridge.writing, 0);
+}
+
+/* Motor sound: libfpv mixes it; we play it through waveOut, 48 kHz stereo float, in 10 ms
+ * buffers (about 40 ms queued). Silence when no drone flies. */
+enum { AUDIO_RATE = 48000, AUDIO_FRAMES = 480, AUDIO_BUFFERS = 4 };
+
+static DWORD WINAPI audio_thread(void *arg) {
+    (void)arg;
+    if (fpv_audio_configure(AUDIO_RATE, 2) != FPV_OK) {
+        logf_("audio: libfpv refused 48 kHz stereo: %s", fpv_last_error());
+        return 0;
+    }
+    WAVEFORMATEX fmt = {0};
+    fmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    fmt.nChannels = 2;
+    fmt.nSamplesPerSec = AUDIO_RATE;
+    fmt.wBitsPerSample = 32;
+    fmt.nBlockAlign = 8;
+    fmt.nAvgBytesPerSec = AUDIO_RATE * 8;
+    HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HWAVEOUT out;
+    MMRESULT r = waveOutOpen(&out, WAVE_MAPPER, &fmt, (DWORD_PTR)ev, 0, CALLBACK_EVENT);
+    if (r != MMSYSERR_NOERROR) {
+        logf_("audio: waveOutOpen failed (%u)", r);
+        return 0;
+    }
+    static float samples[AUDIO_BUFFERS][AUDIO_FRAMES * 2];
+    static WAVEHDR hdr[AUDIO_BUFFERS];
+    for (int i = 0; i < AUDIO_BUFFERS; i++) {
+        hdr[i].lpData = (LPSTR)samples[i];
+        hdr[i].dwBufferLength = sizeof samples[i];
+        waveOutPrepareHeader(out, &hdr[i], sizeof hdr[i]);
+        hdr[i].dwFlags |= WHDR_DONE;
+    }
+    logf_("audio: playing motor sound through the default device");
+    for (;;) {
+        for (int i = 0; i < AUDIO_BUFFERS; i++) {
+            if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
+            if (g_drone) fpv_audio_read(samples[i], AUDIO_FRAMES);
+            else memset(samples[i], 0, sizeof samples[i]);
+            hdr[i].dwFlags &= ~WHDR_DONE;
+            waveOutWrite(out, &hdr[i], sizeof hdr[i]);
+        }
+        WaitForSingleObject(ev, 50);
+    }
+}
+
+static void start_audio(void) {
+    HANDLE t = CreateThread(NULL, 0, audio_thread, NULL, 0, NULL);
+    if (t) {
+        SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
+        CloseHandle(t);
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Settings: the menu's options (F8 in the game), kept in <mod folder>\larpfpv.ini. libfpv keeps
+ * its own copy of some of them in its settings.json too; ours is applied over it at start.
+ * ------------------------------------------------------------------------------------------- */
+enum {
+    O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
+    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_COUNT
+};
+_Static_assert(O_COUNT <= MAX_OPTIONS, "options");
+
+typedef struct OptDesc {
+    const wchar_t *key;
+    const char *label;
+    int count, def;
+} OptDesc;
+
+static const OptDesc OPTS[O_COUNT] = {
+    {L"preset", "Drone", 1, 0},
+    {L"video", "Video", 2, 0},
+    {L"aspect", "Aspect ratio", 2, 0},
+    {L"osd", "OSD", 3, 0},
+    {L"camera_angle", "Camera angle", 14, 0},
+    {L"fov", "Field of view", 10, 0},
+    {L"rates", "Rates", 5, 0},
+    {L"throttle_expo", "Throttle expo", 5, 0},
+    {L"hear_from", "Hear the drone from", 2, 0},
+    {L"motor_volume", "Motor volume", 21, 10},
+    {L"beep_volume", "Beep volume", 21, 1},
+    {L"wind_volume", "Wind noise", 21, 1},
+    {L"props", "Props in view", 2, 0},
+    {L"signal_loss_off", "Analog signal loss", 2, 0},
+    {L"configurator", "Betaflight Configurator", 1, 0},
+};
+
+static int g_opt[O_COUNT];
+static uint32_t g_pending;      /* options waiting to be applied (bit per O_*) */
+static ULONGLONG g_pending_at;
+static wchar_t g_ini[MAX_PATH * 2];
+static const char *const RATE_NAMES[5] = {"Keep (Configurator)", "Beginner", "Betaflight default", "Freestyle", "Racing"};
+/* Betaflight "Actual" rates: centre sensitivity / 10, max rate / 10, expo in %. */
+static const int RATE_SET[5][3] = {{0, 0, 0}, {10, 45, 30}, {7, 67, 0}, {20, 75, 50}, {25, 85, 40}};
+static const char *const EXPO_NAMES[5] = {"Keep (Configurator)", "0", "0.20", "0.40", "0.60"};
+static const int EXPO_SET[5] = {0, 0, 20, 40, 60};
+static const char *const DEFAULT_PRESET = "Freestyler (5\" 6S)";
+
+static int opt_count(int i) {
+    if (i == O_PRESET) {
+        uint32_t n = fpv_preset_count();
+        return n ? (int)n : 1;
+    }
+    return OPTS[i].count;
+}
+
+static const char *preset_name(int i) {
+    return fpv_preset_count() ? fpv_preset_name((uint32_t)i) : NULL;
+}
+
+static void opt_text(int i, char *out, size_t n) {
+    int v = g_opt[i];
+    static const char *const OSD[3] = {"Betaflight", "Simple", "Off"};
+    switch (i) {
+    case O_PRESET: snprintf(out, n, "%s", preset_name(v) ? preset_name(v) : "default"); break;
+    case O_VIDEO: snprintf(out, n, "%s", v ? "Digital" : "Analog"); break;
+    case O_ASPECT: snprintf(out, n, "%s", v ? "16:9" : "4:3"); break;
+    case O_OSD: snprintf(out, n, "%s", OSD[v]); break;
+    case O_TILT:
+        if (v == 0) snprintf(out, n, "Preset");
+        else snprintf(out, n, "%d\xC2\xB0", (v - 1) * 5);
+        break;
+    case O_FOV:
+        if (v == 0) snprintf(out, n, "Preset");
+        else snprintf(out, n, "%d\xC2\xB0", 60 + v * 10);
+        break;
+    case O_RATES: snprintf(out, n, "%s", RATE_NAMES[v]); break;
+    case O_THR_EXPO: snprintf(out, n, "%s", EXPO_NAMES[v]); break;
+    case O_HEAR: snprintf(out, n, "%s", v ? "Character" : "Drone"); break;
+    case O_MOTOR_VOL:
+    case O_BEEP_VOL:
+    case O_WIND_VOL: snprintf(out, n, "%d%%", v * 10); break;
+    case O_PROPS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
+    case O_SIGNAL_LOSS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
+    case O_CONFIGURATOR: snprintf(out, n, "%s", g_bridge.configurator[0] ? g_bridge.configurator : "off"); break;
+    default: out[0] = 0;
+    }
+}
+
+static void publish_menu(void) {
+    InterlockedIncrement(&g_bridge.menu_seq); /* odd: being written */
+    MemoryBarrier();
+    g_bridge.opt_count = O_COUNT;
+    for (int i = 0; i < O_COUNT; i++) {
+        g_bridge.opt_values[i] = g_opt[i];
+        snprintf(g_bridge.opt_labels[i], sizeof g_bridge.opt_labels[i], "%s", OPTS[i].label);
+        opt_text(i, g_bridge.opt_texts[i], sizeof g_bridge.opt_texts[i]);
+    }
+    MemoryBarrier();
+    InterlockedIncrement(&g_bridge.menu_seq); /* even: whole */
+}
+
+static void cli(const char *commands) {
+    char *out = NULL;
+    fpv_result r = fpv_cli_exec(commands, &out);
+    char first[80];
+    snprintf(first, sizeof first, "%s", commands);
+    char *nl = strchr(first, '\n');
+    if (nl) *nl = 0;
+    if (r == FPV_OK) logf_("betaflight cli \"%s...\": ok", first);
+    else logf_("betaflight cli \"%s...\" failed: %s (is Configurator connected in CLI mode?)", first, fpv_last_error());
+    if (out) fpv_free(out);
+}
+
+/* Applies option i to libfpv. `changed`: the player just changed it (rates and expo are written
+ * into Betaflight only then; Betaflight keeps them itself). */
+static void apply_option(int i, int changed) {
+    int v = g_opt[i];
+    char cmd[512];
+    switch (i) {
+    case O_PRESET:
+        if (changed && g_drone && preset_name(v)) {
+            fpv_result r = fpv_drone_set_preset(g_drone, preset_name(v));
+            logf_("preset \"%s\": %s", preset_name(v), r == FPV_OK ? "ok" : fpv_last_error());
+        }
+        break;
+    case O_FOV: fpv_camera_set_fov(v ? 60.0f + 10.0f * v : 0.0f); break;
+    case O_RATES:
+        if (changed && v) {
+            const int *s = RATE_SET[v];
+            snprintf(cmd, sizeof cmd,
+                     "set rates_type = ACTUAL\nset roll_rc_rate = %d\nset pitch_rc_rate = %d\nset yaw_rc_rate = %d\n"
+                     "set roll_srate = %d\nset pitch_srate = %d\nset yaw_srate = %d\n"
+                     "set roll_expo = %d\nset pitch_expo = %d\nset yaw_expo = %d\nsave",
+                     s[0], s[0], s[0], s[1], s[1], s[1], s[2], s[2], s[2]);
+            cli(cmd);
+        }
+        break;
+    case O_THR_EXPO:
+        if (changed && v) {
+            snprintf(cmd, sizeof cmd, "set thr_expo = %d\nsave", EXPO_SET[v]);
+            cli(cmd);
+        }
+        break;
+    case O_HEAR:
+        if (g_drone) fpv_set_view(v ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
+        break;
+    case O_MOTOR_VOL: fpv_audio_set_volume(0.1f * v); break;
+    case O_BEEP_VOL: fpv_audio_set_beep_volume(0.1f * v); break;
+    case O_WIND_VOL: fpv_audio_set_wind_noise_volume(0.1f * v); break;
+    case O_SIGNAL_LOSS: {
+        /* Drawn by the overlay from libfpv's analog signal (publish_signal); nothing to tell
+         * libfpv. Its radio link simulation (the drone losing control far away) is not offered,
+         * so keep it off, also for players whose libfpv settings had it on. */
+        fpv_rc_link_config c;
+        fpv_rc_link_config_defaults(&c);
+        c.struct_size = sizeof c;
+        fpv_rc_link_get_config(&c);
+        if (c.enabled) {
+            c.enabled = 0;
+            fpv_rc_link_set_config(&c);
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+static void save_settings(void) {
+    for (int i = 0; i < O_COUNT; i++) {
+        if (i == O_CONFIGURATOR) continue;
+        wchar_t text[128];
+        if (i == O_PRESET) {
+            const char *name = preset_name(g_opt[i]);
+            MultiByteToWideChar(CP_UTF8, 0, name ? name : "", -1, text, 128);
+        } else {
+            _snwprintf(text, 128, L"%d", g_opt[i]);
+        }
+        WritePrivateProfileStringW(L"settings", OPTS[i].key, text, g_ini);
+    }
+}
+
+static void load_settings(void) {
+    for (int i = 0; i < O_COUNT; i++) {
+        int v = (int)GetPrivateProfileIntW(L"settings", OPTS[i].key, OPTS[i].def, g_ini);
+        if (v < 0 || v >= opt_count(i)) v = OPTS[i].def;
+        g_opt[i] = v;
+    }
+    wchar_t wide[128];
+    char name[256];
+    GetPrivateProfileStringW(L"settings", L"preset", L"", wide, 128, g_ini);
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof name, NULL, NULL);
+    int found = -1, fallback = 0;
+    for (int i = 0; i < opt_count(O_PRESET); i++) {
+        const char *p = preset_name(i);
+        if (!p) break;
+        if (name[0] && strcmp(p, name) == 0) found = i;
+        if (strcmp(p, DEFAULT_PRESET) == 0) fallback = i;
+    }
+    g_opt[O_PRESET] = found >= 0 ? found : fallback;
+}
+
+/* Diagnostics: the menu opens the Betaflight app on RELAY_PORT, and this passes every byte on to
+ * libfpv's Configurator port unchanged, recording both directions in configurator.trace next to
+ * larpfpv.ini (records: 'C' app->drone or 'D' drone->app, uint32 ms, uint32 length, bytes). */
+#define RELAY_PORT 5770
+static int g_relay_port = RELAY_PORT;
+static int g_cfg_port = 5761;
+static CRITICAL_SECTION g_trace_lock;
+static FILE *g_trace;
+
+typedef struct RelayPipe {
+    SOCKET from, to;
+    char dir;
+} RelayPipe;
+
+/* The Betaflight app turns arming off when it connects (MSP_SET_ARMING_DISABLED), like on a real
+ * quad, but a closed tab never turns it back on. So once the app has gone, this opens a short
+ * connection of its own and sends "arming allowed" (MSP 99, 0, 0). */
+static int send_all(SOCKET s, const uint8_t *p, int n);
+
+static void send_arming_enable(void) {
+    Sleep(300); /* let libfpv see the app's connection close first */
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((u_short)g_cfg_port);
+    DWORD tmo = 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
+    int ok = 0;
+    if (connect(s, (struct sockaddr *)&a, sizeof a) == 0) {
+        static const char req[] =
+            "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+            "Sec-WebSocket-Protocol: binary\r\n\r\n";
+        char buf[1024];
+        int got = 0;
+        if (send_all(s, (const uint8_t *)req, (int)sizeof req - 1)) {
+            while (got < (int)sizeof buf - 1) {
+                int n = recv(s, buf + got, (int)sizeof buf - 1 - got, 0);
+                if (n <= 0) break;
+                got += n;
+                buf[got] = 0;
+                if (strstr(buf, "\r\n\r\n")) break;
+            }
+        }
+        if (strstr(buf, " 101 ")) {
+            /* masked client frame (mask 0), payload $M< len 2 cmd 99 [0 0] checksum */
+            static const uint8_t frame[] = {0x82, 0x88, 0, 0, 0, 0, '$', 'M', '<', 2, 99, 0, 0, 2 ^ 99};
+            if (send_all(s, frame, sizeof frame)) {
+                int n = recv(s, buf, sizeof buf, 0);
+                ok = n > 0;
+            }
+        }
+    }
+    closesocket(s);
+    logf_("Betaflight app gone: arming allowed again%s", ok ? "" : " (no answer)");
+}
+
+static DWORD WINAPI relay_pump(void *arg) {
+    RelayPipe *p = (RelayPipe *)arg;
+    char buf[8192];
+    for (;;) {
+        int n = recv(p->from, buf, sizeof buf, 0);
+        if (n <= 0) break;
+        EnterCriticalSection(&g_trace_lock);
+        if (g_trace) {
+            uint32_t ms = (uint32_t)GetTickCount64(), len = (uint32_t)n;
+            fputc(p->dir, g_trace);
+            fwrite(&ms, 4, 1, g_trace);
+            fwrite(&len, 4, 1, g_trace);
+            fwrite(buf, 1, (size_t)n, g_trace);
+            fflush(g_trace);
+        }
+        LeaveCriticalSection(&g_trace_lock);
+        int off = 0;
+        while (off < n) {
+            int w = send(p->to, buf + off, n - off, 0);
+            if (w <= 0) goto done;
+            off += w;
+        }
+    }
+done:
+    shutdown(p->to, SD_SEND);
+    shutdown(p->from, SD_RECEIVE);
+    if (p->dir == 'C') send_arming_enable(); /* the app side ended */
+    return 0;
+}
+
+static void trace_record(char dir, const uint8_t *data, uint32_t len) {
+    EnterCriticalSection(&g_trace_lock);
+    if (g_trace) {
+        uint32_t ms = (uint32_t)GetTickCount64();
+        fputc(dir, g_trace);
+        fwrite(&ms, 4, 1, g_trace);
+        fwrite(&len, 4, 1, g_trace);
+        if (len) fwrite(data, 1, len, g_trace);
+        fflush(g_trace);
+    }
+    LeaveCriticalSection(&g_trace_lock);
+}
+
+static int send_all(SOCKET s, const uint8_t *p, int n) {
+    while (n > 0) {
+        int w = send(s, (const char *)p, n, 0);
+        if (w <= 0) return 0;
+        p += w;
+        n -= w;
+    }
+    return 1;
+}
+
+/* Sends `n` bytes to the app as one binary websocket message (server frames are not masked). */
+static int ws_send_binary(SOCKET s, const uint8_t *p, int n) {
+    uint8_t h[4];
+    int hl;
+    h[0] = 0x82;
+    if (n < 126) { h[1] = (uint8_t)n; hl = 2; }
+    else { h[1] = 126; h[2] = (uint8_t)(n >> 8); h[3] = (uint8_t)n; hl = 4; }
+    trace_record('A', p, (uint32_t)n); /* what the app gets */
+    return send_all(s, h, hl) && send_all(s, p, n);
+}
+
+/* Length of the MSP message at the start of b (0: not complete yet, -1: not an MSP message). */
+static int msp_frame_len(const uint8_t *b, int n) {
+    if (n < 1 || b[0] != '$') return -1;
+    if (n < 2) return 0;
+    if (b[1] == 'M') {
+        if (n < 4) return 0;
+        if (b[3] == 255) {
+            if (n < 7) return 0;
+            return 8 + (b[5] | (b[6] << 8));
+        }
+        return 6 + b[3];
+    }
+    if (b[1] == 'X') {
+        if (n < 8) return 0;
+        return 9 + (b[6] | (b[7] << 8));
+    }
+    return -1;
+}
+
+/* Drone -> app. libfpv's websocket server sends each reply in pieces (often "$", "M", ">" and
+ * the rest as separate messages), and the Betaflight app drops replies that arrive in more than
+ * two pieces, retries, and gives up on the connection. So this takes the drone's frames apart and
+ * passes each MSP reply on as one message. Anything else (CLI text, control frames) goes on as
+ * it comes. */
+static DWORD WINAPI relay_down(void *arg) {
+    RelayPipe *p = (RelayPipe *)arg;
+    static const int CAP = 1 << 17;
+    uint8_t *in = (uint8_t *)malloc(CAP), *data = (uint8_t *)malloc(CAP);
+    int inlen = 0, datalen = 0, http = 1;
+    ULONGLONG data_at = 0;
+    for (;;) {
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(p->from, &rd);
+        struct timeval tv = {0, 30000};
+        int r = select(0, &rd, NULL, NULL, &tv);
+        if (r < 0) break;
+        if (r > 0) {
+            int n = recv(p->from, (char *)in + inlen, CAP - inlen, 0);
+            if (n <= 0) break;
+            trace_record(p->dir, in + inlen, (uint32_t)n);
+            inlen += n;
+        }
+        if (http) {
+            /* the upgrade answer goes on untouched */
+            for (int i = 3; i < inlen; i++) {
+                if (in[i - 3] == '\r' && in[i - 2] == '\n' && in[i - 1] == '\r' && in[i] == '\n') {
+                    if (!send_all(p->to, in, i + 1)) goto done;
+                    memmove(in, in + i + 1, (size_t)(inlen - i - 1));
+                    inlen -= i + 1;
+                    http = 0;
+                    break;
+                }
+            }
+            if (http) {
+                if (inlen == CAP) goto done;
+                continue;
+            }
+        }
+        /* whole websocket frames out of `in` */
+        for (;;) {
+            if (inlen < 2) break;
+            int op = in[0] & 0x0F, hl = 2;
+            uint64_t len = in[1] & 0x7F;
+            int masked = (in[1] & 0x80) != 0;
+            if (len == 126) { if (inlen < 4) break; len = ((uint64_t)in[2] << 8) | in[3]; hl = 4; }
+            else if (len == 127) { if (inlen < 10) break; len = 0; for (int k = 2; k < 10; k++) len = (len << 8) | in[k]; hl = 10; }
+            if (masked) hl += 4;
+            if (len > (uint64_t)(CAP / 2) || (uint64_t)inlen < hl + len) {
+                if (len > (uint64_t)(CAP / 2)) goto done;
+                break;
+            }
+            int total = hl + (int)len;
+            if (op == 0 || op == 1 || op == 2) {
+                uint8_t *pl = in + hl;
+                if (masked) for (int k = 0; k < (int)len; k++) pl[k] ^= in[hl - 4 + (k & 3)];
+                if (datalen + (int)len > CAP) goto done;
+                memcpy(data + datalen, pl, len);
+                datalen += (int)len;
+                data_at = GetTickCount64();
+            } else {
+                if (!send_all(p->to, in, total)) goto done; /* close, ping, pong */
+            }
+            memmove(in, in + total, (size_t)(inlen - total));
+            inlen -= total;
+        }
+        /* complete MSP replies out of `data`, each as one message */
+        while (datalen > 0) {
+            int f = msp_frame_len(data, datalen);
+            int send_n;
+            if (f > 0 && f <= datalen) send_n = f;
+            else if (f < 0) {
+                /* not MSP (CLI text): up to the next '$' */
+                send_n = 1;
+                while (send_n < datalen && data[send_n] != '$') send_n++;
+            } else if (GetTickCount64() - data_at > 200) send_n = datalen; /* a stalled piece */
+            else break;
+            if (!ws_send_binary(p->to, data, send_n)) goto done;
+            memmove(data, data + send_n, (size_t)(datalen - send_n));
+            datalen -= send_n;
+        }
+    }
+done:
+    shutdown(p->to, SD_SEND);
+    shutdown(p->from, SD_RECEIVE);
+    free(in);
+    free(data);
+    return 0;
+}
+
+static DWORD WINAPI relay_thread(void *arg) {
+    (void)arg;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((u_short)g_relay_port);
+    if (ls == INVALID_SOCKET || bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, 4) != 0) {
+        logf_("configurator relay: cannot listen on %d (%d)", g_relay_port, WSAGetLastError());
+        return 0;
+    }
+    logf_("configurator relay on %d, recording to configurator.trace", g_relay_port);
+    for (;;) {
+        SOCKET c = accept(ls, NULL, NULL);
+        if (c == INVALID_SOCKET) break;
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        struct sockaddr_in b = a;
+        b.sin_port = htons((u_short)g_cfg_port);
+        if (s == INVALID_SOCKET || connect(s, (struct sockaddr *)&b, sizeof b) != 0) {
+            logf_("configurator relay: cannot reach libfpv on %d (%d)", g_cfg_port, WSAGetLastError());
+            closesocket(c);
+            if (s != INVALID_SOCKET) closesocket(s);
+            continue;
+        }
+        int one = 1;
+        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+        EnterCriticalSection(&g_trace_lock);
+        if (g_trace) {
+            uint32_t ms = (uint32_t)GetTickCount64(), len = 0;
+            fputc('N', g_trace); /* a new connection */
+            fwrite(&ms, 4, 1, g_trace);
+            fwrite(&len, 4, 1, g_trace);
+            fflush(g_trace);
+        }
+        LeaveCriticalSection(&g_trace_lock);
+        RelayPipe *up = (RelayPipe *)malloc(sizeof *up), *down = (RelayPipe *)malloc(sizeof *down);
+        up->from = c; up->to = s; up->dir = 'C';
+        down->from = s; down->to = c; down->dir = 'D';
+        HANDLE t1 = CreateThread(NULL, 0, relay_pump, up, 0, NULL);
+        HANDLE t2 = CreateThread(NULL, 0, relay_down, down, 0, NULL);
+        /* sockets and pipes are left to the process: a handful per session, for diagnostics */
+        if (t1) CloseHandle(t1);
+        if (t2) CloseHandle(t2);
+    }
+    return 0;
+}
+
+static void start_relay(void) {
+    InitializeCriticalSection(&g_trace_lock);
+    wchar_t path[MAX_PATH * 2];
+    wcscpy(path, g_ini);
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (slash) wcscpy(slash + 1, L"configurator.trace");
+    g_trace = _wfopen(path, L"wb");
+    HANDLE t = CreateThread(NULL, 0, relay_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}
+
+/* Changes option i by one step (delta 0: the row's action). */
+static void change_option(int i, int delta) {
+    if (i < 0 || i >= O_COUNT) return;
+    if (i == O_CONFIGURATOR) {
+        if (delta == 0) {
+            /* The Betaflight app connects by itself when the page is opened with ?connect=. */
+            fpv_configurator_info info;
+            memset(&info, 0, sizeof info);
+            info.struct_size = sizeof info;
+            int ok = fpv_configurator_get_info(&info) == FPV_OK;
+            if (ok && info.client_count > 0) {
+                /* A second app tab on the same drone fights the first one over every save. */
+                logf_("Betaflight app already connected (%d); not opening another", info.client_count);
+                return;
+            }
+            g_cfg_port = ok && info.port ? info.port : 5761;
+            int port = g_relay_port; /* through the recording relay, for now */
+            wchar_t url[128];
+            _snwprintf(url, 128, L"https://app.betaflight.com/?connect=ws%%3A%%2F%%2Flocalhost%%3A%d", port);
+            HINSTANCE r = ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+            logf_("opened Betaflight Configurator in the browser (%lld)", (long long)(intptr_t)r);
+        }
+        return;
+    }
+    if (delta == 0) delta = 1;
+    int n = opt_count(i);
+    g_opt[i] = ((g_opt[i] + delta) % n + n) % n;
+    char text[64];
+    opt_text(i, text, sizeof text);
+    logf_("option %s: %s", OPTS[i].label, text);
+    if (i == O_PRESET || i == O_RATES || i == O_THR_EXPO) {
+        /* Switching quads reboots Betaflight and rates are written into it: wait until the
+         * player stops on a value, so stepping through the list writes nothing on the way. */
+        g_pending |= 1u << i;
+        g_pending_at = GetTickCount64() + 1200;
+    } else {
+        apply_option(i, 1);
+    }
+    save_settings();
+    publish_menu();
+}
+
+static void apply_pending(void) {
+    if (!g_pending || GetTickCount64() < g_pending_at) return;
+    for (int i = 0; i < O_COUNT; i++)
+        if (g_pending & (1u << i)) apply_option(i, 1);
+    g_pending = 0;
+}
+
+/* Shows the elements the player asked for (average cell voltage, speed, altitude) along the
+ * bottom of Betaflight's OSD once, if none of them is on yet. After that the OSD is the
+ * player's, in Betaflight Configurator's OSD tab. */
+static void seed_osd(void) {
+    if (GetPrivateProfileIntW(L"settings", L"osd_seeded", 0, g_ini)) return;
+    static const char *const names[3] = {"osd_avg_cell_voltage_pos", "osd_gps_speed_pos", "osd_altitude_pos"};
+    char *out = NULL;
+    if (fpv_cli_exec("get osd_avg_cell_voltage_pos\nget osd_gps_speed_pos\nget osd_altitude_pos", &out) != FPV_OK) {
+        logf_("osd: could not read Betaflight's OSD layout: %s", fpv_last_error());
+        return;
+    }
+    int visible = 0;
+    for (int i = 0; i < 3 && out; i++) {
+        const char *at = strstr(out, names[i]);
+        const char *eq = at ? strchr(at, '=') : NULL;
+        if (eq && (atoi(eq + 1) & 0x800)) visible = 1;
+    }
+    if (out) fpv_free(out);
+    if (!visible) {
+        /* Row 12 (the last row an NTSC OSD shows), columns 1, 12 and 23; 0x800 = shown. */
+        cli("set osd_avg_cell_voltage_pos = 2433\nset osd_gps_speed_pos = 2444\nset osd_altitude_pos = 2455\nsave");
+        logf_("osd: turned on average cell voltage, speed and altitude");
+    }
+    WritePrivateProfileStringW(L"settings", L"osd_seeded", L"1", g_ini);
+}
+
+/* Betaflight refuses to save (MSP_EEPROM_WRITE) while the drone is armed, and the app shows no
+ * error for it: a radio with its arm switch on made every Configurator save vanish. So while the
+ * app is connected the drone is held disarmed, like a real quad on the Configurator's USB: libfpv
+ * gets idle channels (throttle low, every switch off) in place of the radio. */
+static int g_cfg_clients;
+
+static void hold_disarmed(void) {
+    /* Arming itself is blocked by Betaflight while the app is connected (the app sends
+     * MSP_SET_ARMING_DISABLED; libfpv is patched to honour it, see send_arming_enable), so the
+     * radio stays live: sticks and switches show in the app, only arming is refused. */
+    static int connected;
+    if ((g_cfg_clients > 0) != connected) {
+        connected = g_cfg_clients > 0;
+        logf_(connected ? "Betaflight app connected: arming blocked until it closes" : "Betaflight app closed");
+    }
+}
+
+/* Keeps the Configurator address in the menu current. */
+static void refresh_configurator(void) {
+    fpv_configurator_info info;
+    memset(&info, 0, sizeof info);
+    info.struct_size = sizeof info;
+    char text[64] = "";
+    int ok = fpv_configurator_get_info(&info) == FPV_OK;
+    g_cfg_clients = ok ? info.client_count : 0;
+    if (ok && info.enabled && info.url[0])
+        snprintf(text, sizeof text, "%s%s", info.url, info.client_count > 0 ? " (connected)" : "");
+    if (strcmp(text, g_bridge.configurator) != 0) {
+        memcpy(g_bridge.configurator, text, sizeof g_bridge.configurator);
+        publish_menu();
+    }
+}
+
+/* The camera angle the player chose instead of the preset's: the drone's own axes, tilted up. */
+static void tilt_camera(const fpv_frame *f, fpv_camera *c) {
+    static const float F0[3] = {0.0f, 1.0f, 0.0f}, U0[3] = {0.0f, 0.0f, 1.0f}, R0[3] = {1.0f, 0.0f, 0.0f};
+    float F[3], U[3], R[3];
+    rotate(f->rotation, F0, F);
+    rotate(f->rotation, U0, U);
+    rotate(f->rotation, R0, R);
+    static int logged;
+    if (!logged) {
+        logged = 1;
+        float deg = atan2f(dot3(c->forward, U), dot3(c->forward, F)) * 57.29578f;
+        logf_("camera: the preset's uptilt measures %.1f deg (right axis agreement %.3f)", deg, dot3(c->right, R));
+    }
+    if (g_opt[O_TILT] == 0) return;
+    float t = (float)(g_opt[O_TILT] - 1) * 5.0f * 0.01745329f;
+    float ct = cosf(t), st = sinf(t);
+    for (int k = 0; k < 3; k++) {
+        c->forward[k] = ct * F[k] + st * U[k];
+        c->up[k] = -st * F[k] + ct * U[k];
+        c->right[k] = R[k];
+    }
+}
+
+static void publish_osd(const fpv_frame *f) {
+    static uint32_t last = 0xFFFFFFFFu;
+    if (f->osd_revision == last) return;
+    last = f->osd_revision;
+    InterlockedIncrement(&g_bridge.osd_seq);
+    MemoryBarrier();
+    memcpy(g_bridge.osd, f->osd, OSD_CELLS);
+    uint32_t rows = f->video_feed.osd_rows;
+    g_bridge.osd_rows = rows >= 1 && rows <= FPV_OSD_ROWS ? rows : FPV_OSD_ROWS;
+    MemoryBarrier();
+    InterlockedIncrement(&g_bridge.osd_seq);
+}
+
+/* The analog field libfpv computed (fpv_video_feed.lines), boiled down for the overlay to
+ * SIGNAL_BYTES per line: grain amplitude, sparkle density, picture (0 = all snow .. 255),
+ * horizontal shift (signed, 127 = a quarter of the width), luma offset (128 = none). */
+static void publish_signal(const fpv_frame *f) {
+    static uint32_t last_field = 0xFFFFFFFFu;
+    const fpv_video_feed *v = &f->video_feed;
+    uint32_t n = v->line_count;
+    if (!(v->flags & FPV_VIDEO_FEED_NOISE) || v->system == FPV_VIDEO_DIGITAL || n == 0 || g_opt[O_SIGNAL_LOSS]) {
+        if (g_bridge.video_line_count != 0) {
+            InterlockedIncrement(&g_bridge.video_seq);
+            MemoryBarrier();
+            g_bridge.video_line_count = 0;
+            MemoryBarrier();
+            InterlockedIncrement(&g_bridge.video_seq);
+        }
+        return;
+    }
+    if (v->field == last_field) return;
+    last_field = v->field;
+    if (n > MAX_SIGNAL_LINES) n = MAX_SIGNAL_LINES;
+    InterlockedIncrement(&g_bridge.video_seq);
+    MemoryBarrier();
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *t = v->lines + i * 8;
+        uint8_t *o = g_bridge.video_lines + i * SIGNAL_BYTES;
+        o[0] = t[0];                         /* grain (* 0.5) */
+        o[1] = t[1];                         /* sparkle density, cubed */
+        o[2] = t[3];                         /* picture, 0 = snow */
+        float shift = ((t[4] << 8 | t[5]) / 65535.0f) * 0.5f - 0.25f; /* of the width */
+        int s = (int)lrintf(shift * 4.0f * 127.0f);
+        o[3] = (uint8_t)(int8_t)(s < -127 ? -127 : s > 127 ? 127 : s);
+        o[4] = t[6];                         /* luma offset + 0.5 */
+    }
+    g_bridge.video_line_count = n;
+    uint32_t pic = v->raster_height / 2;     /* a field carries every other line */
+    g_bridge.video_picture_lines = pic > 0 && pic <= n ? pic : n;
+    g_bridge.video_roll = v->roll;
+    MemoryBarrier();
+    InterlockedIncrement(&g_bridge.video_seq);
+}
+
+static int init_libfpv(void) {
+    fpv_global_config cfg;
+    fpv_global_config_defaults(&cfg);
+    cfg.data_dir = g_data_dir;
+    /* The game: X east (right), Y north (forward), Z up, metres. */
+    cfg.coords.right = FPV_AXIS_POS_X;
+    cfg.coords.up = FPV_AXIS_POS_Z;
+    cfg.coords.forward = FPV_AXIS_POS_Y;
+    cfg.coords.units_per_meter = 1.0f;
+    cfg.log = on_libfpv_log;
+    cfg.log_level = FPV_LOG_INFO;
+    /* For testing beside a running game: other ports. */
+    const char *cport = getenv("FPVHOST_CONFIGURATOR_PORT"), *rport = getenv("FPVHOST_RELAY_PORT");
+    if (cport && atoi(cport) > 0) cfg.configurator_port = g_cfg_port = atoi(cport);
+    if (rport && atoi(rport) > 0) g_relay_port = atoi(rport);
+    /* We do not draw the fisheye post-process, so keep the plain field of view. */
+    cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED; /* the analog signal per line, drawn by the overlay */
+    cfg.host_name = "LarpFPV";
+    cfg.host_build = "0.1.0";
+    cfg.host_url = "";
+    fpv_result r = fpv_global_init(&cfg);
+    if (r != FPV_OK) {
+        char text[160];
+        snprintf(text, sizeof text, "libfpv did not start: %s", fpv_last_error());
+        logf_("%s", text);
+        set_message(text);
+        return 0;
+    }
+    fpv_world_set_raycast_callback(raycast, NULL);
+    /* The player's choice: nothing breaks and the battery never runs down. */
+    fpv_sim_set_options(fpv_sim_get_options() | FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
+    start_audio();
+    load_settings();
+    for (int i = 0; i < O_COUNT; i++) apply_option(i, 0);
+    seed_osd();
+    refresh_configurator();
+    start_relay();
+    publish_menu();
+    logf_("libfpv %s started, data in %s; %u presets", fpv_version_string(), g_data_dir, fpv_preset_count());
+    for (uint32_t i = 0; i < fpv_preset_count(); i++) logf_("  preset: %s", fpv_preset_name(i));
+    fpv_input_status in;
+    memset(&in, 0, sizeof in);
+    in.struct_size = sizeof in;
+    if (fpv_input_get_status(&in) == FPV_OK)
+        logf_("input: source %d, device \"%s\", %d device(s), needs setup %d", (int)in.source, in.device_name,
+              in.device_count, in.needs_setup);
+    return 1;
+}
+
+static void spawn(void) {
+    if (g_drone) {
+        fpv_drone_delete(g_drone);
+        g_drone = NULL;
+    }
+    g_ground = g_bridge.ground;
+    memcpy(g_bridge.position, g_bridge.spawn, sizeof g_bridge.position);
+    memset(g_bridge.velocity, 0, sizeof g_bridge.velocity);
+    g_have_world = 0;
+    g_plane_count = 0;
+    read_world(); /* the mod publishes the spawn's surroundings before it asks */
+    fpv_drone_desc desc;
+    fpv_drone_desc_defaults(&desc);
+    memcpy(desc.position, g_bridge.spawn, sizeof desc.position);
+    float h = g_bridge.heading * 0.5f;
+    desc.rotation[0] = 0.0f;
+    desc.rotation[1] = 0.0f;
+    desc.rotation[2] = sinf(h);
+    desc.rotation[3] = cosf(h);
+    memcpy(desc.pilot_position, g_bridge.spawn, sizeof desc.pilot_position);
+    desc.preset = preset_name(g_opt[O_PRESET]);
+    fpv_result r = fpv_drone_create(&desc, &g_drone);
+    if (r != FPV_OK) {
+        logf_("preset \"%s\" refused (%s); using the last or default preset", desc.preset, fpv_last_error());
+        desc.preset = NULL;
+        r = fpv_drone_create(&desc, &g_drone);
+    }
+    if (r != FPV_OK) {
+        char text[160];
+        snprintf(text, sizeof text, "the drone could not be created: %s", fpv_last_error());
+        logf_("%s", text);
+        set_message(text);
+        g_drone = NULL;
+        return;
+    }
+    fpv_drone_repair(g_drone); /* a full pack, which then never drains */
+    fpv_set_view(g_opt[O_HEAR] ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
+    logf_("drone spawned at (%.2f, %.2f, %.2f) heading %.3f, ground %.2f", g_bridge.spawn[0], g_bridge.spawn[1],
+          g_bridge.spawn[2], g_bridge.heading, g_ground);
+    set_message("flying");
+    InterlockedExchange(&g_bridge.state, STATE_FLYING);
+}
+
+/* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
+static void flip(void) {
+    if (!g_drone) return;
+    float at[3] = {g_bridge.position[0], g_bridge.position[1], g_bridge.position[2] + 0.3f};
+    fpv_result r = fpv_drone_reset(g_drone, at, NULL);
+    logf_("flipped upright at (%.2f, %.2f, %.2f): %s", at[0], at[1], at[2], r == FPV_OK ? "ok" : fpv_last_error());
+}
+
+static void despawn(void) {
+    if (g_drone) {
+        fpv_drone_delete(g_drone);
+        g_drone = NULL;
+        logf_("drone removed after %ld camera writes", g_bridge.writes);
+    }
+    set_message("ready");
+    InterlockedExchange(&g_bridge.state, STATE_READY);
+}
+
+static DWORD WINAPI host_thread(void *arg) {
+    (void)arg;
+    if (!init_libfpv()) {
+        InterlockedExchange(&g_bridge.state, STATE_FAILED);
+        return 0;
+    }
+    set_message("ready");
+    InterlockedExchange(&g_bridge.state, STATE_READY);
+
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timeBeginPeriod(1);
+    LARGE_INTEGER freq, last, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    static fpv_frame frame;
+    uintptr_t vtable = 0;
+    int64_t vtable_for = 0;
+    uint32_t ticks = 0, idle_ticks = 0;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for ShellExecute */
+
+    for (;;) {
+        LONG req = g_bridge.request;
+        if (req != g_bridge.done) {
+            MemoryBarrier();
+            if (g_bridge.command == CMD_SPAWN) spawn();
+            else if (g_bridge.command == CMD_DESPAWN) despawn();
+            else if (g_bridge.command == CMD_FLIP) flip();
+            InterlockedExchange(&g_bridge.done, req);
+        }
+        LONG opt = g_bridge.opt_request;
+        if (opt != g_bridge.opt_done) {
+            MemoryBarrier();
+            change_option(g_bridge.opt_index, g_bridge.opt_delta);
+            InterlockedExchange(&g_bridge.opt_done, opt);
+        }
+        apply_pending();
+        if (++idle_ticks % 100 == 0) refresh_configurator();
+        hold_disarmed();
+
+        QueryPerformanceCounter(&now);
+        float dt = (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart;
+        last = now;
+        if (g_drone) {
+            read_world();
+            frame.struct_size = sizeof frame;
+            /* The first tick after a spawn can come back before the simulation has a pose. */
+            if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK &&
+                !(frame.position[0] == 0.0f && frame.position[1] == 0.0f && frame.position[2] == 0.0f)) {
+                apply_water(&frame, dt);
+                int64_t cam = g_bridge.camera;
+                if (cam != vtable_for) {
+                    /* Remember what the object is, so a camera the game reused for something
+                     * else is never written. */
+                    vtable_for = cam;
+                    vtable = cam ? *(volatile uintptr_t *)(uintptr_t)cam : 0;
+                    logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
+                }
+                tilt_camera(&frame, &frame.camera);
+                write_camera(&frame.camera, vtable);
+                publish_osd(&frame);
+                publish_signal(&frame);
+                g_bridge.flags = frame.flags;
+                g_bridge.video_noise = g_opt[O_SIGNAL_LOSS] ? 0.0f : frame.video.noise;
+                if (g_bridge.pilot_valid && ticks % 25 == 0) {
+                    float feet[3];
+                    memcpy(feet, g_bridge.pilot, sizeof feet);
+                    if (finite3(feet)) fpv_drone_set_pilot_position(g_drone, feet);
+                }
+                memcpy(g_bridge.position, frame.position, sizeof g_bridge.position);
+                memcpy(g_bridge.velocity, frame.velocity, sizeof g_bridge.velocity);
+                g_bridge.cell_voltage = frame.battery.cell_voltage;
+                g_bridge.throttle = 0.25f * (frame.motors[0].command + frame.motors[1].command +
+                                             frame.motors[2].command + frame.motors[3].command);
+                for (uint32_t i = 0; i < frame.impact_count && i < FPV_MAX_IMPACTS; i++)
+                    if (frame.impacts[i].speed > 3.0f)
+                        logf_("impact %.1f m/s object %u", frame.impacts[i].speed, frame.impacts[i].object_id);
+                g_bridge.speed_kmh = frame.speed_kmh;
+                g_bridge.armed = (frame.flags & FPV_DRONE_ARMED) != 0;
+                if (++ticks % 2500 == 0)
+                    logf_("pos (%.1f, %.1f, %.1f) %.0f km/h armed %u, %ld writes, %u world sets, %u planes, water %d %.1f, "
+                          "disarm reason \"%s\"",
+                          frame.position[0], frame.position[1], frame.position[2], frame.speed_kmh, g_bridge.armed,
+                          g_bridge.writes, g_world_sets, g_plane_count, g_has_water, g_water, frame.arming_disable_text);
+            }
+        }
+
+        if (timer) {
+            LARGE_INTEGER due;
+            due.QuadPart = g_drone ? -20000 : -100000; /* 2 ms flying, 10 ms idle (100 ns units) */
+            SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+            WaitForSingleObject(timer, INFINITE);
+        } else {
+            Sleep(g_drone ? 2 : 10);
+        }
+    }
+}
+
+__declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
+    if (g_bridge.magic == BRIDGE_MAGIC) return &g_bridge;
+    wchar_t path[MAX_PATH * 2];
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\fpvhost.log", folder);
+    g_log = _wfopen(path, L"w");
+    _snwprintf(g_ini, MAX_PATH * 2, L"%ls\\larpfpv.ini", folder);
+    /* The folder every libfpv game shares (%APPDATA%\libfpv): the pilot's radio mapping and
+     * Betaflight tune come along from the libfpv test app and other libfpv games. */
+    if (fpv_shared_data_dir(g_data_dir, sizeof g_data_dir) != FPV_OK) {
+        _snwprintf(path, MAX_PATH * 2, L"%ls\\data", folder);
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, g_data_dir, sizeof g_data_dir, NULL, NULL);
+    }
+    g_bridge.version = BRIDGE_VERSION;
+    g_bridge.state = STATE_STARTING;
+    set_message("starting");
+    g_bridge.magic = BRIDGE_MAGIC;
+    logf_("fpvhost 0.1.0, bridge at %p", (void *)&g_bridge);
+    HANDLE t = CreateThread(NULL, 0, host_thread, NULL, 0, NULL);
+    if (!t) {
+        logf_("could not start the host thread (%lu)", GetLastError());
+        g_bridge.state = STATE_FAILED;
+        return &g_bridge;
+    }
+    SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL);
+    CloseHandle(t);
+    return &g_bridge;
+}
