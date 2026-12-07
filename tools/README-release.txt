@@ -1,4 +1,4 @@
-LarpFPV v0.1 - FPV drone mod for Larp 1.2.2
+LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2
 
 INSTALL (close the game first; nothing in the game folder is changed)
 Any of these works:
@@ -20,8 +20,16 @@ CONTROLS
   F6  start / stop flying
   F5  flip the drone upright
   F8  options menu (arrows to choose and change, Enter to open, F8 or Backspace to close)
-  Fly with an EdgeTX radio plugged in by USB (joystick mode). Set your arm switch and flight
+  Radio: an EdgeTX radio plugged in by USB (joystick mode). Set your arm switch and flight
   modes in Betaflight's Modes tab: F8 menu > Betaflight Configurator > Enter.
+
+  Gamepad (Xbox / PlayStation, no setup):
+    Left stick      throttle (up from the centre) and yaw
+    Right stick     pitch and roll
+    A / Cross       arm / disarm
+    X / Square      flight mode: Angle (self-levelling, default) / Acro
+    B / Circle      flip the drone upright
+    Y / Triangle    turtle mode on / off
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.

@@ -1,7 +1,7 @@
 # LarpFPV
 
 An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp) 1.2.2. Fly a
-simulated quad with your EdgeTX radio: a real Betaflight flight controller (via
+simulated quad with your EdgeTX radio or a gamepad (Xbox, PlayStation): a real Betaflight flight controller (via
 [libfpv](https://github.com/hammerill/libfpv)), analog or digital video, Betaflight's own OSD, prop
 and motor sound, and the Betaflight Configurator for tuning, rates and switches.
 
@@ -9,7 +9,7 @@ No trainer, no patched game files: Larp loads the mod from its `mods` folder.
 
 ## Install
 
-Download `LarpFPV-v0.1.zip` from Releases. Close the game first. Any of these works:
+Download the latest `LarpFPV-v*.zip` from Releases. Close the game first. Any of these works:
 
 1. **Merge the Larp folder:** copy the `Larp` folder from the zip into the folder that holds your
    Larp folder (the one with `series-x.cmd` in it) and say yes to merging folders.
@@ -39,9 +39,26 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 | F5 | Flip the drone upright |
 | F8 | Options menu (arrows choose and change, Enter opens, F8 or Backspace closes) |
 
+### Radio
+
 Fly with an EdgeTX radio plugged in by USB in joystick mode. Set your arm switch, turtle mode and
 flight modes in Betaflight's Modes tab: F8 menu > Betaflight Configurator > Enter. While the
 Configurator is connected the drone won't arm, like a real quad on USB.
+
+### Gamepad
+
+Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup.
+A radio is better for real FPV flying: a gamepad's throttle stick springs back to the middle.
+
+| Xbox | PlayStation | Action |
+| --- | --- | --- |
+| Left stick up | Left stick up | Throttle (centre = idle) |
+| Left stick left / right | Left stick left / right | Yaw |
+| Right stick | Right stick | Pitch and roll |
+| A | Cross | Arm / disarm |
+| X | Square | Flight mode: Angle (self-levelling, the default) / Acro |
+| B | Circle | Flip the drone upright |
+| Y | Triangle | Turtle mode (flip over after a crash) on / off |
 
 F7, F9 and F10 belong to Larp and are never used by the mod.
 
@@ -72,7 +89,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
 `tools/env.ps1` puts portable copies on PATH; say where they are in `tools/env.local.ps1` (see the comment in `env.ps1`).
 
 1. libfpv v1.5.4 with submodules into `refs/libfpv`, then apply the patches:
-   `patches/libfpv-0001-*.patch` in `refs/libfpv`, and
+   `patches/libfpv-*.patch` in `refs/libfpv`, and
    `patches/betaflight-0001-*.patch` in `refs/libfpv/third_party/betaflight`.
    Build: `cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release` then
    `cmake --build build/libfpv --parallel`.
@@ -82,7 +99,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.1`.
+5. Release zip: `tools\package.ps1 -Version 0.2`.
 
 ## License
 

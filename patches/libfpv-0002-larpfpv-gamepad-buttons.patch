@@ -1,0 +1,42 @@
+diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
+index 1a0021e..0d9b447 100644
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -360,6 +360,8 @@ static float deadband(float v, float db) {
+ 
+ // Gamepad (degraded): mode 2 sticks, throttle from the left stick where the
+ // centre is idle, A toggles arm, Y toggles turtle, ANGLE mode on (AUX2 high).
++// LarpFPV: X / Square switches between ANGLE and ACRO; B / Circle is left to
++// the game (flip upright), so no beeper on it.
+ void InputManager::mapGamepad(const RawDevice &d, float dt, float out[kChannelCount]) {
+     (void)dt;
+     const float db = 0.08f;
+@@ -374,9 +376,14 @@ void InputManager::mapGamepad(const RawDevice &d, float dt, float out[kChannelCo
+     bool turtleBtn = (d.padButtons & 8u) != 0;  // SDL_GAMEPAD_BUTTON_NORTH
+     if (turtleBtn && !m_padTurtlePrev) m_padTurtle = !m_padTurtle;
+     m_padTurtlePrev = turtleBtn;
++#if !defined(LIBFPV_KAMIKAZE)
++    bool modeBtn = (d.padButtons & 4u) != 0;  // SDL_GAMEPAD_BUTTON_WEST
++    if (modeBtn && !m_padModePrev) m_padAcro = !m_padAcro;
++    m_padModePrev = modeBtn;
++#endif
+     out[kAux1] = m_padArmed ? 1.0f : -1.0f;
+-    out[kAux2] = 1.0f;
+-    out[kAux3] = (d.padButtons & 2u) ? 1.0f : -1.0f;  // EAST = beeper
++    out[kAux2] = m_padAcro ? -1.0f : 1.0f;
++    out[kAux3] = -1.0f;
+     out[kAux4] = m_padTurtle ? 1.0f : -1.0f;
+ #if defined(LIBFPV_KAMIKAZE)
+     // WEST (X / Square) toggles the bomb arm switch, right shoulder explodes
+diff --git a/src/client/input/input.h b/src/client/input/input.h
+index ee1881a..11615d0 100644
+--- a/src/client/input/input.h
++++ b/src/client/input/input.h
+@@ -314,6 +314,7 @@ private:
+     bool m_kbTurtle = false, m_kbTurtleKeyPrev = false;
+     bool m_padArmed = false, m_padArmPrev = false;
+     bool m_padTurtle = false, m_padTurtlePrev = false;
++    bool m_padAcro = false, m_padModePrev = false;  // LarpFPV: X / Square
+ #if defined(LIBFPV_KAMIKAZE)
+     bool m_kbBomb = false, m_kbBombKeyPrev = false;
+     bool m_padBomb = false, m_padBombPrev = false;

@@ -1169,6 +1169,13 @@ static DWORD WINAPI host_thread(void *arg) {
     set_message("ready");
     InterlockedExchange(&g_bridge.state, STATE_READY);
 
+    /* B on an Xbox pad, Circle on a PlayStation one: flip upright, like F5. (libfpv's own
+     * gamepad layout is patched to leave that button free; X / Square switches flight mode.) */
+    enum { CONTROL_FLIP = 1 };
+    fpv_control_desc controls[1] = {{sizeof(fpv_control_desc), CONTROL_FLIP, "larpfpv.flip_upright", "Flip upright",
+                                     FPV_CONTROL_INSTANT, 0, FPV_GAMEPAD_EAST}};
+    if (fpv_controls_set(controls, 1) != FPV_OK) logf_("game controls: %s", fpv_last_error());
+
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timeBeginPeriod(1);
     LARGE_INTEGER freq, last, now;
@@ -1189,6 +1196,9 @@ static DWORD WINAPI host_thread(void *arg) {
             else if (g_bridge.command == CMD_FLIP) flip();
             InterlockedExchange(&g_bridge.done, req);
         }
+        uint32_t flips = 0;
+        fpv_control_poll(CONTROL_FLIP, &flips);
+        if (flips && g_drone) flip();
         LONG opt = g_bridge.opt_request;
         if (opt != g_bridge.opt_done) {
             MemoryBarrier();

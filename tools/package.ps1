@@ -1,6 +1,6 @@
 # Builds the release zip (dist\LarpFPV-v<version>.zip) from the last builds of the four DLLs.
 # Run after building libfpv, fpvhost, the loader and the mod (see README.md, "Building").
-param([string]$Version = '0.1')
+param([string]$Version = '0.2')
 $ErrorActionPreference = 'Stop'
 $top = Split-Path $PSScriptRoot
 Set-Location $top
@@ -16,7 +16,7 @@ Copy-Item LICENSE "$root\licenses\GPL-3.0.txt"
 Copy-Item refs\libfpv\LICENSE-MIT "$root\licenses\libfpv-MIT.txt"
 Copy-Item mod\movie\DejaVu-LICENSE "$root\licenses\DejaVu-LICENSE.txt"
 Copy-Item mod\movie\BFONT-README.md "$root\licenses\Betaflight-font.md"
-Copy-Item tools\README-release.txt "$root\README.txt"
+(Get-Content tools\README-release.txt -Raw).Replace('{VERSION}', $Version) | Set-Content "$root\README.txt" -Encoding utf8 -NoNewline
 
 $zip = "dist\LarpFPV-v$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Confirm:$false }
