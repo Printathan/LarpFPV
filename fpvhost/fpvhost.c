@@ -72,7 +72,9 @@ typedef struct FpvBridge {
     float water;              /* water surface height under the drone, if has_water */
     uint32_t has_water;
     uint32_t plane_count;
-    uint32_t world_pad;
+    /* The game runs: the mod's clock (QPC ms, low 32 bits, never 0) at its last tick; 0 while
+     * the game is paused. A stale value means the mod stopped running (paused scripts). */
+    volatile uint32_t game_alive;
     WorldPlane planes[MAX_PLANES];
     /* host -> mod, for the OSD */
     float cell_voltage;       /* average per cell, under load */
@@ -1212,6 +1214,18 @@ static DWORD WINAPI host_thread(void *arg) {
         QueryPerformanceCounter(&now);
         float dt = (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart;
         last = now;
+        /* The game's pause menu (or a loading screen) pauses the drone; it flies on after. */
+        if (g_drone) {
+            uint32_t alive = g_bridge.game_alive;
+            uint32_t now_ms = (uint32_t)(now.QuadPart * 1000 / freq.QuadPart);
+            int paused = alive == 0 || (uint32_t)(now_ms - alive) > 300;
+            if (paused != fpv_is_paused()) {
+                fpv_set_paused(paused);
+                logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
+            }
+        } else if (fpv_is_paused()) {
+            fpv_set_paused(0);
+        }
         if (g_drone) {
             read_world();
             frame.struct_size = sizeof frame;

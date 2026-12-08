@@ -11,10 +11,12 @@ mod bridge;
 mod camera_guard;
 mod menu;
 mod overlay;
+mod pad_block;
 mod world;
 
 use core::cell::UnsafeCell;
 
+use zrox::controls::{self, Control};
 use zrox::query::Hits;
 use zrox::{look_direction, Camera, Error, Flow, Game, Mod, Result, Rotation, Vec3};
 
@@ -27,6 +29,65 @@ const HOLD_MS: u64 = 1500;
 const FLY_KEY: i32 = 0x75;
 /// VK_F5: flip the drone upright (Larp uses F7 for its first-person view, F9 and F10; F8 is the menu).
 const FLIP_KEY: i32 = 0x74;
+/// The game counts as paused once its timer has stood still this long.
+const PAUSE_AFTER_MS: u64 = 150;
+
+/// Kept from the game during a flight (with every action on the same inputs), so the controller,
+/// keyboard and mouse don't move, turn or act with the character while the drone flies. Pause
+/// (Start / Esc) stays with the game.
+const FLY_BLOCKED: [Control; 51] = [
+    controls::MOVE_LR,
+    controls::MOVE_UD,
+    controls::LOOK_LR,
+    controls::LOOK_UD,
+    Control::named("INPUT_MOVE_UP_ONLY"),
+    Control::named("INPUT_MOVE_DOWN_ONLY"),
+    Control::named("INPUT_MOVE_LEFT_ONLY"),
+    Control::named("INPUT_MOVE_RIGHT_ONLY"),
+    controls::SPRINT,
+    controls::JUMP,
+    controls::DUCK,
+    controls::COVER,
+    controls::ENTER,
+    controls::CONTEXT,
+    Control::named("INPUT_CONTEXT_SECONDARY"),
+    controls::PHONE,
+    controls::ATTACK,
+    Control::named("INPUT_ATTACK2"),
+    controls::AIM,
+    controls::RELOAD,
+    Control::named("INPUT_MELEE_ATTACK_LIGHT"),
+    Control::named("INPUT_MELEE_ATTACK_HEAVY"),
+    Control::named("INPUT_MELEE_BLOCK"),
+    Control::named("INPUT_CLIMB"),
+    Control::named("INPUT_DIVE"),
+    Control::named("INPUT_PICKUP"),
+    Control::named("INPUT_TALK"),
+    Control::named("INPUT_NEXT_CAMERA"),
+    Control::named("INPUT_LOOK_BEHIND"),
+    Control::named("INPUT_SELECT_WEAPON"),
+    Control::named("INPUT_OPEN_WHEEL_MENU"),
+    Control::named("INPUT_CHARACTER_WHEEL"),
+    controls::VEH_ACCELERATE,
+    Control::named("INPUT_VEH_BRAKE"),
+    Control::named("INPUT_VEH_HANDBRAKE"),
+    Control::named("INPUT_VEH_EXIT"),
+    Control::named("INPUT_VEH_HORN"),
+    Control::named("INPUT_SCRIPT_RDOWN"),
+    Control::named("INPUT_SCRIPT_RRIGHT"),
+    Control::named("INPUT_SCRIPT_RLEFT"),
+    Control::named("INPUT_SCRIPT_RUP"),
+    Control::named("INPUT_SCRIPT_LB"),
+    Control::named("INPUT_SCRIPT_RB"),
+    Control::named("INPUT_SCRIPT_LT"),
+    Control::named("INPUT_SCRIPT_RT"),
+    Control::named("INPUT_SCRIPT_LS"),
+    Control::named("INPUT_SCRIPT_RS"),
+    Control::named("INPUT_SCRIPT_PAD_UP"),
+    Control::named("INPUT_SCRIPT_PAD_DOWN"),
+    Control::named("INPUT_SCRIPT_PAD_LEFT"),
+    Control::named("INPUT_SCRIPT_PAD_RIGHT"),
+];
 
 struct Flight {
     camera: Camera,
@@ -72,6 +133,7 @@ fn register(module: &mut Mod) {
         // there), so read the key from Windows, only while the game window has the focus.
         let mut was_down = false;
         let mut flip_was_down = false;
+        let (mut last_timer, mut timer_moved, mut was_paused) = (0u32, 0u64, false);
         game.every(1, move |game| {
             let focused = zrox_rt::win32::focused_window().is_some();
             let flip_down = focused && zrox_rt::win32::async_key_down(FLIP_KEY);
@@ -97,7 +159,25 @@ fn register(module: &mut Mod) {
                 }
             }
             was_down = down;
-            let altitude = if flight().is_some() { keep_flying(game) } else { None };
+            pad_block::install();
+            // The game's pause menu (and loading screens) stop the game timer: then the drone
+            // pauses and the controller goes back to the game, until the timer runs again.
+            let timer = zrox::commands::game_timer(game);
+            let now = game.now_ms();
+            if timer != last_timer {
+                last_timer = timer;
+                timer_moved = now;
+            }
+            let paused = now.saturating_sub(timer_moved) >= PAUSE_AFTER_MS;
+            if paused != was_paused && flight().is_some() {
+                zrox::log!("larp-fpv: game {}", if paused { "paused: drone paused, controller back to the game" } else { "resumed: drone flying again" });
+            }
+            was_paused = paused;
+            if let Ok(b) = bridge::get() {
+                b.set_game_running(!paused);
+            }
+            let altitude = if flight().is_some() { keep_flying(game, paused) } else { None };
+            pad_block::set(flight().is_some() && !paused);
             show_overlay(game, focused, altitude);
             Ok(Flow::Continue)
         });
@@ -182,7 +262,7 @@ fn camera_object(camera: Camera) -> usize {
 }
 
 /// Keeps the flight going; returns the drone's height above the take-off point.
-fn keep_flying(game: &Game<'_>) -> Option<f32> {
+fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     let now = game.now_ms();
     let f = flight().as_mut()?;
     if !f.camera.exists() {
@@ -190,6 +270,12 @@ fn keep_flying(game: &Game<'_>) -> Option<f32> {
         return None;
     }
     camera_guard::renew(now + HOLD_MS);
+    // The game clears a disable at its next input update, so this is renewed every call.
+    if !paused {
+        for c in FLY_BLOCKED {
+            controls::disable_with_related(game, c);
+        }
+    }
     if !game.cameras_rendering() || !f.camera.is_rendering() {
         if game.render_cameras(&f.camera, 0).is_ok() {
             f.recoveries += 1;

@@ -57,7 +57,9 @@ pub struct Bridge {
     water: f32,
     has_water: u32,
     plane_count: u32,
-    world_pad: u32,
+    /// The game runs (not paused): the mod's clock (ms, low 32 bits, never 0) at its last tick;
+    /// 0 while the game is paused. The host pauses the drone when it is 0 or goes stale.
+    game_alive: u32,
     planes: [Plane; MAX_PLANES],
     cell_voltage: f32,
     throttle: f32,
@@ -168,6 +170,13 @@ impl Bridge {
             write_volatile(addr_of_mut!((*p).command), CMD_SPAWN);
         }
         self.request.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Tells the host whether the game is running (each tick) or paused.
+    pub fn set_game_running(&self, running: bool) {
+        let v = if running { (zrox_rt::sys::now_ms() as u32) | 1 } else { 0 };
+        // SAFETY: a plain u32 the host only reads.
+        unsafe { write_volatile(addr_of_mut!((*self.raw()).game_alive), v) };
     }
 
     pub fn flip(&self) {

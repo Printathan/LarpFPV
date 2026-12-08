@@ -1,0 +1,169 @@
+//! Keeps the controller (and the keyboard and mouse, which Larp hands the game as a controller)
+//! from the character while a drone flies.
+//!
+//! The game reads its controller through GameInput, which Larp provides: every reading's
+//! `GetGamepadState` goes through one table of Larp's. That entry is swapped for ours, which asks
+//! Larp's own and then, during a flight, hands the game a controller at rest (only Menu, the pause
+//! button, gets through). The drone is not affected: libfpv reads the radio and the gamepad itself.
+//! Found at run time from the game's own import of `GameInputCreate`, so it follows Larp updates.
+
+use core::ffi::c_void;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+/// GameInput's `IGameInputReading::GetGamepadState`: slot 22 of the reading's table.
+const GAMEPAD_STATE_SLOT: usize = 22;
+/// `GameInputGamepadMenu`: the pause button (Start, Esc).
+const MENU: u32 = 0x1;
+const VK_ESCAPE: i32 = 0x1B;
+
+static BLOCKING: AtomicBool = AtomicBool::new(false);
+/// When the mod last asked for the block (ms, `sys::now_ms`): a mod that stopped running (the
+/// game paused its scripts, a loading screen) must not leave the controller blocked.
+static RENEWED: AtomicU64 = AtomicU64::new(0);
+/// How long a block lasts without being asked for again.
+const BLOCK_HOLD_MS: u64 = 250;
+static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+/// 0 not tried yet, 1 installed, 2 gave up.
+static STATE: AtomicUsize = AtomicUsize::new(0);
+static TRIES: AtomicUsize = AtomicUsize::new(0);
+/// Where the last try stopped (for the log): 1 import, 2 reading.
+static STAGE: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(C)]
+struct PadState {
+    buttons: u32,
+    left_trigger: f32,
+    right_trigger: f32,
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+}
+
+type GetGamepadState = unsafe extern "system" fn(*const c_void, *mut PadState) -> bool;
+
+unsafe extern "system" fn gamepad_state(this: *const c_void, out: *mut PadState) -> bool {
+    let original: GetGamepadState = core::mem::transmute(ORIGINAL.load(Ordering::Acquire));
+    let ok = original(this, out);
+    let fresh = zrox_rt::sys::now_ms().saturating_sub(RENEWED.load(Ordering::Relaxed)) < BLOCK_HOLD_MS;
+    if ok && !out.is_null() && BLOCKING.load(Ordering::Relaxed) && fresh {
+        // Larp stops passing the keyboard on while a controller's sticks are in use, so Esc is
+        // read from Windows too: pausing works while the sticks fly the drone.
+        let esc = zrox_rt::win32::focused_window().is_some() && zrox_rt::win32::async_key_down(VK_ESCAPE);
+        let menu = ((*out).buttons & MENU) | if esc { MENU } else { 0 };
+        out.write(PadState { buttons: menu, left_trigger: 0.0, right_trigger: 0.0, left_x: 0.0, left_y: 0.0, right_x: 0.0, right_y: 0.0 });
+    }
+    ok
+}
+
+/// Turns the block on (during a flight) or off.
+pub fn set(on: bool) {
+    BLOCKING.store(on, Ordering::Relaxed);
+    RENEWED.store(zrox_rt::sys::now_ms(), Ordering::Relaxed);
+}
+
+/// Swaps the table entry in, once; called each tick until it worked (the game may not have a
+/// reading yet in its first moments). Gives up quietly after a few hundred tries.
+pub fn install() {
+    if STATE.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let tries = TRIES.fetch_add(1, Ordering::Relaxed);
+    if tries == 300 || tries == 3000 {
+        // SAFETY: as in try_install.
+        let base = zrox::hooks::game_base();
+        zrox::log!("larp-fpv: controller block: still waiting (stage {}, game at {base:#x}, larp.exe found {})", STAGE.load(Ordering::Relaxed), unsafe { zrox_rt::win32::find_module("larp.exe") }.is_some());
+    }
+    if tries > 6000 {
+        STATE.store(2, Ordering::Relaxed);
+        // SAFETY: as in try_install.
+        let bound = unsafe { game_import("GameInputCreate") };
+        zrox::log!("larp-fpv: controller block: no GameInput reading found (GameInputCreate bound at {bound:?}); the character keeps the controller during flights");
+        return;
+    }
+    // SAFETY: reads the game's mapped PE headers and calls Larp's GameInput as the game does.
+    match unsafe { try_install() } {
+        Ok(()) => {
+            STATE.store(1, Ordering::Relaxed);
+            zrox::log!("larp-fpv: controller block ready (GameInput GetGamepadState)");
+        }
+        Err(Some(e)) => {
+            STATE.store(2, Ordering::Relaxed);
+            zrox::log!("larp-fpv: controller block: {e}");
+        }
+        Err(None) => {} // no reading yet: next tick
+    }
+}
+
+unsafe fn try_install() -> Result<(), Option<&'static str>> {
+    // Not bound yet in the first moments: next tick.
+    STAGE.store(1, Ordering::Relaxed);
+    let create = game_import("GameInputCreate").ok_or(None)?;
+    STAGE.store(2, Ordering::Relaxed);
+    let create: unsafe extern "system" fn(*mut *const *const usize) -> i32 = core::mem::transmute(create);
+    let mut input: *const *const usize = core::ptr::null();
+    if create(&mut input) < 0 || input.is_null() {
+        return Err(Some("GameInputCreate failed"));
+    }
+    let table = *input;
+    if !in_larp(*table.add(4)) {
+        return Err(Some("GameInput's table is not code"));
+    }
+    // IGameInput::GetCurrentReading(kind, device, reading): slot 4; any kind.
+    let current: unsafe extern "system" fn(*const c_void, u32, *const c_void, *mut *const *const usize) -> i32 =
+        core::mem::transmute(*table.add(4));
+    let mut reading: *const *const usize = core::ptr::null();
+    if current(input.cast(), u32::MAX, core::ptr::null(), &mut reading) < 0 || reading.is_null() {
+        return Err(None);
+    }
+    let rtable = *reading as *mut usize;
+    let release: unsafe extern "system" fn(*const c_void) -> u32 = core::mem::transmute(*rtable.add(2));
+    let slot = rtable.add(GAMEPAD_STATE_SLOT);
+    let result = patch(slot);
+    release(reading.cast());
+    result
+}
+
+unsafe fn patch(slot: *mut usize) -> Result<(), Option<&'static str>> {
+    let api = zrox_rt::win32::api().ok_or(Some("no Win32 API"))?;
+    let ours = gamepad_state as *const () as usize;
+    let current = slot.read_volatile();
+    if current == ours {
+        return Ok(());
+    }
+    if current == 0 {
+        return Err(Some("empty GetGamepadState entry"));
+    }
+    ORIGINAL.store(current, Ordering::Release);
+    let mut old = 0u32;
+    if (api.virtual_protect)(slot as *const c_void, 8, 0x04 /* PAGE_READWRITE */, &mut old) == 0 {
+        return Err(Some("VirtualProtect failed"));
+    }
+    slot.write_volatile(ours);
+    let mut unused = 0u32;
+    (api.virtual_protect)(slot as *const c_void, 8, old, &mut unused);
+    Ok(())
+}
+
+/// The game's import slot for GameInput.dll's ordinal 1 (GameInputCreate), game build 1.0.2.1 (the
+/// only build the loader links this mod into). Larp clears the import table after binding, so the
+/// slot is taken from the file's table, not looked up at run time.
+const GAMEINPUT_CREATE_IAT_RVA: u32 = 0x0679_3F10;
+
+/// Where Larp bound the game's GameInputCreate, once it has (`name` is for the log only).
+unsafe fn game_import(_name: &str) -> Option<usize> {
+    if zrox::hooks::game_base() == 0 {
+        return None;
+    }
+    let bound = (zrox_rt::link::game_addr(GAMEINPUT_CREATE_IAT_RVA) as *const usize).read_volatile();
+    // Only once bound to Larp's code (before binding it still holds the import's thunk).
+    in_larp(bound).then_some(bound)
+}
+/// Whether `addr` lies in larp.exe's image, where Larp's GameInput code and tables are.
+unsafe fn in_larp(addr: usize) -> bool {
+    let Some(base) = zrox_rt::win32::find_module("larp.exe") else { return false };
+    let base = base as usize;
+    let nt = base + (base as *const u8).add(0x3C).cast::<u32>().read_unaligned() as usize;
+    let size = ((nt + 24 + 56) as *const u32).read_unaligned() as usize; // SizeOfImage
+    addr >= base && addr < base + size
+}
