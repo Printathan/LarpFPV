@@ -482,7 +482,7 @@ static int g_opt[O_COUNT];
 static uint32_t g_pending;      /* options waiting to be applied (bit per O_*) */
 static ULONGLONG g_pending_at;
 static wchar_t g_ini[MAX_PATH * 2];
-static const char *const RATE_NAMES[5] = {"Keep (Configurator)", "Beginner", "Betaflight default", "Freestyle", "Racing"};
+static const char *const RATE_NAMES[5] = {"Keep current", "Beginner", "Betaflight default", "Freestyle", "Racing"};
 /* Betaflight "Actual" rates: centre sensitivity / 10, max rate / 10, expo in %. */
 static const int RATE_SET[5][3] = {{0, 0, 0}, {10, 45, 30}, {7, 67, 0}, {20, 75, 50}, {25, 85, 40}};
 static const char *const EXPO_NAMES[5] = {"Keep (Configurator)", "0", "0.20", "0.40", "0.60"};
@@ -1133,7 +1133,7 @@ static void publish_signal(const fpv_frame *f) {
 /* With libfpv's own window, it owns the settings it has itself (the quad, camera, rates, sound,
  * where you hear from); ours are only the ones it lacks. */
 static int host_option(int i) {
-    return !LIBFPV_MENU || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
+    return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
            i == O_SIGNAL_LOSS || i == O_CONFIGURATOR;
 }
 
@@ -1181,7 +1181,10 @@ static int init_libfpv(void) {
     }
     seed_osd();
     refresh_configurator();
-    start_relay();
+    /* libfpv's websocket now sends each reply whole (patches/betaflightext-0001), so the
+     * Configurator connects straight to the address libfpv's window shows; the recording relay
+     * is only for our own menu's link. */
+    if (!LIBFPV_MENU) start_relay();
     publish_menu();
     logf_("libfpv %s started, data in %s; %u presets", fpv_version_string(), g_data_dir, fpv_preset_count());
     for (uint32_t i = 0; i < fpv_preset_count(); i++) logf_("  preset: %s", fpv_preset_name(i));
