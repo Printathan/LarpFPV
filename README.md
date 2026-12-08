@@ -3,7 +3,8 @@
 An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp). Fly a
 simulated quad with your EdgeTX radio or a gamepad (Xbox, PlayStation): a real Betaflight flight controller (via
 [libfpv](https://github.com/hammerill/libfpv)), analog or digital video, Betaflight's own OSD, prop
-and motor sound, and the Betaflight Configurator for tuning, rates and switches.
+and motor sound, and libfpv's own settings window in the game (F8) for radio and controller setup,
+rates, tuning, the OSD layout and Betaflight's CLI.
 
 No trainer, no patched game files: Larp loads the mod from its `mods` folder.
 
@@ -40,18 +41,17 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 | --- | --- |
 | F6 | Start / stop flying |
 | F5 | Flip the drone upright |
-| F8 | Options menu (arrows choose and change, Enter opens, F8 or Backspace closes) |
+| F8 | Settings window (use the mouse; F8 or Esc closes it) |
 
 ### Radio
 
-Fly with an EdgeTX radio plugged in by USB in joystick mode. Set your arm switch, turtle mode and
-flight modes in Betaflight's Modes tab: F8 menu > Betaflight Configurator > Enter. While the
-Configurator is connected the drone won't arm, like a real quad on USB.
+Fly with an EdgeTX radio plugged in by USB in joystick mode. Set it up in F8 > Radio: the setup
+maps your sticks and switches (arm, flight modes, turtle mode) as you move them.
 
 ### Gamepad
 
-Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup.
-A radio is better for real FPV flying: a gamepad's throttle stick springs back to the middle.
+Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup;
+F8 > Radio sets it up your own way if you like. A radio is better for real FPV flying: a gamepad's throttle stick springs back to the middle.
 
 | Xbox | PlayStation | Action |
 | --- | --- | --- |
@@ -67,12 +67,24 @@ While flying, your controller, mouse and keyboard fly only the drone, not your c
 
 F7, F9 and F10 belong to Larp and are never used by the mod.
 
-## Options (F8)
+## Settings (F8)
 
-Drone preset (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv presets),
-analog or digital video, aspect ratio, OSD (Betaflight / simple / off), camera angle, field of
-view, rates, throttle expo, where you hear the drone from, volumes, sound tone (Soft takes the edge off the motors' whine), props in view, analog signal
-loss, and a link that opens the Betaflight Configurator already connected to the drone.
+F8 opens libfpv's settings window over the game; the game is held still while it is open.
+
+- **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
+  settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
+  digital video, aspect ratio, OSD style (Betaflight / simple / off), props in view, analog signal
+  loss and sound tone (Soft takes the edge off the motors' whine).
+- **Radio:** radio and controller setup.
+- **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
+  presets).
+- **Rates, Tuning, OSD, Import & CLI, Camera & sound, Controls:** Betaflight's rates and filters,
+  the OSD layout editor, a real quad's `diff` import and Betaflight's CLI, camera angle, field of
+  view, volumes and where you hear the drone from.
+- **Configurator:** Betaflight Configurator connects to `ws://localhost:5761` (app.betaflight.com,
+  Options > manual connection mode). While it is connected the drone won't arm, like a real quad on USB.
+
+Each quad starts with a LarpFPV OSD layout the first time you fly it; after that the layout is yours.
 
 The drone takes no damage and the battery never runs out. Water only slows it down.
 
@@ -81,9 +93,9 @@ The drone takes no damage and the battery never runs out. Water only slows it do
 | Part | Folder | What it does |
 | --- | --- | --- |
 | `LarpFPV.dll` | `loader/` | Loaded by Larp from `mods`; links the Z-ROX mod into the game. |
-| `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, menu keys, overlay (OSD, props, video look). |
+| `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, flight keys, overlay (OSD, props, video look), keeps the controls from the character. |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`). |
-| `fpvhost.dll` | `fpvhost/` | Runs libfpv on its own thread (about 400 Hz), writes the game camera, plays sound, owns the options, relays the Betaflight Configurator link. |
+| `fpvhost.dll` | `fpvhost/` | Runs libfpv on its own thread (about 400 Hz), writes the game camera, plays sound, draws libfpv's settings window over the game (`ui.c`), owns LarpFPV's own options. |
 | `libfpv.dll` | built from libfpv | The simulator and Betaflight SITL. |
 
 `zrox/` is the Z-ROX SDK (GPL-3.0-or-later) the mod is built on.
@@ -95,16 +107,18 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
 
 1. libfpv v1.5.4 with submodules into `refs/libfpv`, then apply the patches:
    `patches/libfpv-*.patch` in `refs/libfpv`, and
-   `patches/betaflight-0001-*.patch` in `refs/libfpv/third_party/betaflight`.
+   `patches/betaflight-0001-*.patch` in `refs/libfpv/third_party/betaflight`, and, once libfpv has
+   applied its own SimITL patches, `patches/simitl-0001-*.patch` in `refs/libfpv/third_party/SimITL`
+   (`git apply --ignore-whitespace`).
    Build: `cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release` then
    `cmake --build build/libfpv --parallel`.
 2. fpvhost:
    ```
-   gcc -O2 -Wall -Wextra -Wno-format-truncation -shared -o build\fpvhost\fpvhost.dll fpvhost\fpvhost.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -static-libgcc
+   gcc -O2 -Wall -Wextra -Wno-format-truncation -shared -o build\fpvhost\fpvhost.dll fpvhost\fpvhost.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.3`.
+5. Release zip: `tools\package.ps1 -Version 0.4`.
 
 ## License
 
