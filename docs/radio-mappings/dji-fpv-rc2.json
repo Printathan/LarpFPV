@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "preferred": "0300afe7a32c00002110000000000000",
+  "preferredName": "DJI HID Interface",
+  "devices": [
+    {
+      "guid": "0300afe7a32c00002110000000000000",
+      "name": "DJI HID Interface",
+      "complete": true,
+      "channels": [
+        {
+          "axis": 0,
+          "button": -1,
+          "inverted": false,
+          "toggle": false,
+          "switch": false,
+          "min": -1.0,
+          "center": -0.0485,
+          "max": 1.0
+        },
+        {
+          "axis": 1,
+          "button": -1,
+          "inverted": false,
+          "toggle": false,
+          "switch": false,
+          "min": -1.0,
+          "center": -0.0485,
+          "max": 1.0
+        },
+        {
+          "axis": 2,
+          "button": -1,
+          "inverted": false,
+          "toggle": false,
+          "switch": false,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        },
+        {
+          "axis": 3,
+          "button": -1,
+          "inverted": false,
+          "toggle": false,
+          "switch": false,
+          "min": -1.0,
+          "center": -0.0394,
+          "max": 1.0
+        },
+        {
+          "axis": -1,
+          "button": 7,
+          "inverted": false,
+          "toggle": false,
+          "switch": true,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        },
+        {
+          "axis": -1,
+          "button": 5,
+          "inverted": false,
+          "toggle": false,
+          "switch": true,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        },
+        {
+          "axis": -1,
+          "button": 4,
+          "inverted": false,
+          "toggle": false,
+          "switch": true,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        },
+        {
+          "axis": -1,
+          "button": 1,
+          "inverted": false,
+          "toggle": true,
+          "switch": true,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        },
+        {
+          "axis": -1,
+          "button": 0,
+          "inverted": false,
+          "toggle": false,
+          "switch": true,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        },
+        {
+          "axis": -1,
+          "button": -1,
+          "inverted": false,
+          "toggle": false,
+          "switch": false,
+          "min": -1.0,
+          "center": 0.0,
+          "max": 1.0
+        }
+      ]
+    }
+  ]
+}

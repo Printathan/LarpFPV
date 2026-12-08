@@ -48,6 +48,25 @@ Fly with an EdgeTX radio plugged in by USB in joystick mode. Set your arm switch
 flight modes in Betaflight's Modes tab: F8 menu > Betaflight Configurator > Enter. While the
 Configurator is connected the drone won't arm, like a real quad on USB.
 
+Radios that don't show as an EdgeTX joystick (DJI FPV Remote Controller 2, for example) need a
+mapping file, as LarpFPV has no radio setup screen yet. libfpv reads it once at start from
+`%APPDATA%\libfpv\radio_mappings.json`, so restart the game after changing it.
+[`docs/radio-mappings/dji-fpv-rc2.json`](docs/radio-mappings/dji-fpv-rc2.json) is a working file for
+the DJI FPV Remote Controller 2 (Windows names it "DJI HID Interface"):
+
+| Channel | DJI FPV Remote Controller 2 |
+| --- | --- |
+| Roll, pitch, throttle, yaw | Sticks (Mode 2) |
+| AUX1 | 2-position switch |
+| AUX2, AUX3 | 3-position switch (one end each) |
+| AUX4 | Start/Stop button, toggles (arm) |
+| AUX5 | Button 0, while held |
+
+Copy it there, or if you already have the file, add its `devices` entry to yours and set
+`preferred` to its `guid`. Channels use libfpv's order (roll, pitch, throttle, yaw, AUX1 to AUX6);
+each one takes a stick `axis` or a `button` (-1 for none), `inverted`, `toggle` (each press flips
+it) and `center`. Then set the modes in Betaflight's Modes tab as above.
+
 ### Gamepad
 
 Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup.
