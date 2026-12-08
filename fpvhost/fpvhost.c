@@ -320,8 +320,49 @@ static void write_camera(const fpv_camera *c, uintptr_t expected_vtable) {
 }
 
 /* Motor sound: libfpv mixes it; we play it through waveOut, 48 kHz stereo float, in 10 ms
- * buffers (about 40 ms queued). Silence when no drone flies. */
-enum { AUDIO_RATE = 48000, AUDIO_FRAMES = 480, AUDIO_BUFFERS = 4 };
+ * buffers (about 80 ms queued, so a busy moment in the game doesn't starve the device).
+ * Silence when no drone flies. */
+enum { AUDIO_RATE = 48000, AUDIO_FRAMES = 480, AUDIO_BUFFERS = 8 };
+#define MOTOR_HEADROOM 0.4f
+
+/* "Sound tone: Soft" (the default): a gentle high shelf that turns down the motors' whine and
+ * the harsh top of their buzz. Two one-pole low-passes at about 3.2 kHz; what lies above them
+ * is kept at 30%, so the sound is calmer but not muffled. */
+static volatile LONG g_soft_tone = 1;
+
+typedef struct Shaper {
+    float a[2], b[2]; /* the shelf's two low-passes, per channel */
+    float power;      /* loudness follower (mean square) */
+    float peak;       /* loudest RMS since the last report */
+} Shaper;
+
+/* Top end: a gentle compressor that only touches the loudest sound (small quads like the
+ * Air65 at full throttle). Above COMP_LEVEL (RMS) the rise is cut to a quarter, and the highs
+ * are turned down further in step, since that's where it screams. Hover and cruising sit below
+ * it and are left alone. */
+#define COMP_LEVEL 0.20f
+#define COMP_RATIO 4.0f
+
+static void shape(float *s, int frames, Shaper *st, int soft) {
+    const float k = 0.342f;      /* 1 - exp(-2*pi*3200/48000) */
+    const float attack = 1.04e-3f;  /* about 20 ms */
+    const float release = 5.2e-5f;  /* about 400 ms */
+    for (int f = 0; f < frames; f++) {
+        float l = s[f * 2], r = s[f * 2 + 1];
+        float p = 0.5f * (l * l + r * r);
+        st->power += (p > st->power ? attack : release) * (p - st->power);
+        float rms = sqrtf(st->power);
+        if (rms > st->peak) st->peak = rms;
+        float gain = rms > COMP_LEVEL ? powf(COMP_LEVEL / rms, 1.0f - 1.0f / COMP_RATIO) : 1.0f;
+        float keep = (soft ? 0.30f : 1.0f) * gain; /* share of the highs left */
+        for (int c = 0; c < 2; c++) {
+            float x = s[f * 2 + c];
+            st->a[c] += k * (x - st->a[c]);
+            st->b[c] += k * (st->a[c] - st->b[c]);
+            s[f * 2 + c] = (st->b[c] + keep * (x - st->b[c])) * gain;
+        }
+    }
+}
 
 static DWORD WINAPI audio_thread(void *arg) {
     (void)arg;
@@ -351,14 +392,39 @@ static DWORD WINAPI audio_thread(void *arg) {
         waveOutPrepareHeader(out, &hdr[i], sizeof hdr[i]);
         hdr[i].dwFlags |= WHDR_DONE;
     }
-    logf_("audio: playing motor sound through the default device");
+    logf_("audio: playing motor sound through the default device (%d ms queued)", AUDIO_BUFFERS * AUDIO_FRAMES * 1000 / AUDIO_RATE);
+    Shaper shaper = {0};
+    int primed = 0;
+    unsigned dropouts = 0, low = 0;
+    ULONGLONG reported = GetTickCount64();
     for (;;) {
+        /* A dropout: every buffer had played out before we refilled one, so the device went
+         * silent for a moment (a click or stutter). "Low": only one buffer was left. */
+        int queued = 0;
+        for (int i = 0; i < AUDIO_BUFFERS; i++)
+            if (!(hdr[i].dwFlags & WHDR_DONE)) queued++;
+        if (primed && g_drone) {
+            if (queued == 0) dropouts++;
+            else if (queued == 1) low++;
+        }
         for (int i = 0; i < AUDIO_BUFFERS; i++) {
             if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
-            if (g_drone) fpv_audio_read(samples[i], AUDIO_FRAMES);
-            else memset(samples[i], 0, sizeof samples[i]);
+            if (g_drone) {
+                fpv_audio_read(samples[i], AUDIO_FRAMES);
+                shape(samples[i], AUDIO_FRAMES, &shaper, g_soft_tone);
+            } else memset(samples[i], 0, sizeof samples[i]);
             hdr[i].dwFlags &= ~WHDR_DONE;
             waveOutWrite(out, &hdr[i], sizeof hdr[i]);
+        }
+        primed = 1;
+        ULONGLONG t = GetTickCount64();
+        if (t - reported >= 10000) {
+            if (dropouts || low) logf_("audio: %u dropouts, %u near-dropouts in the last 10 s", dropouts, low);
+            if (shaper.peak > 0.01f)
+                logf_("audio: loudest %.3f RMS in the last 10 s (compressor above %.2f)", shaper.peak, COMP_LEVEL);
+            shaper.peak = 0;
+            dropouts = low = 0;
+            reported = t;
         }
         WaitForSingleObject(ev, 50);
     }
@@ -378,7 +444,7 @@ static void start_audio(void) {
  * ------------------------------------------------------------------------------------------- */
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
-    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_COUNT
+    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -401,6 +467,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"motor_volume", "Motor volume", 21, 10},
     {L"beep_volume", "Beep volume", 21, 1},
     {L"wind_volume", "Wind noise", 21, 1},
+    {L"sound_tone", "Sound tone", 2, 0},
     {L"props", "Props in view", 2, 0},
     {L"signal_loss_off", "Analog signal loss", 2, 0},
     {L"configurator", "Betaflight Configurator", 1, 0},
@@ -451,6 +518,7 @@ static void opt_text(int i, char *out, size_t n) {
     case O_MOTOR_VOL:
     case O_BEEP_VOL:
     case O_WIND_VOL: snprintf(out, n, "%d%%", v * 10); break;
+    case O_TONE: snprintf(out, n, "%s", v ? "Natural" : "Soft"); break;
     case O_PROPS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_SIGNAL_LOSS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_CONFIGURATOR: snprintf(out, n, "%s", g_bridge.configurator[0] ? g_bridge.configurator : "off"); break;
@@ -516,7 +584,10 @@ static void apply_option(int i, int changed) {
     case O_HEAR:
         if (g_drone) fpv_set_view(v ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
         break;
-    case O_MOTOR_VOL: fpv_audio_set_volume(0.1f * v); break;
+    /* libfpv ends its mix with tanh(): at full volume full throttle drives it hard into
+     * saturation (loud, gritty, clipped). MOTOR_HEADROOM keeps 100% well below that. */
+    case O_MOTOR_VOL: fpv_audio_set_volume(MOTOR_HEADROOM * 0.1f * v); break;
+    case O_TONE: g_soft_tone = !v; break;
     case O_BEEP_VOL: fpv_audio_set_beep_volume(0.1f * v); break;
     case O_WIND_VOL: fpv_audio_set_wind_noise_volume(0.1f * v); break;
     case O_SIGNAL_LOSS: {

@@ -99,8 +99,9 @@ pub struct MenuRows {
 pub const OPT_VIDEO: usize = 1;
 pub const OPT_ASPECT: usize = 2;
 pub const OPT_OSD: usize = 3;
-pub const OPT_PROPS: usize = 12;
-pub const OPT_CONFIGURATOR: usize = 14;
+pub const OPT_TONE: usize = 12;
+pub const OPT_PROPS: usize = 13;
+pub const OPT_CONFIGURATOR: usize = 15;
 /// fpv_drone_flags: the pilot's OSD disable switch is on.
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
 

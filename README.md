@@ -63,13 +63,15 @@ A radio is better for real FPV flying: a gamepad's throttle stick springs back t
 | B | Circle | Flip the drone upright |
 | Y | Triangle | Turtle mode (flip over after a crash) on / off |
 
+While flying, your controller, mouse and keyboard fly only the drone, not your character. Start or Esc pauses the game as usual: the drone pauses with it and the controls go back to the game's menu until you unpause.
+
 F7, F9 and F10 belong to Larp and are never used by the mod.
 
 ## Options (F8)
 
 Drone preset (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv presets),
 analog or digital video, aspect ratio, OSD (Betaflight / simple / off), camera angle, field of
-view, rates, throttle expo, where you hear the drone from, volumes, props in view, analog signal
+view, rates, throttle expo, where you hear the drone from, volumes, sound tone (Soft takes the edge off the motors' whine), props in view, analog signal
 loss, and a link that opens the Betaflight Configurator already connected to the drone.
 
 The drone takes no damage and the battery never runs out. Water only slows it down.
@@ -102,7 +104,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.2`.
+5. Release zip: `tools\package.ps1 -Version 0.3`.
 
 ## License
 

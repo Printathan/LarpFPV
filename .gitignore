@@ -21,3 +21,4 @@ larpfpv.ini
 
 # Machine-specific tool paths
 tools/env.local.ps1
+sandbox-*/

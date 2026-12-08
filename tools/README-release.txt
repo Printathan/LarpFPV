@@ -1,4 +1,4 @@
-LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2
+LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.2.4
 
 INSTALL (close the game first; nothing in the game folder is changed)
 Any of these works:
@@ -30,6 +30,9 @@ CONTROLS
     X / Square      flight mode: Angle (self-levelling, default) / Acro
     B / Circle      flip the drone upright
     Y / Triangle    turtle mode on / off
+
+  While flying, your controller, mouse and keyboard fly only the drone. Start or Esc pauses
+  the game as usual: the drone pauses too and the controls go back to the game's menu.
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
