@@ -1018,6 +1018,44 @@ static void seed_osd(void) {
     WritePrivateProfileStringW(L"settings", L"osd_seeded", L"1", g_ini);
 }
 
+#include "osd_layouts.h"
+
+enum { OSD_LAYOUT_COUNT = sizeof OSD_LAYOUTS / sizeof OSD_LAYOUTS[0] };
+static unsigned char g_layout_pending[OSD_LAYOUT_COUNT]; /* the quad has no configuration yet */
+
+static void eeprom_path(const char *stem, wchar_t *out, size_t n) {
+    wchar_t dir[MAX_PATH * 2], w[64];
+    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
+    MultiByteToWideChar(CP_UTF8, 0, stem, -1, w, 64);
+    _snwprintf(out, n, L"%ls\\eeprom\\%ls.eeprom", dir, w);
+}
+
+/* Before libfpv starts: which quads have never flown on this PC (no Betaflight configuration). */
+static void note_new_quads(void) {
+    for (int i = 0; i < OSD_LAYOUT_COUNT; i++) {
+        wchar_t path[MAX_PATH * 2];
+        eeprom_path(OSD_LAYOUTS[i].eeprom, path, MAX_PATH * 2);
+        g_layout_pending[i] = GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES;
+    }
+}
+
+/* A quad's configuration was just created (its first flight): it is the one Betaflight runs now,
+ * so give it its starting OSD. */
+static void seed_new_quads(void) {
+    for (int i = 0; i < OSD_LAYOUT_COUNT; i++) {
+        if (!g_layout_pending[i]) continue;
+        wchar_t path[MAX_PATH * 2];
+        eeprom_path(OSD_LAYOUTS[i].eeprom, path, MAX_PATH * 2);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) continue;
+        char *out = NULL;
+        fpv_result r = fpv_cli_exec(OSD_LAYOUTS[i].cli, &out);
+        if (out) fpv_free(out);
+        if (r == FPV_ERROR_BUSY) continue; /* the Configurator's CLI tab is open: later */
+        g_layout_pending[i] = 0;
+        logf_("osd: %s's starting layout: %s", OSD_LAYOUTS[i].eeprom, r == FPV_OK ? "ok" : fpv_last_error());
+    }
+}
+
 /* Betaflight refuses to save (MSP_EEPROM_WRITE) while the drone is armed, and the app shows no
  * error for it: a radio with its arm switch on made every Configurator save vanish. So while the
  * app is connected the drone is held disarmed, like a real quad on the Configurator's USB: libfpv
@@ -1157,6 +1195,7 @@ static int init_libfpv(void) {
     cfg.host_name = "LarpFPV";
     cfg.host_build = "0.1.0";
     cfg.host_url = "";
+    note_new_quads();
     fpv_result r = fpv_global_init(&cfg);
     if (r != FPV_OK) {
         char text[160];
@@ -1179,7 +1218,8 @@ static int init_libfpv(void) {
         apply_option(O_WIND_VOL, 0);
         WritePrivateProfileStringW(L"settings", L"libfpv_menu_volumes", L"1", g_ini);
     }
-    seed_osd();
+    if (LIBFPV_MENU) seed_new_quads();
+    else seed_osd();
     refresh_configurator();
     /* libfpv's websocket now sends each reply whole (patches/betaflightext-0001), so the
      * Configurator connects straight to the address libfpv's window shows; the recording relay
@@ -1305,7 +1345,10 @@ static DWORD WINAPI host_thread(void *arg) {
         }
         apply_pending();
         if (LIBFPV_MENU) ui_poll_actions();
-        if (++idle_ticks % 100 == 0) refresh_configurator();
+        if (++idle_ticks % 100 == 0) {
+            refresh_configurator();
+            if (LIBFPV_MENU) seed_new_quads();
+        }
         hold_disarmed();
 
         QueryPerformanceCounter(&now);
