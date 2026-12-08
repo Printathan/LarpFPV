@@ -17,6 +17,8 @@ const MENU: u32 = 0x1;
 const VK_ESCAPE: i32 = 0x1B;
 
 static BLOCKING: AtomicBool = AtomicBool::new(false);
+/// libfpv's settings window is open: Esc and Start are its too (Esc closes it).
+static SETTINGS: AtomicBool = AtomicBool::new(false);
 /// When the mod last asked for the block (ms, `sys::now_ms`): a mod that stopped running (the
 /// game paused its scripts, a loading screen) must not leave the controller blocked.
 static RENEWED: AtomicU64 = AtomicU64::new(0);
@@ -49,16 +51,18 @@ unsafe extern "system" fn gamepad_state(this: *const c_void, out: *mut PadState)
     if ok && !out.is_null() && BLOCKING.load(Ordering::Relaxed) && fresh {
         // Larp stops passing the keyboard on while a controller's sticks are in use, so Esc is
         // read from Windows too: pausing works while the sticks fly the drone.
-        let esc = zrox_rt::win32::focused_window().is_some() && zrox_rt::win32::async_key_down(VK_ESCAPE);
-        let menu = ((*out).buttons & MENU) | if esc { MENU } else { 0 };
+        let settings = SETTINGS.load(Ordering::Relaxed);
+        let esc = !settings && zrox_rt::win32::focused_window().is_some() && zrox_rt::win32::async_key_down(VK_ESCAPE);
+        let menu = if settings { 0 } else { ((*out).buttons & MENU) | if esc { MENU } else { 0 } };
         out.write(PadState { buttons: menu, left_trigger: 0.0, right_trigger: 0.0, left_x: 0.0, left_y: 0.0, right_x: 0.0, right_y: 0.0 });
     }
     ok
 }
 
-/// Turns the block on (during a flight) or off.
-pub fn set(on: bool) {
-    BLOCKING.store(on, Ordering::Relaxed);
+/// Turns the block on (during a flight, or while libfpv's settings window is open) or off.
+pub fn set(flying: bool, settings: bool) {
+    SETTINGS.store(settings, Ordering::Relaxed);
+    BLOCKING.store(flying || settings, Ordering::Relaxed);
     RENEWED.store(zrox_rt::sys::now_ms(), Ordering::Relaxed);
 }
 

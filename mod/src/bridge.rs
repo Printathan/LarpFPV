@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 16;
@@ -85,6 +85,8 @@ pub struct Bridge {
     video_picture_lines: u32,
     video_roll: f32,
     video_lines: [u8; MAX_SIGNAL_LINES * SIGNAL_BYTES],
+    /// libfpv's settings window is open: it has the mouse and keyboard.
+    overlay_open: u32,
 }
 
 /// The menu's rows as the host published them.
@@ -121,7 +123,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, pilot) == 3480);
     assert!(core::mem::offset_of!(Bridge, video_seq) == 3504);
     assert!(core::mem::offset_of!(Bridge, video_lines) == 3520);
-    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
+    assert!(core::mem::offset_of!(Bridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
+    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 8);
 };
 
 static mut BRIDGE: usize = 0;
@@ -361,6 +364,11 @@ impl Bridge {
 
     pub fn video_noise(&self) -> f32 {
         unsafe { read_volatile(addr_of!(self.video_noise)) }
+    }
+
+    /// Whether libfpv's settings window is open (fpvhost ui.c).
+    pub fn overlay_open(&self) -> bool {
+        unsafe { read_volatile(addr_of!(self.overlay_open)) != 0 }
     }
 
     pub fn flags(&self) -> u32 {

@@ -23,7 +23,7 @@ const VK_RETURN: i32 = 0x0D;
 const VK_BACK: i32 = 0x08;
 
 /// What the arrow keys and Enter are bound to in the game, kept from it while the menu is open.
-const BLOCKED: [Control; 17] = [
+pub const BLOCKED: [Control; 17] = [
     Control::named("INPUT_FRONTEND_UP"),
     Control::named("INPUT_FRONTEND_DOWN"),
     Control::named("INPUT_FRONTEND_LEFT"),
@@ -42,6 +42,10 @@ const BLOCKED: [Control; 17] = [
     Control::named("INPUT_CONTEXT"),
     Control::named("INPUT_FRONTEND_PAUSE"),
 ];
+
+/// This build shows libfpv's own settings window on F8 instead of this menu; the rows are still
+/// read for the options the overlay draws (video look, OSD style, props).
+const OWN_MENU: bool = false;
 
 /// Indexes into `Menu::held`.
 const KEYS: [i32; 7] = [VK_F8, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK];
@@ -82,6 +86,9 @@ impl Menu {
     pub fn tick(&mut self, game: &Game<'_>, b: Option<&Bridge>, focused: bool) -> Option<View> {
         if let Some(rows) = b.and_then(|b| b.menu_rows()) {
             self.rows = rows;
+        }
+        if !OWN_MENU {
+            return None; // F8 opens libfpv's own window (fpvhost ui.c)
         }
         let now = game.now_ms();
         let mut pressed = [false; 7];

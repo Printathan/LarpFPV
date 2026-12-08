@@ -1,0 +1,495 @@
+/* ui.c: libfpv's own settings window (F8), shown over the game. Included by fpvhost.c.
+ *
+ * libfpv builds its window with Dear ImGui and hands back plain triangles (fpv_overlay_render).
+ * The game's own renderer is out of our reach, so we draw them ourselves, in software, into a
+ * transparent layered window that sits exactly over the game's picture and belongs to the game
+ * window (it stays above it and goes with it). While the window is open it takes the mouse and
+ * keyboard; the in-game mod keeps the controller and the game's controls from the character
+ * meanwhile (bridge `overlay_open`). While closed it only shows libfpv's hints, click-through.
+ *
+ * Everything here runs on one thread of its own (ui_thread). libfpv's calls are thread-safe.
+ */
+#include <windowsx.h>
+
+/* Host buttons in the window's Fly tab: the options only this mod has (the look of the video,
+ * the OSD style, ...). Their ids are UI_ACTION_BASE + the option (O_*). */
+#define UI_ACTION_BASE 0x100u
+
+typedef struct UiTexture {
+    uint64_t id;
+    uint32_t revision, w, h;
+    uint8_t *rgba; /* premultiplied */
+} UiTexture;
+
+typedef struct UiVertex {
+    float x, y, u, v;
+    float r, g, b, a; /* straight, 0..1 */
+} UiVertex;
+
+static UiTexture g_tex[2];
+static HWND g_ui, g_game;
+static int g_ui_w, g_ui_h;
+static uint32_t *g_px;     /* BGRA, premultiplied, top-down */
+static HBITMAP g_dib;
+static HDC g_dc;
+static int g_ui_interactive;
+
+static const UiTexture *ui_texture(uint64_t id) {
+    UiTexture *t = id == FPV_TEXTURE_OSD_FONT ? &g_tex[1] : &g_tex[0];
+    fpv_texture info;
+    memset(&info, 0, sizeof info);
+    if (fpv_texture_get(id, &info) != FPV_OK || !info.rgba || !info.width || !info.height) return NULL;
+    if (t->rgba && t->id == id && t->revision == info.revision && t->w == info.width && t->h == info.height) return t;
+    size_t n = (size_t)info.width * info.height;
+    uint8_t *p = (uint8_t *)realloc(t->rgba, n * 4);
+    if (!p) return NULL;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t *s = info.rgba + i * 4;
+        uint32_t a = s[3];
+        p[i * 4 + 0] = (uint8_t)((s[0] * a + 127) / 255);
+        p[i * 4 + 1] = (uint8_t)((s[1] * a + 127) / 255);
+        p[i * 4 + 2] = (uint8_t)((s[2] * a + 127) / 255);
+        p[i * 4 + 3] = (uint8_t)a;
+    }
+    t->rgba = p;
+    t->id = id;
+    t->revision = info.revision;
+    t->w = info.width;
+    t->h = info.height;
+    return t;
+}
+
+/* Bilinear, premultiplied, 0..1. */
+static void ui_sample(const UiTexture *t, float u, float v, float out[4]) {
+    float fx = u * (float)t->w - 0.5f, fy = v * (float)t->h - 0.5f;
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    float ax = fx - (float)x0, ay = fy - (float)y0;
+    int x1 = x0 + 1, y1 = y0 + 1, w = (int)t->w, h = (int)t->h;
+    x0 = x0 < 0 ? 0 : x0 >= w ? w - 1 : x0;
+    x1 = x1 < 0 ? 0 : x1 >= w ? w - 1 : x1;
+    y0 = y0 < 0 ? 0 : y0 >= h ? h - 1 : y0;
+    y1 = y1 < 0 ? 0 : y1 >= h ? h - 1 : y1;
+    const uint8_t *p00 = t->rgba + ((size_t)y0 * w + x0) * 4, *p10 = t->rgba + ((size_t)y0 * w + x1) * 4;
+    const uint8_t *p01 = t->rgba + ((size_t)y1 * w + x0) * 4, *p11 = t->rgba + ((size_t)y1 * w + x1) * 4;
+    for (int c = 0; c < 4; c++) {
+        float top = p00[c] + (p10[c] - p00[c]) * ax, bottom = p01[c] + (p11[c] - p01[c]) * ax;
+        out[c] = (top + (bottom - top) * ay) * (1.0f / 255.0f);
+    }
+}
+
+static inline void ui_blend(uint32_t *d, float r, float g, float b, float a) {
+    if (a <= 0.0f) return;
+    uint32_t px = *d;
+    float k = 1.0f - a;
+    float db = (float)(px & 0xFF), dg = (float)((px >> 8) & 0xFF), dr = (float)((px >> 16) & 0xFF),
+          da = (float)(px >> 24);
+    int ob = (int)(b * 255.0f + db * k + 0.5f), og = (int)(g * 255.0f + dg * k + 0.5f),
+        orr = (int)(r * 255.0f + dr * k + 0.5f), oa = (int)(a * 255.0f + da * k + 0.5f);
+    if (ob > 255) ob = 255;
+    if (og > 255) og = 255;
+    if (orr > 255) orr = 255;
+    if (oa > 255) oa = 255;
+    *d = (uint32_t)ob | (uint32_t)og << 8 | (uint32_t)orr << 16 | (uint32_t)oa << 24;
+}
+
+/* Whether a pixel exactly on this edge belongs to the triangle: one side's rule, so an edge two
+ * triangles share is filled once (they run along it in opposite directions). */
+static inline int ui_edge_owns(const UiVertex *p0, const UiVertex *p1) {
+    float dy = p1->y - p0->y, dx = p1->x - p0->x;
+    return dy > 0.0f || (dy == 0.0f && dx < 0.0f);
+}
+
+static inline float ui_edge(const UiVertex *p0, const UiVertex *p1, float px, float py) {
+    return (p1->x - p0->x) * (py - p0->y) - (p1->y - p0->y) * (px - p0->x);
+}
+
+static void ui_triangle(const UiVertex *a, const UiVertex *b, const UiVertex *c, const UiTexture *t, int cx0, int cy0,
+                        int cx1, int cy1) {
+    float area = ui_edge(a, b, c->x, c->y);
+    if (fabsf(area) < 1e-6f) return;
+    if (area < 0.0f) {
+        const UiVertex *s = b;
+        b = c;
+        c = s;
+        area = -area;
+    }
+    float minx = fminf(a->x, fminf(b->x, c->x)), maxx = fmaxf(a->x, fmaxf(b->x, c->x));
+    float miny = fminf(a->y, fminf(b->y, c->y)), maxy = fmaxf(a->y, fmaxf(b->y, c->y));
+    int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx), y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
+    if (x0 < cx0) x0 = cx0;
+    if (y0 < cy0) y0 = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+    if (x0 >= x1 || y0 >= y1) return;
+    int own0 = ui_edge_owns(b, c), own1 = ui_edge_owns(c, a), own2 = ui_edge_owns(a, b);
+    /* Solid: one colour, one texel (ImGui's fills use the atlas' white pixel). */
+    int solid = a->u == b->u && a->u == c->u && a->v == b->v && a->v == c->v && a->r == b->r && a->r == c->r &&
+                a->g == b->g && a->g == c->g && a->b == b->b && a->b == c->b && a->a == b->a && a->a == c->a;
+    float s[4] = {1, 1, 1, 1};
+    if (solid && t) ui_sample(t, a->u, a->v, s);
+    float inv = 1.0f / area;
+    for (int y = y0; y < y1; y++) {
+        float py = (float)y + 0.5f;
+        uint32_t *row = g_px + (size_t)y * g_ui_w;
+        for (int x = x0; x < x1; x++) {
+            float px = (float)x + 0.5f;
+            float w0 = ui_edge(b, c, px, py), w1 = ui_edge(c, a, px, py), w2 = ui_edge(a, b, px, py);
+            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+            if ((w0 == 0.0f && !own0) || (w1 == 0.0f && !own1) || (w2 == 0.0f && !own2)) continue;
+            if (solid) {
+                float al = s[3] * a->a;
+                ui_blend(row + x, s[0] * a->r * a->a, s[1] * a->g * a->a, s[2] * a->b * a->a, al);
+                continue;
+            }
+            float l0 = w0 * inv, l1 = w1 * inv, l2 = w2 * inv;
+            float r = l0 * a->r + l1 * b->r + l2 * c->r, g = l0 * a->g + l1 * b->g + l2 * c->g;
+            float bl = l0 * a->b + l1 * b->b + l2 * c->b, al = l0 * a->a + l1 * b->a + l2 * c->a;
+            float tx[4] = {1, 1, 1, 1};
+            if (t) ui_sample(t, l0 * a->u + l1 * b->u + l2 * c->u, l0 * a->v + l1 * b->v + l2 * c->v, tx);
+            ui_blend(row + x, tx[0] * r * al, tx[1] * g * al, tx[2] * bl * al, tx[3] * al);
+        }
+    }
+}
+
+static void ui_vertex(const fpv_draw_vertex *s, UiVertex *d) {
+    d->x = s->pos[0];
+    d->y = s->pos[1];
+    d->u = s->uv[0];
+    d->v = s->uv[1];
+    d->r = (float)(s->color & 0xFF) * (1.0f / 255.0f);
+    d->g = (float)((s->color >> 8) & 0xFF) * (1.0f / 255.0f);
+    d->b = (float)((s->color >> 16) & 0xFF) * (1.0f / 255.0f);
+    d->a = (float)(s->color >> 24) * (1.0f / 255.0f);
+}
+
+static void ui_draw(const fpv_draw_data *dd) {
+    for (uint32_t l = 0; l < dd->list_count; l++) {
+        const fpv_draw_list *list = &dd->lists[l];
+        for (uint32_t ci = 0; ci < list->command_count; ci++) {
+            const fpv_draw_cmd *cmd = &list->commands[ci];
+            const UiTexture *t = cmd->texture_id ? ui_texture(cmd->texture_id) : NULL;
+            int cx0 = (int)floorf(cmd->clip_rect[0]), cy0 = (int)floorf(cmd->clip_rect[1]);
+            int cx1 = (int)ceilf(cmd->clip_rect[2]), cy1 = (int)ceilf(cmd->clip_rect[3]);
+            if (cx0 < 0) cx0 = 0;
+            if (cy0 < 0) cy0 = 0;
+            if (cx1 > g_ui_w) cx1 = g_ui_w;
+            if (cy1 > g_ui_h) cy1 = g_ui_h;
+            if (cx0 >= cx1 || cy0 >= cy1) continue;
+            for (uint32_t i = 0; i + 2 < cmd->index_count; i += 3) {
+                uint32_t at = cmd->index_offset + i;
+                if (at + 2 >= list->index_count) break;
+                uint32_t i0 = list->indices[at] + cmd->vertex_offset, i1 = list->indices[at + 1] + cmd->vertex_offset,
+                         i2 = list->indices[at + 2] + cmd->vertex_offset;
+                if (i0 >= list->vertex_count || i1 >= list->vertex_count || i2 >= list->vertex_count) continue;
+                UiVertex v0, v1, v2;
+                ui_vertex(&list->vertices[i0], &v0);
+                ui_vertex(&list->vertices[i1], &v1);
+                ui_vertex(&list->vertices[i2], &v2);
+                ui_triangle(&v0, &v1, &v2, t, cx0, cy0, cx1, cy1);
+            }
+        }
+    }
+}
+
+static int ui_buffer(int w, int h) {
+    if (g_px && w == g_ui_w && h == g_ui_h) return 1;
+    if (g_dib) {
+        DeleteObject(g_dib);
+        g_dib = NULL;
+        g_px = NULL;
+    }
+    if (!g_dc) g_dc = CreateCompatibleDC(NULL);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h; /* top-down */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    g_dib = CreateDIBSection(g_dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!g_dib || !bits) {
+        logf_("settings window: no %dx%d buffer", w, h);
+        g_dib = NULL;
+        return 0;
+    }
+    SelectObject(g_dc, g_dib);
+    g_px = (uint32_t *)bits;
+    g_ui_w = w;
+    g_ui_h = h;
+    return 1;
+}
+
+static int ui_key_from_vk(WPARAM vk, LPARAM lp) {
+    int ext = (lp >> 24) & 1;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return (int)vk;
+    if (vk >= VK_F1 && vk <= VK_F12) return FPV_KEY_F1 + (int)(vk - VK_F1);
+    switch (vk) {
+    case VK_TAB: return FPV_KEY_TAB;
+    case VK_RETURN: return FPV_KEY_ENTER;
+    case VK_ESCAPE: return FPV_KEY_ESCAPE;
+    case VK_SPACE: return FPV_KEY_SPACE;
+    case VK_LEFT: return FPV_KEY_LEFT;
+    case VK_RIGHT: return FPV_KEY_RIGHT;
+    case VK_UP: return FPV_KEY_UP;
+    case VK_DOWN: return FPV_KEY_DOWN;
+    case VK_PRIOR: return FPV_KEY_PAGE_UP;
+    case VK_NEXT: return FPV_KEY_PAGE_DOWN;
+    case VK_HOME: return FPV_KEY_HOME;
+    case VK_END: return FPV_KEY_END;
+    case VK_INSERT: return FPV_KEY_INSERT;
+    case VK_DELETE: return FPV_KEY_DELETE;
+    case VK_BACK: return FPV_KEY_BACKSPACE;
+    case VK_SHIFT: return MapVirtualKeyW((UINT)((lp >> 16) & 0xFF), MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? FPV_KEY_RSHIFT : FPV_KEY_LSHIFT;
+    case VK_CONTROL: return ext ? FPV_KEY_RCTRL : FPV_KEY_LCTRL;
+    case VK_MENU: return ext ? FPV_KEY_RALT : FPV_KEY_LALT;
+    default: return 0;
+    }
+}
+
+static LRESULT CALLBACK ui_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        fpv_overlay_mouse_move((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp));
+        return 0;
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        SetCapture(h);
+        fpv_overlay_mouse_button(msg == WM_LBUTTONDOWN ? 0 : msg == WM_RBUTTONDOWN ? 1 : 2, 1);
+        return 0;
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
+        ReleaseCapture();
+        fpv_overlay_mouse_button(msg == WM_LBUTTONUP ? 0 : msg == WM_RBUTTONUP ? 1 : 2, 0);
+        return 0;
+    case WM_MOUSEWHEEL:
+        fpv_overlay_mouse_wheel(0.0f, (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA);
+        return 0;
+    case WM_MOUSEHWHEEL:
+        fpv_overlay_mouse_wheel((float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA, 0.0f);
+        return 0;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
+        int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        int key = ui_key_from_vk(wp, lp);
+        /* A held F8 or Esc repeats: only its first press toggles. */
+        if (down && (lp & (1 << 30)) && (wp == VK_F8 || wp == VK_ESCAPE)) return 0;
+        if (key) fpv_input_key(key, down);
+        if (wp == VK_F4 && (msg == WM_SYSKEYDOWN)) break; /* Alt+F4: WM_CLOSE below */
+        return 0;
+    }
+    case WM_CHAR: {
+        if (wp < 32 || wp == 127) return 0; /* Enter, Tab, Backspace... come as keys */
+        static WCHAR high;
+        WCHAR w[3] = {0};
+        if (wp >= 0xD800 && wp <= 0xDBFF) {
+            high = (WCHAR)wp;
+            return 0;
+        }
+        if (wp >= 0xDC00 && wp <= 0xDFFF && high) {
+            w[0] = high;
+            w[1] = (WCHAR)wp;
+            high = 0;
+        } else {
+            w[0] = (WCHAR)wp;
+        }
+        char u[8];
+        int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, u, sizeof u, NULL, NULL);
+        if (n > 0) fpv_overlay_text(u);
+        return 0;
+    }
+    case WM_KILLFOCUS:
+        /* Keys held while the focus leaves never come up here. */
+        fpv_input_key(FPV_KEY_LSHIFT, 0);
+        fpv_input_key(FPV_KEY_RSHIFT, 0);
+        fpv_input_key(FPV_KEY_LCTRL, 0);
+        fpv_input_key(FPV_KEY_RCTRL, 0);
+        fpv_input_key(FPV_KEY_LALT, 0);
+        fpv_input_key(FPV_KEY_RALT, 0);
+        return 0;
+    case WM_SETCURSOR:
+        SetCursor(NULL); /* libfpv draws its own cursor */
+        return TRUE;
+    case WM_MOUSEACTIVATE:
+        return g_ui_interactive ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_CLOSE:
+        fpv_overlay_set_open(0);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+typedef struct UiFind {
+    HWND best;
+    LONG area;
+} UiFind;
+
+static BOOL CALLBACK ui_find_game(HWND h, LPARAM lp) {
+    UiFind *f = (UiFind *)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || h == g_ui || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
+    RECT r;
+    if (!GetClientRect(h, &r)) return TRUE;
+    LONG area = (r.right - r.left) * (r.bottom - r.top);
+    if (area > f->area) {
+        f->area = area;
+        f->best = h;
+    }
+    return TRUE;
+}
+
+static void ui_set_interactive(int on) {
+    if (on == g_ui_interactive) return;
+    g_ui_interactive = on;
+    LONG_PTR ex = GetWindowLongPtrW(g_ui, GWL_EXSTYLE);
+    if (on) ex &= ~(LONG_PTR)(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    else ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+    SetWindowLongPtrW(g_ui, GWL_EXSTYLE, ex);
+}
+
+/* The labels of the host buttons, with the options' current values. */
+static void ui_publish_actions(void) {
+    static const int rows[] = {O_VIDEO, O_ASPECT, O_OSD, O_PROPS, O_SIGNAL_LOSS, O_TONE};
+    for (size_t k = 0; k < sizeof rows / sizeof rows[0]; k++) {
+        int i = rows[k];
+        char text[64], label[112];
+        opt_text(i, text, sizeof text);
+        snprintf(label, sizeof label, "%s: %s", OPTS[i].label, text);
+        fpv_overlay_set_action(UI_ACTION_BASE + (uint32_t)i, label);
+    }
+    fpv_overlay_set_action(UI_ACTION_BASE + O_CONFIGURATOR, "Open Betaflight Configurator in the browser");
+}
+
+/* Host thread: the clicks on our buttons. */
+static void ui_poll_actions(void) {
+    uint32_t id;
+    while ((id = fpv_overlay_poll_action()) != 0) {
+        if (id < UI_ACTION_BASE || id >= UI_ACTION_BASE + O_COUNT) continue;
+        int i = (int)(id - UI_ACTION_BASE);
+        change_option(i, i == O_CONFIGURATOR ? 0 : 1);
+        ui_publish_actions();
+    }
+}
+
+static DWORD WINAPI ui_thread(void *arg) {
+    (void)arg;
+    while (g_bridge.state == STATE_STARTING) Sleep(100);
+    if (g_bridge.state == STATE_FAILED) return 0;
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = ui_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"LarpFPVSettings";
+    if (!RegisterClassExW(&wc)) {
+        logf_("settings window: RegisterClass failed (%lu)", GetLastError());
+        return 0;
+    }
+    typedef UINT(WINAPI * GetDpiForWindowFn)(HWND);
+    GetDpiForWindowFn dpi_for = (GetDpiForWindowFn)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    LARGE_INTEGER freq, last, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    ULONGLONG next_find = 0;
+    int f8_was = 0, was_open = 0, shown = 0;
+    logf_("settings window: libfpv's own (F8)");
+    for (;;) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        ULONGLONG t = GetTickCount64();
+        if (t >= next_find || !IsWindow(g_game)) {
+            UiFind f = {NULL, 0};
+            EnumWindows(ui_find_game, (LPARAM)&f);
+            if (f.best != g_game) {
+                g_game = f.best;
+                if (g_game) logf_("settings window: over the game window %p", (void *)g_game);
+                if (g_ui && g_game) SetWindowLongPtrW(g_ui, GWLP_HWNDPARENT, (LONG_PTR)g_game);
+            }
+            next_find = t + 1000;
+        }
+        if (!g_game) {
+            MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+            continue;
+        }
+        if (!g_ui) {
+            g_ui = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                                   wc.lpszClassName, L"LarpFPV settings", WS_POPUP, 0, 0, 1, 1, g_game, NULL,
+                                   wc.hInstance, NULL);
+            if (!g_ui) {
+                logf_("settings window: CreateWindow failed (%lu)", GetLastError());
+                return 0;
+            }
+            g_ui_interactive = 0;
+        }
+        HWND fg = GetForegroundWindow();
+        /* F8 in the game opens it (libfpv toggles on its key); in our window libfpv gets the
+         * keys from the messages above. */
+        int f8 = GetAsyncKeyState(VK_F8) < 0;
+        if (f8 && !f8_was && fg == g_game) {
+            fpv_input_key(FPV_KEY_F8, 1);
+            fpv_input_key(FPV_KEY_F8, 0);
+        }
+        f8_was = f8;
+
+        int open = fpv_overlay_is_open();
+        if (open != was_open) {
+            was_open = open;
+            logf_("settings window %s", open ? "opened" : "closed");
+            ui_set_interactive(open);
+            if (open) {
+                ui_publish_actions();
+            } else if (GetForegroundWindow() == g_ui) {
+                SetForegroundWindow(g_game);
+            }
+        }
+        InterlockedExchange((volatile LONG *)&g_bridge.overlay_open, open);
+
+        RECT r;
+        POINT at = {0, 0};
+        int w = 0, h = 0;
+        if (!IsIconic(g_game) && GetClientRect(g_game, &r) && ClientToScreen(g_game, &at)) {
+            w = r.right - r.left;
+            h = r.bottom - r.top;
+        }
+        QueryPerformanceCounter(&now);
+        float dt = (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart;
+        last = now;
+        const fpv_draw_data *dd = NULL;
+        int in_front = fg == g_game || fg == g_ui;
+        if (w > 0 && h > 0) {
+            float scale = dpi_for ? (float)dpi_for(g_game) / 96.0f : 1.0f;
+            fpv_overlay_set_display((float)w, (float)h, scale > 0.0f ? scale : 1.0f);
+            dd = fpv_overlay_render(dt);
+        }
+        int show = w > 0 && h > 0 && (open || (in_front && dd && dd->total_vertex_count > 0));
+        if (show && ui_buffer(w, h)) {
+            /* Open: the game dimmed a little behind the window, and every pixel takes the clicks. */
+            uint32_t back = open ? 0x50000000u : 0u;
+            for (size_t i = 0, n = (size_t)w * h; i < n; i++) g_px[i] = back;
+            if (dd) ui_draw(dd);
+            POINT src = {0, 0};
+            SIZE size = {w, h};
+            BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            UpdateLayeredWindow(g_ui, NULL, &at, &size, g_dc, &src, 0, &bf, ULW_ALPHA);
+            if (!shown) {
+                ShowWindow(g_ui, SW_SHOWNOACTIVATE);
+                shown = 1;
+            }
+            if (open && GetForegroundWindow() != g_ui && fg == g_game) {
+                SetForegroundWindow(g_ui);
+                SetFocus(g_ui);
+            }
+        } else if (shown) {
+            ShowWindow(g_ui, SW_HIDE);
+            shown = 0;
+        }
+        MsgWaitForMultipleObjects(0, NULL, FALSE, open ? 16 : 33, QS_ALLINPUT);
+    }
+}
+
+static void start_ui(void) {
+    HANDLE t = CreateThread(NULL, 0, ui_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}

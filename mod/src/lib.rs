@@ -135,7 +135,10 @@ fn register(module: &mut Mod) {
         let mut flip_was_down = false;
         let (mut last_timer, mut timer_moved, mut was_paused) = (0u32, 0u64, false);
         game.every(1, move |game| {
-            let focused = zrox_rt::win32::focused_window().is_some();
+            // libfpv's settings window (fpvhost) is a window of this process too: while it is
+            // open the keys are its, not the game's or ours.
+            let settings_open = bridge::get().map(|b| b.overlay_open()).unwrap_or(false);
+            let focused = zrox_rt::win32::focused_window().is_some() && !settings_open;
             let flip_down = focused && zrox_rt::win32::async_key_down(FLIP_KEY);
             if flip_down && !flip_was_down && flight().is_some() {
                 if let Ok(b) = bridge::get() {
@@ -177,7 +180,12 @@ fn register(module: &mut Mod) {
                 b.set_game_running(!paused);
             }
             let altitude = if flight().is_some() { keep_flying(game, paused) } else { None };
-            pad_block::set(flight().is_some() && !paused);
+            pad_block::set(flight().is_some() && !paused, settings_open);
+            if settings_open {
+                for c in FLY_BLOCKED.into_iter().chain(menu::BLOCKED) {
+                    controls::disable_with_related(game, c);
+                }
+            }
             show_overlay(game, focused, altitude);
             Ok(Flow::Continue)
         });

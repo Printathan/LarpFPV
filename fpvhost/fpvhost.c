@@ -26,7 +26,9 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 5u
+#define BRIDGE_VERSION 6u
+/* F8 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
+#define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
 #define MAX_PLANES 48
@@ -108,6 +110,8 @@ typedef struct FpvBridge {
     uint32_t video_picture_lines;
     float video_roll;            /* 0 locked, else the fraction of the frame the picture rolled */
     uint8_t video_lines[MAX_SIGNAL_LINES * SIGNAL_BYTES];
+    /* host -> mod: libfpv's settings window is open (it has the mouse and keyboard). */
+    volatile uint32_t overlay_open;
 } FpvBridge;
 
 _Static_assert(offsetof(FpvBridge, camera) == 40, "bridge layout");
@@ -125,7 +129,8 @@ _Static_assert(offsetof(FpvBridge, osd) == 3000, "bridge layout");
 _Static_assert(offsetof(FpvBridge, pilot) == 3480, "bridge layout");
 _Static_assert(offsetof(FpvBridge, video_seq) == 3504, "bridge layout");
 _Static_assert(offsetof(FpvBridge, video_lines) == 3520, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 8, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -1059,7 +1064,7 @@ static void tilt_camera(const fpv_frame *f, fpv_camera *c) {
         float deg = atan2f(dot3(c->forward, U), dot3(c->forward, F)) * 57.29578f;
         logf_("camera: the preset's uptilt measures %.1f deg (right axis agreement %.3f)", deg, dot3(c->right, R));
     }
-    if (g_opt[O_TILT] == 0) return;
+    if (LIBFPV_MENU || g_opt[O_TILT] == 0) return; /* libfpv's own uptilt then */
     float t = (float)(g_opt[O_TILT] - 1) * 5.0f * 0.01745329f;
     float ct = cosf(t), st = sinf(t);
     for (int k = 0; k < 3; k++) {
@@ -1123,6 +1128,15 @@ static void publish_signal(const fpv_frame *f) {
     InterlockedIncrement(&g_bridge.video_seq);
 }
 
+#include "ui.c"
+
+/* With libfpv's own window, it owns the settings it has itself (the quad, camera, rates, sound,
+ * where you hear from); ours are only the ones it lacks. */
+static int host_option(int i) {
+    return !LIBFPV_MENU || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
+           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR;
+}
+
 static int init_libfpv(void) {
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
@@ -1156,7 +1170,15 @@ static int init_libfpv(void) {
     fpv_sim_set_options(fpv_sim_get_options() | FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
     start_audio();
     load_settings();
-    for (int i = 0; i < O_COUNT; i++) apply_option(i, 0);
+    for (int i = 0; i < O_COUNT; i++)
+        if (host_option(i)) apply_option(i, 0);
+    if (LIBFPV_MENU && !GetPrivateProfileIntW(L"settings", L"libfpv_menu_volumes", 0, g_ini)) {
+        /* Once: the calmer volumes from our menu, which libfpv's sliders then show and change. */
+        apply_option(O_MOTOR_VOL, 0);
+        apply_option(O_BEEP_VOL, 0);
+        apply_option(O_WIND_VOL, 0);
+        WritePrivateProfileStringW(L"settings", L"libfpv_menu_volumes", L"1", g_ini);
+    }
     seed_osd();
     refresh_configurator();
     start_relay();
@@ -1192,7 +1214,7 @@ static void spawn(void) {
     desc.rotation[2] = sinf(h);
     desc.rotation[3] = cosf(h);
     memcpy(desc.pilot_position, g_bridge.spawn, sizeof desc.pilot_position);
-    desc.preset = preset_name(g_opt[O_PRESET]);
+    desc.preset = LIBFPV_MENU ? NULL : preset_name(g_opt[O_PRESET]); /* NULL: libfpv's last choice */
     fpv_result r = fpv_drone_create(&desc, &g_drone);
     if (r != FPV_OK) {
         logf_("preset \"%s\" refused (%s); using the last or default preset", desc.preset, fpv_last_error());
@@ -1208,7 +1230,7 @@ static void spawn(void) {
         return;
     }
     fpv_drone_repair(g_drone); /* a full pack, which then never drains */
-    fpv_set_view(g_opt[O_HEAR] ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
+    if (!LIBFPV_MENU) fpv_set_view(g_opt[O_HEAR] ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
     logf_("drone spawned at (%.2f, %.2f, %.2f) heading %.3f, ground %.2f", g_bridge.spawn[0], g_bridge.spawn[1],
           g_bridge.spawn[2], g_bridge.heading, g_ground);
     set_message("flying");
@@ -1279,6 +1301,7 @@ static DWORD WINAPI host_thread(void *arg) {
             InterlockedExchange(&g_bridge.opt_done, opt);
         }
         apply_pending();
+        if (LIBFPV_MENU) ui_poll_actions();
         if (++idle_ticks % 100 == 0) refresh_configurator();
         hold_disarmed();
 
@@ -1377,5 +1400,6 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     }
     SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL);
     CloseHandle(t);
+    if (LIBFPV_MENU) start_ui();
     return &g_bridge;
 }
