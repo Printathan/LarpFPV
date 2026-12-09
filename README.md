@@ -224,6 +224,29 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
 5. Release zip: `tools\package.ps1 -Version 0.6`.
 
+## Credits
+
+**Special thanks to [schuberty](https://github.com/schuberty)**, whose fork and ideas
+([issue #3](https://github.com/Printathan/LarpFPV/issues/3)) shaped a lot of LarpFPV, and who
+contributed:
+
+- ExpressLRS Bluetooth joystick as a radio ([#2](https://github.com/Printathan/LarpFPV/pull/2))
+- The Meteor 75 Pro (Chonky AF Edition) preset ([#4](https://github.com/Printathan/LarpFPV/pull/4))
+- 3-position switches on one AUX channel, and radio logging ([#5](https://github.com/Printathan/LarpFPV/pull/5))
+- The Physics V3 option ([#6](https://github.com/Printathan/LarpFPV/pull/6))
+- Parking that disarms the drone and lets it come to rest ([#7](https://github.com/Printathan/LarpFPV/pull/7))
+- Pedestrians that really fall when knocked over, and mission characters left alone ([#8](https://github.com/Printathan/LarpFPV/pull/8))
+
+LarpFPV is built on:
+
+- [libfpv](https://github.com/hammerill/libfpv) by hammerill: the simulator, Betaflight and the
+  settings window
+- [Betaflight](https://github.com/betaflight/betaflight): the flight controller
+- [SimITL](https://github.com/AJ92/SimITL) by AJ92: the flight physics behind libfpv
+- [Larp](https://github.com/larpcity/larp): runs the game and loads the mod
+- Z-ROX: the mod runtime
+- DejaVu fonts and Betaflight's OSD font
+
 ## License
 
 GPL-3.0 (see `LICENSE`). Uses libfpv (GPL-3.0 / MIT parts), Betaflight (GPL-3.0), Z-ROX
