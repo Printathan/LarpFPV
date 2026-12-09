@@ -12,6 +12,7 @@ mod bridge;
 mod camera_guard;
 mod game_hud;
 mod menu;
+mod npc;
 mod overlay;
 mod pad_block;
 mod peds;
@@ -140,6 +141,12 @@ fn flight() -> &'static mut Option<Flight> {
     unsafe { &mut *FLIGHT.0.get() }
 }
 
+/// Option row `i` as fpvhost last published it (bridge::OPT_*); 0 (off) before the first publish.
+fn option(i: usize) -> i32 {
+    // SAFETY: home thread only, see `MenuSlot`; no `&mut` to MENU is live across this call.
+    unsafe { &*MENU.0.get() }.values().get(i).copied().unwrap_or(0)
+}
+
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
@@ -227,6 +234,7 @@ fn register(module: &mut Mod) {
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
             peds::update(game, if paused { None } else { reacting_drone() });
+            npc::tick(game, option(bridge::OPT_PEOPLE));
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
             game_hud::update(game, flight().is_some() && !paused);
             pad_block::set(flight().is_some() && !paused, settings_open);

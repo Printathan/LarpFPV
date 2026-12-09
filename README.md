@@ -135,6 +135,11 @@ the built-in value):
 | `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
 
+### People extras
+
+F4 > Fly > People extras (Off / On / On, police; default Off) adds to the above. With "On, police",
+three people hit or made to step away within a minute bring wanted level 1.
+
 ## Settings (F4)
 
 F4 opens libfpv's settings window over the game; the game is held still while it is open.
@@ -142,7 +147,7 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 - **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
   settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
   digital video, aspect ratio, OSD style (Betaflight / simple / off), props in view, analog signal
-  loss and sound tone (Soft takes the edge off the motors' whine).
+  loss, sound tone (Soft takes the edge off the motors' whine) and People extras.
 - **Radio:** radio and controller setup.
 - **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
   presets).

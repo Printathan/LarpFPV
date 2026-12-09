@@ -129,6 +129,8 @@ struct State {
     next_quad_check: u64,
     looks: u32,
     next_summary: u64,
+    /// People hit or made to step away since npc.rs last took them (ped addresses).
+    incidents: Vec<usize>,
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -147,7 +149,13 @@ fn state() -> &'static mut State {
         next_quad_check: 0,
         looks: 0,
         next_summary: 0,
+        incidents: Vec::new(),
     })
+}
+
+/// The ambient people hit or made to step away since the last call (npc.rs's police).
+pub(crate) fn take_incidents() -> Vec<usize> {
+    core::mem::take(&mut state().incidents)
 }
 
 /// Reads the `peds_*` settings.
@@ -306,6 +314,9 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     e.address(), e.slot(), if ambient { "ambient" } else { "scripted" }, quad.name, quad.mass * 1000.0,
                     speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
                 );
+                if ambient {
+                    s.incidents.push(e.address());
+                }
                 // Someone left standing walks off, hurrying after a hard hit.
                 if ambient && !knock && dstate == DeathState::Alive {
                     walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
@@ -321,6 +332,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
         let passing = (velocity - p.velocity().unwrap_or(Vec3::ZERO)).length();
         if dist < t.close_pass && (passing >= t.close_pass_speed || dist < t.close_pass * 0.5) && now >= s.people[i].next_walk {
             zrox::log!("larp-fpv: ped {:#x}/{} steps away from the drone ({:.1} m, {:.1} m/s)", e.address(), e.slot(), dist, passing);
+            s.incidents.push(e.address());
             walk_away(game, s, i, &p, pos, at, velocity, passing, now);
             continue;
         }

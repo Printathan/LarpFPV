@@ -348,7 +348,7 @@ static void ui_set_interactive(int on) {
 
 /* The labels of the host buttons, with the options' current values. */
 static void ui_publish_actions(void) {
-    static const int rows[] = {O_RATES, O_VIDEO, O_ASPECT, O_OSD, O_PROPS, O_SIGNAL_LOSS, O_TONE};
+    static const int rows[] = {O_RATES, O_VIDEO, O_ASPECT, O_OSD, O_PROPS, O_SIGNAL_LOSS, O_TONE, O_PEOPLE};
     for (size_t k = 0; k < sizeof rows / sizeof rows[0]; k++) {
         int i = rows[k];
         char text[64], label[112];
