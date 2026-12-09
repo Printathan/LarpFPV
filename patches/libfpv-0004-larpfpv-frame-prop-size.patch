@@ -1,0 +1,32 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index 7fd0854..530cdf3 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -750,6 +750,13 @@ typedef struct fpv_frame {
+     /* What the goggles show: the optional video feed post-process
+      * (fpv_video_feed above). */
+     fpv_video_feed video_feed;
++
++    /* LarpFPV: the preset's propellers, for drawing them in the camera view:
++     * disc radius (host units), blade count, and nonzero for a ducted quad
++     * (a whoop). */
++    float prop_radius;
++    uint32_t prop_blade_count;
++    uint32_t prop_ducted;
+ } fpv_frame;
+ 
+ enum fpv_cargo_flags {
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+index 9779424..cc96595 100644
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -665,6 +665,9 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
+         fov = std::min(std::atan(t) * 360.0f / kPi, 170.0f);
+     }
+     makeCamera(f.camera, camPos, camFwd, camUp, fov, p.camera.aspect, kFpvCameraNear);
++    f.prop_radius = cv.lenToHost(p.collision.propRadius);
++    f.prop_blade_count = (uint32_t)p.propBladeCount;
++    f.prop_ducted = p.physics.ductThrustGain > 0.0f ? 1u : 0u;
+     f.camera.distortion_k1 = k1;
+     f.camera.distortion_k2 = k2;
+     f.camera.distortion_zoom = zoom;

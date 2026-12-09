@@ -9,6 +9,7 @@ use core::fmt::Write;
 
 use zrox::{Error, Game, Movie, MovieArg};
 
+use crate::bridge::Props;
 use crate::menu::View;
 
 static MOVIE: &[u8] = include_bytes!("../movie/osd.gfx");
@@ -21,8 +22,8 @@ pub struct Frame<'a> {
     pub grid: Option<(i32, &'a [u8], usize)>,
     pub digital: bool,
     pub wide: bool,
-    /// Props in view, with the throttle 0..1.
-    pub props: Option<f32>,
+    /// Props in view: where the drone's props, motors and arms are, and how fast each spins.
+    pub props: Option<Props>,
     /// The analog video look, with the link's noise 0..1.
     pub video: Option<f32>,
     /// The analog signal per line, from libfpv.
@@ -45,12 +46,14 @@ struct State {
     simple: Option<(String, String, String)>,
     grid: Option<(i32, usize)>,
     digital: Option<(bool, bool)>,
-    props: i32,
+    props: Option<String>,
+    rpm: Option<[i32; 4]>,
     video: i32,
     signal: i32,
     menu: Option<(String, i32, String)>,
     logged: bool,
     grid_logs: u32,
+    rpm_logs: u32,
 }
 
 struct Slot(UnsafeCell<State>);
@@ -61,12 +64,14 @@ static STATE: Slot = Slot(UnsafeCell::new(State {
     simple: None,
     grid: None,
     digital: None,
-    props: -2,
+    props: None,
+    rpm: None,
     video: -2,
     signal: -2,
     menu: None,
     logged: false,
     grid_logs: 0,
+    rpm_logs: 0,
 }));
 
 fn state() -> &'static mut State {
@@ -89,7 +94,8 @@ fn forget(s: &mut State) {
     s.simple = None;
     s.grid = None;
     s.digital = None;
-    s.props = -2;
+    s.props = None;
+    s.rpm = None;
     s.video = -2;
     s.signal = -2;
     s.menu = None;
@@ -103,7 +109,7 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
         if s.shown {
             let _ = movie.call(game, "root.fpv_osd", &[MovieArg::Bool(false), MovieArg::Str(""), MovieArg::Str(""), MovieArg::Str("")]);
             let _ = movie.call(game, "root.fpv_grid", &[MovieArg::Bool(false), MovieArg::Int(16), MovieArg::Str("")]);
-            let _ = movie.call(game, "root.fpv_props", &[MovieArg::Bool(false), MovieArg::Num(0.0)]);
+            let _ = movie.call(game, "root.fpv_props", &[MovieArg::Bool(false), MovieArg::Str("")]);
             let _ = movie.call(game, "root.fpv_video", &[MovieArg::Bool(false), MovieArg::Num(0.0)]);
             let _ = movie.call(game, "root.fpv_signal", &[MovieArg::Int(0), MovieArg::Int(0), MovieArg::Num(0.0), MovieArg::Str("")]);
             let _ = movie.call(game, "root.fpv_menu", &[MovieArg::Bool(false), MovieArg::Str(""), MovieArg::Int(-1), MovieArg::Str("")]);
@@ -129,11 +135,14 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
 
     if s.digital != Some((f.digital, f.wide)) {
         let r = movie.call(game, "root.fpv_style", &[MovieArg::Bool(f.digital), MovieArg::Bool(f.wide)]);
-        if !s.logged {
+        if !s.logged || r.is_err() {
             zrox::log!("larp-fpv: overlay shown, the movie's stage: {r:?}");
-            s.logged = true;
+            s.logged = r.is_ok();
         }
-        s.digital = Some((f.digital, f.wide));
+        // a call the movie couldn't take yet (it starts a frame after it is shown) is sent again
+        if r.is_ok() {
+            s.digital = Some((f.digital, f.wide));
+        }
     }
 
     if f.simple != s.simple {
@@ -141,8 +150,9 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
             Some(t) => (true, t.clone()),
             None => (false, (String::new(), String::new(), String::new())),
         };
-        let _ = movie.call(game, "root.fpv_osd", &[MovieArg::Bool(on), MovieArg::Str(&t.0), MovieArg::Str(&t.1), MovieArg::Str(&t.2)]);
-        s.simple = f.simple;
+        if movie.call(game, "root.fpv_osd", &[MovieArg::Bool(on), MovieArg::Str(&t.0), MovieArg::Str(&t.1), MovieArg::Str(&t.2)]).is_ok() {
+            s.simple = f.simple;
+        }
     }
 
     let grid_key = f.grid.map(|(seq, _, rows)| (seq, rows));
@@ -158,22 +168,43 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
                     zrox::log!("larp-fpv: Betaflight OSD sent ({rows} rows): {r:?}");
                 }
                 s.grid_logs += 1;
+                if r.is_ok() {
+                    s.grid = grid_key;
+                }
             }
             None => {
-                let _ = movie.call(game, "root.fpv_grid", &[MovieArg::Bool(false), MovieArg::Int(16), MovieArg::Str("")]);
+                if movie.call(game, "root.fpv_grid", &[MovieArg::Bool(false), MovieArg::Int(16), MovieArg::Str("")]).is_ok() {
+                    s.grid = grid_key;
+                }
             }
         }
-        s.grid = grid_key;
     }
 
-    // Props: off, or the blur's strength in tenths of throttle.
-    let p = match f.props {
-        Some(t) => (t.clamp(0.0, 1.0) * 10.0) as i32,
-        None => -1,
-    };
-    if p != s.props {
-        let _ = movie.call(game, "root.fpv_props", &[MovieArg::Bool(p >= 0), MovieArg::Num(p.max(0) as f64 / 10.0)]);
-        s.props = p;
+    // Props: where they are (rarely changes: the frame is rigid), and each one's rpm, which the
+    // movie turns into spinning blades by itself every frame.
+    let geometry = f.props.as_ref().map(props_text);
+    if geometry != s.props {
+        let r = movie.call(game, "root.fpv_props", &[MovieArg::Bool(geometry.is_some()), MovieArg::Str(geometry.as_deref().unwrap_or(""))]);
+        zrox::log!("larp-fpv: props sent ({}): {r:?}", geometry.as_deref().unwrap_or("off"));
+        if r.is_ok() {
+            s.props = geometry;
+            s.rpm = None;
+        }
+    }
+    if let Some(p) = &f.props {
+        // in steps of 20 rpm, so a hovering quad doesn't call the movie every tick for nothing
+        let rpm = [0, 1, 2, 3].map(|m| (p.hubs[m * 4 + 3] / 20.0) as i32);
+        if s.rpm != Some(rpm) {
+            let text = format!("rpm:{},{},{},{}", rpm[0] * 20, rpm[1] * 20, rpm[2] * 20, rpm[3] * 20);
+            let res = movie.call(game, "root.fpv_props", &[MovieArg::Bool(true), MovieArg::Str(&text)]);
+            if s.rpm_logs < 5 || res.is_err() && s.rpm_logs % 200 == 0 {
+                zrox::log!("larp-fpv: prop rpm {rpm:?} x20: {res:?}");
+            }
+            s.rpm_logs += 1;
+            if res.is_ok() {
+                s.rpm = Some(rpm);
+            }
+        }
     }
 
     let v = match f.video {
@@ -181,8 +212,9 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
         None => -1,
     };
     if v != s.video {
-        let _ = movie.call(game, "root.fpv_video", &[MovieArg::Bool(v >= 0), MovieArg::Num(v.max(0) as f64 / 20.0)]);
-        s.video = v;
+        if movie.call(game, "root.fpv_video", &[MovieArg::Bool(v >= 0), MovieArg::Num(v.max(0) as f64 / 20.0)]).is_ok() {
+            s.video = v;
+        }
     }
 
     // The analog field, whenever a new one came (the movie keeps drawing the last).
@@ -215,6 +247,24 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
         }
         s.menu = menu_key;
     }
+}
+
+/// The props' geometry for the movie: tan, radius, blades, ducted, broken bits, then the drone's
+/// right, forward and up axes, the frame's centre and the four hubs, comma separated.
+fn props_text(p: &Props) -> String {
+    let mut t = format!("{:.5},{:.4},{},{},{}", p.tan, p.radius, p.blades, p.ducted as i32, p.broken);
+    for v in p.axes {
+        let _ = write!(t, ",{v:.4}");
+    }
+    for v in p.center {
+        let _ = write!(t, ",{v:.4}");
+    }
+    for m in 0..4 {
+        for k in 0..3 {
+            let _ = write!(t, ",{:.4}", p.hubs[m * 4 + k]);
+        }
+    }
+    t
 }
 
 /// The simple OSD's three texts.

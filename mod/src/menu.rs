@@ -172,7 +172,7 @@ fn help(row: usize) -> &'static str {
         8 => "Drone: the sound from the drone, as its camera hears it. Character: from where your character stands.",
         9..=11 => "Left and Right change it in steps of 10%.",
         bridge::OPT_TONE => "Soft: takes the sharp edge off the high whine of the motors. Natural: the motor sound as the simulator makes it.",
-        bridge::OPT_PROPS => "The front props at the edges of the picture.",
+        bridge::OPT_PROPS => "The drone's own props where the camera really sees them: their tips at a normal field of view, motors and arms too at a wide one.",
         14 =>"Analog video only: far away or behind walls the picture breaks up into snow, torn lines and rolling, like a real 5.8 GHz feed. Off: always a clean analog picture.",
         bridge::OPT_CONFIGURATOR => {
             "Enter opens the Betaflight app in your browser, already connecting to this drone (only one app tab at a time: two tabs undo each other's saves). Lay out the OSD, set rates and more there, and press Save. Set Rates and Throttle expo here to Keep so they don't overwrite yours. While the app is connected the drone won't arm (Betaflight can't save while armed); your sticks and switches still show in the app."
