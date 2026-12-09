@@ -8,7 +8,7 @@ rates, tuning, the OSD layout and Betaflight's CLI.
 
 No trainer, no patched game files: Larp loads the mod from its `mods` folder.
 
-**Tested with:** Larp v1.2.2 to v1.2.4 and v1.3.0, and the latest CNF release (12/05/2026), the
+**Tested with:** Larp v1.2.2, v1.2.3, v1.2.4, and v1.3.0 and the latest CNF release (12/05/2026), the
 build Larp is forked from.
 
 ## Install
@@ -50,10 +50,7 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 Fly with an EdgeTX radio plugged in by USB in joystick mode. Set it up in F4 > Radio: the setup
 maps your sticks and switches (arm, flight modes, turtle mode) as you move them.
 
-An ExpressLRS radio's Bluetooth joystick ("ExpressLRS Joystick") works too. It has no USB vendor or
-product ID, which SDL's DirectInput driver used to refuse (`patches/sdl-0001-*`), and it can come back
-with a different device ID after reconnecting, so a radio set up once is recognised by its name too
-(`patches/libfpv-0003-*`).
+An ExpressLRS radio's Bluetooth joystick ("ExpressLRS Joystick") works too.
 
 ### Gamepad
 
