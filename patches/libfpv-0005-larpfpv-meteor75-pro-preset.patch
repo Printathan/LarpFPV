@@ -1,0 +1,196 @@
+--- /dev/null
++++ b/assets/presets/quad/betafpv-meteor75-pro.json
+@@ -0,0 +1,64 @@
++{
++    "version": 1,
++    "name": "BetaFPV Meteor75 Pro",
++    "fileName": "betafpv-meteor75-pro",
++    "buildIn": true,
++    "description": "BetaFPV Meteor75 Pro (Matrix 1S board, BETAFPVG473): 75 mm 1S brushless whoop, 80.8 mm motor to motor, 1102 22000kV motors on Gemfan 45 mm 3-blade props in ducts, a C03 camera (NTSC, 4:3) and the Matrix VTX, on a LAVA II 1S 680mAh. 31.1 g dry, about 48.7 g ready to fly. Scaled from the Air65 II preset (its blackbox-fitted numbers) by size and mass; the prop's thrust is set to a measured hover (about 52 % throttle after the throttle curve). Inertia by mass times arm squared (x0.35), drag areas by arm squared (x1.55), collision sizes by arm (x1.24); thrust and torque in the propeller file.",
++    "frameDragArea": {
++        "x": 0.0034,
++        "y": 0.0070,
++        "z": 0.0034
++    },
++    "frameDragConstant": 1.2,
++    "rotorDragFactor": 1.0,
++    "ductThrustGain": 0.3,
++    "electronicsPower": 2.5,
++    "mass": 0.0193,
++    "invInertia": {
++        "x": 28700.0,
++        "y": 22500.0,
++        "z": 40800.0
++    },
++    "rotorTurbulence": 0.015,
++    "gyroBaseNoiseAmp": 0.015,
++    "gyrobaseNoiseFreq": 333.0,
++    "frameHarmonic1Amp": 0.0,
++    "frameHarmonic1Freq": 0.0,
++    "frameHarmonic2Amp": 0.0,
++    "frameHarmonic2Freq": 0.0,
++    "minPropWashSpeed": 1.0,
++    "maxPropWashSpeed": 8.0,
++    "propWashAngleOfAttack": 0.15,
++    "propWashFactor": 1.0,
++    "maxGroundEffectDist": 0.14,
++    "groundEffectStrength": 0.35,
++    "ceilingEffectStrength": 0.35,
++    "inflowExponent": 1.0,
++    "motor1Pos": { "x": 0.0286, "y": 0.007, "z": -0.0286 },
++    "motor2Pos": { "x": 0.0286, "y": 0.007, "z": 0.0286 },
++    "motor3Pos": { "x": -0.0286, "y": 0.007, "z": -0.0286 },
++    "motor4Pos": { "x": -0.0286, "y": 0.007, "z": 0.0286 },
++    "motorVariance": {
++        "x": 0.98,
++        "y": 0.99,
++        "z": 0.985,
++        "w": 1.0
++    },
++    "motor": "BetaFPV 1102 22000kV",
++    "propeller": "Gemfan 45mm 3-blade",
++    "battery": "BetaFPV LAVA II 1S 680mAh",
++    "vtx": "BetaFPV Matrix 1S AIO VTX",
++    "soundMaxRpm": 52000.0,
++    "camera": {
++        "model": "BetaFPV C03",
++        "uptiltDeg": 25.0
++    },
++    "collision": {
++        "bodyRadius": 0.025,
++        "motorRadius": 0.0245,
++        "canopy": {
++            "offset": { "x": 0.0, "y": 0.020, "z": 0.017 },
++            "radius": 0.026
++        }
++    }
++}
+--- /dev/null
++++ b/assets/presets/quad/betafpv-meteor75-pro.diff.txt
+@@ -0,0 +1,61 @@
++# BetaFPV Meteor75 Pro: the `diff all` of a flying Meteor75 Pro (Betaflight
++# 4.5.3, BETAFPVG473, BetaFPV's stock tune "GF 45mm"), the flight tune only,
++# with Betaflight's default rates, written for this Betaflight (2025.12):
++# - 4.5's d_<axis> is the peak D and d_min_<axis> the base; here d_<axis> is
++#   the base and d_max_<axis> the peak, so they are swapped over.
++# - rates_type is not in the diff (4.5's default, ACTUAL); set here.
++# - The simplified tuning sliders are left out: the PIDs below are what they
++#   produced on 4.5, and this Betaflight's sliders scale differently.
++# - That diff selects PID profile 1 (no changes, defaults); the tune is in
++#   profile 0, which stays selected here. Its auto_profile_cell_count = 1 is
++#   left out: while no battery is read (USB power, or the simulator before a
++#   flight) it switches to profile 1, which then never switches back.
++# Left out: hardware lines (board, DShot, VTX table and channels, sensor
++# calibration), the OSD layout, beeper and beacon lines and names.
++
++# master
++set gyro_lpf1_static_hz = 0
++set gyro_lpf2_static_hz = 575
++set dyn_notch_count = 1
++set dyn_notch_q = 500
++set dyn_notch_min_hz = 150
++set dyn_notch_max_hz = 300
++set gyro_lpf1_dyn_min_hz = 0
++set yaw_motors_reversed = ON
++set small_angle = 180
++set vbat_max_cell_voltage = 440
++set vbat_warning_cell_voltage = 345
++
++profile 0
++
++# profile 0
++set profile_name = GF 45mm
++set dterm_lpf1_dyn_min_hz = 86
++set dterm_lpf1_dyn_max_hz = 172
++set dterm_lpf1_static_hz = 86
++set dterm_lpf2_static_hz = 172
++set iterm_relax_type = GYRO
++set throttle_boost = 0
++set p_pitch = 61
++set i_pitch = 109
++set d_pitch = 66
++set d_max_pitch = 73
++set f_pitch = 81
++set p_roll = 58
++set i_roll = 104
++set d_roll = 48
++set d_max_roll = 53
++set f_roll = 78
++set p_yaw = 58
++set i_yaw = 104
++set f_yaw = 78
++set angle_limit = 50
++set feedforward_averaging = 2_POINT
++set dyn_idle_min_rpm = 35
++set tpa_rate = 70
++set tpa_breakpoint = 1300
++
++rateprofile 0
++
++# rateprofile 0
++set rates_type = ACTUAL
+--- /dev/null
++++ b/assets/presets/motor/betafpv-1102-22000kV.json
+@@ -0,0 +1,19 @@
++{
++    "version": 1,
++    "name": "BetaFPV 1102 22000kV",
++    "fileName": "betafpv-1102-22000kV",
++    "buildIn": true,
++    "description": "BetaFPV's 1102 22000kV (Meteor75 Pro; newer batches 21000kV), about 2.65 g. Resistance and no-load current are not published: scaled from the fitted 0702 25000kV by kV squared and stator volume (11x2 against 7x2 mm), R about 0.12 ohm plus ESC and wiring; thermal mass by weight.",
++    "motorKV": 22000.0,
++    "motorR": 0.13,
++    "motorI0": 0.35,
++    "motorRth": 30.0,
++    "motorCth": 1.2,
++    "motorMaxT": 128.0,
++    "motorImbalance": {
++        "x": 10.0,
++        "y": 6.0,
++        "z": 5.0
++    },
++    "mass": 0.00265
++}
+--- /dev/null
++++ b/assets/presets/propeller/gemfan-45mm-3.json
+@@ -0,0 +1,24 @@
++{
++    "version": 1,
++    "name": "Gemfan 45mm 3-blade",
++    "fileName": "gemfan-45mm-3",
++    "buildIn": true,
++    "description": "Gemfan's 45 mm (1.77\") 3-blade whoop prop (Meteor75 Pro), about 0.3 g. Pitch not published: 1.6\" assumed. Thrust set so the Meteor75 Pro hovers where a real one does, at about 52 % throttle after the throttle curve, with no throttle limit: about 15 g bare (20 g in the duct) at 52000 rpm, static thrust to weight about 2.45 at full stick. The earlier estimate (the Gemfan 1219S fit scaled by diameter to the fourth power with 70 % of its thrust coefficient, about 56 g bare, close to the vendor's chart of an 1102 18000kV on this prop) hovered at 32 %. Torque ratio scaled by diameter, inertia by mass times diameter squared.",
++    "bladeCount": 3,
++    "diameterInch": 1.77,
++    "pitchInch": 1.6,
++    "propMaxRpm": 52000.0,
++    "propAudioPitch": 1.0,
++    "propAFactor": 1.432e-10,
++    "propTorqueFactor": 0.008,
++    "propInertia": 0.000000077,
++    "propThrustFactor": {
++        "x": 0.0,
++        "y": 0.0,
++        "z": 0.15
++    },
++    "propHarmonic1Amp": 0.1,
++    "propHarmonic2Amp": 0.3,
++    "mass": 0.0003,
++    "durability": 30.0
++}
+--- /dev/null
++++ b/assets/presets/battery/betafpv-lava-ii-1s-680mah.json
+@@ -0,0 +1,13 @@
++{
++    "version": 1,
++    "name": "BetaFPV LAVA II 1S 680mAh",
++    "fileName": "betafpv-lava-ii-1s-680mah",
++    "buildIn": true,
++    "description": "BetaFPV LAVA II 1S 680mAh LiHV with a BT2.0 plug, charged to 4.35 V. Weight scaled from the 550mAh pack (14.2 g) by capacity: about 17.6 g. Resistance from the fitted 320mAh pack (45 mOhm): the cell part scaled by capacity, the plug and leads kept, about 30 mOhm.",
++    "maxVoltageSag": 0.4,
++    "internalResistance": 0.03,
++    "batCellCount": 1,
++    "batCapacityCharged": 714.0,
++    "batCapacity": 680.0,
++    "mass": 0.0176
++}
