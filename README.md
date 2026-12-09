@@ -48,6 +48,11 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 Fly with an EdgeTX radio plugged in by USB in joystick mode. Set it up in F8 > Radio: the setup
 maps your sticks and switches (arm, flight modes, turtle mode) as you move them.
 
+An ExpressLRS radio's Bluetooth joystick ("ExpressLRS Joystick") works too. It has no USB vendor or
+product ID, which SDL's DirectInput driver used to refuse (`patches/sdl-0001-*`), and it can come back
+with a different device ID after reconnecting, so a radio set up once is recognised by its name too
+(`patches/libfpv-0003-*`).
+
 ### Gamepad
 
 Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup;
@@ -106,7 +111,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
 `tools/env.ps1` puts portable copies on PATH; say where they are in `tools/env.local.ps1` (see the comment in `env.ps1`).
 
 1. libfpv v1.5.4 with submodules into `refs/libfpv`, then apply the patches:
-   `patches/libfpv-*.patch` in `refs/libfpv`, and
+   `patches/libfpv-*.patch` in `refs/libfpv`, `patches/sdl-*.patch` in `refs/libfpv/third_party/SDL`, and
    `patches/betaflight-0001-*.patch` in `refs/libfpv/third_party/betaflight`, and, once libfpv has
    applied its own SimITL patches, `patches/simitl-0001-*.patch` in `refs/libfpv/third_party/SimITL`
    (`git apply --ignore-whitespace`).

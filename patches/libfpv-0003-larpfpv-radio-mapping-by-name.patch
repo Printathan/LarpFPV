@@ -1,0 +1,140 @@
+diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
+index 20cf3d2..48acbf2 100644
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -487,6 +487,26 @@ void InputManager::mapKeyboard(float dt, bool radioDetected, float out[kChannelC
+ #endif
+ }
+ 
++// A complete mapping saved under another GUID for a device of the same name, whose bound axes and
++// buttons all exist on `d`: a Bluetooth radio can come back with a different GUID after reconnecting.
++static const DeviceMapping *sameNameMapping(const std::vector<DeviceMapping> &maps, const RawDevice &d) {
++    for (auto &mm : maps) {
++        if (!mm.complete || d.name.empty() || mm.name != d.name) continue;
++        bool fits = std::all_of(mm.channels.begin(), mm.channels.end(), [&](const ChannelBinding &b) {
++            return b.axis < (int)d.axes.size() && b.button < (int)d.buttons.size();
++        });
++        if (!fits) continue;
++        static std::string logged;  // once per new GUID
++        if (logged != d.guid) {
++            logged = d.guid;
++            FPV_LOGI("input: %s (%s) has no mapping of its own; using the one saved for %s", d.name.c_str(), d.guid.c_str(),
++                     mm.guid.c_str());
++        }
++        return &mm;
++    }
++    return nullptr;
++}
++
+ void InputManager::update(double wallTime, float dt, float out[kChannelCount], bool &radioLost) {
+     std::lock_guard<std::mutex> lock(m_mutex);
+     radioLost = false;
+@@ -514,13 +534,28 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+         const RawDevice *unmapped = nullptr;
+         const RawDevice *pad = nullptr;
+         bool preferredFound = false;
+-        for (const RawDevice &d : m_devices) {
++        auto mappingOf = [&](const RawDevice &d) {
+             const DeviceMapping *m = nullptr;
+             for (auto &mm : m_mappings) {
+                 if (mm.guid == d.guid && mm.complete) m = &mm;
+             }
++            return m ? m : sameNameMapping(m_mappings, d);
++        };
++        // The chosen device back under a new GUID (a Bluetooth radio after reconnecting): the one
++        // connected device of its name with a mapping that fits stands in for it.
++        std::string preferred = m_preferredGuid;
++        if (!preferred.empty() && !m_preferredName.empty() &&
++            std::none_of(m_devices.begin(), m_devices.end(), [&](const RawDevice &d) { return d.guid == preferred; })) {
++            const RawDevice *only = nullptr;
++            int count = 0;
++            for (const RawDevice &d : m_devices)
++                if (d.name == m_preferredName && mappingOf(d)) only = &d, count++;
++            if (count == 1) preferred = only->guid;
++        }
++        for (const RawDevice &d : m_devices) {
++            const DeviceMapping *m = mappingOf(d);
+             if (m || d.looksLikeRadio) st.radioDetected = true;
+-            if (!m_preferredGuid.empty() && d.guid != m_preferredGuid) continue;
++            if (!preferred.empty() && d.guid != preferred) continue;
+             preferredFound = true;
+             if (m && !radio) {
+                 radio = &d;
+diff --git a/tests/test_input.cpp b/tests/test_input.cpp
+index b07e1d9..d714c0e 100644
+--- a/tests/test_input.cpp
++++ b/tests/test_input.cpp
+@@ -81,6 +81,73 @@ int main() {
+         im.setPreferred("", "");
+         CHECK(im.preferredGuid().empty(), "back to automatic");
+     }
++    {
++        InputManager im;  // a radio that reconnected under a new GUID keeps its saved mapping
++        im.setDataDir(dir.string());
++        im.setBackend(std::make_unique<FakeBackend>(&devices));
++        DeviceMapping m;
++        m.guid = "old-radio-guid";
++        m.name = radio.name;
++        m.complete = true;
++        for (int c = 0; c < 4; c++) m.channels[c].axis = c;
++        m.channels[kAux1].axis = 7;
++        im.setMapping(m);
++        devices = {radio, pad};
++        im.update(2.0, 0.01f, out, lost);
++        InputStatus st = im.status();
++        CHECK(st.source == InputSource::Radio && !st.needsSetup, "same name: the saved mapping flies (source %d)", (int)st.source);
++
++        devices[0].axes.assign(4, 0.0f);  // a different device of that name: AUX1's axis is missing
++        InputManager fresh;
++        fresh.setDataDir(dir.string());
++        fresh.setBackend(std::make_unique<FakeBackend>(&devices));
++        fresh.update(2.1, 0.01f, out, lost);
++        st = fresh.status();
++        CHECK(st.source == InputSource::Gamepad && st.needsSetup, "same name, axes missing: not used (source %d)", (int)st.source);
++    }
++    {
++        InputManager im;  // the chosen radio came back under a new GUID: its one same-name device flies
++        im.setDataDir(dir.string());
++        im.setBackend(std::make_unique<FakeBackend>(&devices));
++        DeviceMapping m;
++        m.guid = "old-radio-guid";
++        m.name = radio.name;
++        m.complete = true;
++        for (int c = 0; c < 4; c++) m.channels[c].axis = c;
++        im.setMapping(m);
++        im.setPreferred("old-radio-guid", radio.name);
++        devices = {radio, pad};
++        im.update(3.0, 0.01f, out, lost);
++        InputStatus st = im.status();
++        CHECK(st.source == InputSource::Radio && !st.preferredMissing, "preferred under a new GUID flies (source %d, missing %d)",
++              (int)st.source, (int)st.preferredMissing);
++
++        RawDevice twin = radio;  // two devices of that name: neither is taken for the chosen one
++        twin.guid = "twin-guid";
++        devices = {radio, twin, pad};
++        InputManager two;
++        two.setDataDir(dir.string());
++        two.setBackend(std::make_unique<FakeBackend>(&devices));
++        two.update(3.1, 0.01f, out, lost);
++        st = two.status();
++        CHECK(st.preferredMissing && st.source == InputSource::Keyboard, "two of that name: still missing (source %d)", (int)st.source);
++
++        DeviceMapping nameless = m;  // a nameless device never takes a nameless mapping
++        nameless.guid = "nameless-old";
++        nameless.name = "";
++        RawDevice anon = radio;
++        anon.guid = "anon-guid";
++        anon.name = "";
++        anon.looksLikeRadio = false;
++        devices = {anon};
++        InputManager none;
++        none.setDataDir((dir / "nameless").string());
++        none.setBackend(std::make_unique<FakeBackend>(&devices));
++        none.setMapping(nameless);
++        none.update(3.2, 0.01f, out, lost);
++        st = none.status();
++        CHECK(st.source != InputSource::Radio, "nameless device: no mapping by name (source %d)", (int)st.source);
++    }
+     fs::remove_all(dir);
+     std::printf("%d checks, %d failures\n", g_checks, g_failures);
+     return g_failures ? 1 : 0;

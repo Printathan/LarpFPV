@@ -1,0 +1,17 @@
+diff --git a/src/joystick/windows/SDL_dinputjoystick.c b/src/joystick/windows/SDL_dinputjoystick.c
+index 70115fb..a986715 100644
+--- a/src/joystick/windows/SDL_dinputjoystick.c
++++ b/src/joystick/windows/SDL_dinputjoystick.c
+@@ -334,7 +334,11 @@ static bool QueryDeviceInfo(LPDIRECTINPUTDEVICE8 device, Uint16 *vendor_id, Uint
+     dipdw.dwData = 0;
+ 
+     if (FAILED(IDirectInputDevice8_GetProperty(device, DIPROP_VIDPID, &dipdw.diph))) {
+-        return false;
++        // A HID device without a vendor and product ID (an ELRS radio's Bluetooth joystick
++        // under Wine): DirectInput has no VIDPID for it, but it is still a joystick.
++        *vendor_id = 0;
++        *product_id = 0;
++        return true;
+     }
+ 
+     *vendor_id = LOWORD(dipdw.dwData);
