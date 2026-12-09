@@ -246,7 +246,8 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
     let player = game.player().ok().map(|p| p.entity().address());
     let mut probes = 0u32;
     for e in near {
-        if Some(e.address()) == player {
+        // The People extras stand-in (standin.rs) is the drone, not a person.
+        if Some(e.address()) == player || Some(e.address()) == crate::standin::address() {
             continue;
         }
         let Some(p) = e.as_ped() else { continue };

@@ -17,6 +17,7 @@ mod overlay;
 mod pad_block;
 mod peds;
 mod preset;
+mod standin;
 mod world;
 
 use core::cell::UnsafeCell;
@@ -233,8 +234,9 @@ fn register(module: &mut Mod) {
             let altitude = if flight().is_some() { keep_flying(game, paused) } else { None };
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
-            peds::update(game, if paused { None } else { reacting_drone() });
-            npc::tick(game, option(bridge::OPT_PEOPLE));
+            let drone = if paused { None } else { reacting_drone() };
+            peds::update(game, drone);
+            npc::tick(game, option(bridge::OPT_PEOPLE), drone);
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
             game_hud::update(game, flight().is_some() && !paused);
             pad_block::set(flight().is_some() && !paused, settings_open);
@@ -521,6 +523,7 @@ fn park(game: &Game<'_>, reason: &str) {
 /// Gives the normal camera back; the drone itself stays with fpvhost. Whether a flight ended.
 fn end_flight(game: &Game<'_>, reason: &str) -> bool {
     let Some(f) = flight().take() else { return false };
+    npc::end(game);
     if let Ok(b) = bridge::get() {
         b.detach_camera();
         b.set_pilot(None);

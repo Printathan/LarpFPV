@@ -5,9 +5,9 @@
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
-use zrox::Game;
+use zrox::{Game, Vec3};
 
-use crate::peds;
+use crate::{peds, standin};
 
 /// One incident per person per this long; three people's incidents within it bring the police (ms).
 const INCIDENT_MS: u64 = 60_000;
@@ -29,8 +29,13 @@ fn state() -> &'static mut State {
     unsafe { &mut *STATE.0.get() }.get_or_insert_with(State::default)
 }
 
-/// Every tick, right after peds::update. `mode`: People extras (0 off, 1 on, 2 also police).
-pub fn tick(game: &Game<'_>, mode: i32) {
+/// Every tick, right after peds::update. `mode`: People extras (0 off, 1 on, 2 also police);
+/// `drone`: as peds::update has it (None while it is not in the air).
+pub fn tick(game: &Game<'_>, mode: i32, drone: Option<(Vec3, Vec3)>) {
+    standin::stale(game);
+    if let Some((at, velocity)) = drone {
+        standin::tick(game, mode, at, velocity);
+    }
     let s = state();
     let now = game.now_ms();
     let new = peds::take_incidents();
@@ -54,4 +59,9 @@ pub fn tick(game: &Game<'_>, mode: i32) {
         s.police_until = now + INCIDENT_MS;
         zrox::log!("larp-fpv: npc: {n} incidents in 60 s: wanted level 1 {:?}", me.set_wanted_level(1));
     }
+}
+
+/// The flight ended: the stand-in goes.
+pub fn end(game: &Game<'_>) {
+    standin::end(game);
 }
