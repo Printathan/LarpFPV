@@ -104,6 +104,7 @@ People notice the drone while it flies (not while it is parked or the game is pa
 | --- | --- | --- | --- |
 | BetaFPV Air65 (26 g) | 0.3 J, nothing | 2.9 J, 0.2% | 11.7 J, 1.5% |
 | Fluid75 (33 g) | 0.4 J, nothing | 3.7 J, 0.3% | 15 J, 2% |
+| BetaFPV Meteor75 Pro (49 g) | 0.6 J, 0.03% | 5.5 J, 0.5% | 22 J, 3% |
 | PropEater 5" (489 g) | 6 J, 0.6% | 55 J, 11%, knock-over | 220 J, 67%, knock-over |
 | Freestyler 5" (552 g) | 7 J, 0.7% | 62 J, 13%, knock-over | 249 J, 78%, knock-over |
 
@@ -145,7 +146,7 @@ F4 opens libfpv's settings window over the game; the game is held still while it
   loss and sound tone (Soft takes the edge off the motors' whine).
 - **Radio:** radio and controller setup.
 - **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
-  presets).
+  presets, and LarpFPV's BetaFPV Meteor75 Pro: a 75 mm 1S whoop with BetaFPV's stock tune).
 - **Rates, Tuning, OSD, Import & CLI, Camera & sound, Controls:** Betaflight's rates and filters,
   the OSD layout editor, a real quad's `diff` import and Betaflight's CLI, camera angle, field of
   view, volumes and where you hear the drone from.

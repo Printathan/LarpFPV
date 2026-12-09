@@ -43,6 +43,10 @@ PROPS IN VIEW
   F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that
   choice is kept: turn them back on there.
 
+DRONES
+  F4 > Drone picks the quad. Next to libfpv's own presets there is a BetaFPV Meteor75 Pro:
+  a 75 mm 1S whoop with BetaFPV's stock tune.
+
 PEOPLE
   People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
