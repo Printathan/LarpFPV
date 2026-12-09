@@ -108,6 +108,8 @@ People notice the drone while it flies (not while it is parked or the game is pa
 
 (Percent of the person's health; every hit that does damage takes at least 1 point.)
 
+Knock-over is not finished: in the first in-game test the shove did not visibly make anyone fall. The damage, looking and stepping away work.
+
 Every hit is written to `Larp\mods\LarpFPV\zrox.log` ("ped hit": the drone, its weight, the impact
 speed, energy, damage, health before and after, knocked over or not), for tuning. The numbers are
 settings in `Larp\mods\LarpFPV\mods\larp_fpv.toml` (read when the game starts; delete a line for
@@ -129,7 +131,7 @@ the built-in value):
 | `peds_max_damage_pct` | `100` | Most one hit can take, in % of health |
 | `peds_ragdoll_min_mass_g` | `250` | Lighter drones never knock anyone over |
 | `peds_ragdoll_min_energy` | `40` | Joules needed to knock someone over (a 5" at about 12 m/s) |
-| `peds_ragdoll_push` | `20` | The shove that goes with a knock-over (the game's own units) |
+| `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
 
 ## Settings (F4)

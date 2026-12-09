@@ -75,7 +75,7 @@ impl Tuning {
         max_damage_pct: 100.0,
         ragdoll_min_mass_g: 250.0,
         ragdoll_min_energy: 40.0,
-        ragdoll_push: 20.0,
+        ragdoll_push: 40.0,
         hit_cooldown_ms: 300,
     };
 
@@ -189,10 +189,10 @@ pub fn configure(module: &mut Mod) {
     ms(module, "peds_hit_cooldown_ms", &mut t.hit_cooldown_ms);
     t.max_damage_pct = t.max_damage_pct.min(100.0);
     zrox::log!(
-        "larp-fpv: pedestrians {}: look {:.0} m, step away under {:.1} m, damage {}% x E^{} (from {} J, at most {}%), knock-over from {} g and {} J, hit cooldown {} ms",
+        "larp-fpv: pedestrians {}: look {:.0} m, step away under {:.1} m, damage {}% x E^{} (from {} J, at most {}%), knock-over from {} g and {} J (push {}), hit cooldown {} ms",
         if t.enabled { "react" } else { "off" },
         t.look_range, t.close_pass, t.damage_scale, t.damage_exponent, t.min_energy, t.max_damage_pct,
-        t.ragdoll_min_mass_g, t.ragdoll_min_energy, t.hit_cooldown_ms
+        t.ragdoll_min_mass_g, t.ragdoll_min_energy, t.ragdoll_push, t.hit_cooldown_ms
     );
     state().tuning = t;
 }

@@ -38,7 +38,7 @@ peds_max_damage_pct = 100
 # over. peds_ragdoll_push is the shove given with it (the game's own impulse units).
 peds_ragdoll_min_mass_g = 250
 peds_ragdoll_min_energy = 40
-peds_ragdoll_push = 20
+peds_ragdoll_push = 40
 
 # One person takes at most one hit in this many milliseconds.
 peds_hit_cooldown_ms = 300
