@@ -49,6 +49,13 @@ PEOPLE
   drones of 250 g and up can knock someone over (not reliable yet). Every hit is logged in
   Larp\mods\LarpFPV\zrox.log; the numbers are in larp_fpv.toml (restart the game after a change).
 
+MOVING VEHICLES AND PEOPLE
+  Off by default. With the game closed, add moving_surfaces=1 under [settings] in
+  Larp\mods\LarpFPV\larpfpv.ini. Then cars and people that move knock the drone away when
+  they run into it, and a drone that lands on a car or bus rides along and turns with it.
+  Larp\mods\LarpFPV\fpvhost.log says at the start whether it is on; send that file if
+  riding goes wrong.
+
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
 
