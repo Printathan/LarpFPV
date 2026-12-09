@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 16;
@@ -90,7 +90,7 @@ pub struct Bridge {
     video_picture_lines: u32,
     video_roll: f32,
     video_lines: [u8; MAX_SIGNAL_LINES * SIGNAL_BYTES],
-    /// libfpv's settings window is open: it has the mouse and keyboard.
+    /// Bit 0: libfpv's settings window is open (it has the mouse and keyboard); bit 1: F1 is its key.
     overlay_open: u32,
     /// The drone's props, motors and arms in camera space (fpvhost.c publish_props).
     props_seq: AtomicI32,
@@ -103,6 +103,8 @@ pub struct Bridge {
     prop_center: [f32; 3],
     prop_hubs: [f32; 16],
     prop_broken: u32,
+    rotation: [f32; 4],
+    drone_model: u32,
 }
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
@@ -159,7 +161,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
     assert!(core::mem::offset_of!(Bridge, props_seq) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
     assert!(core::mem::offset_of!(Bridge, prop_hubs) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
-    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, rotation) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
 };
 
 static mut BRIDGE: usize = 0;
@@ -271,6 +274,16 @@ impl Bridge {
         // SAFETY: plain floats the host updates; a torn read only mixes two recent positions.
         let p = unsafe { read_volatile(addr_of!(self.position)) };
         Vec3::new(p[0], p[1], p[2])
+    }
+
+    /// The drone's attitude, quaternion (x, y, z, w); a torn read is a few ms stale, not wrong.
+    pub fn rotation(&self) -> [f32; 4] {
+        unsafe { read_volatile(addr_of!(self.rotation)) }
+    }
+
+    /// larpfpv.ini drone_model: 0 none, 1 the game's drone prop where the drone flies.
+    pub fn drone_model(&self) -> u32 {
+        unsafe { read_volatile(addr_of!(self.drone_model)) }
     }
 
     pub fn velocity(&self) -> Vec3 {
@@ -452,7 +465,12 @@ impl Bridge {
 
     /// Whether libfpv's settings window is open (fpvhost ui.c).
     pub fn overlay_open(&self) -> bool {
-        unsafe { read_volatile(addr_of!(self.overlay_open)) != 0 }
+        unsafe { read_volatile(addr_of!(self.overlay_open)) & 1 != 0 }
+    }
+
+    /// Whether the player picked F1 as libfpv's settings key: it then opens the window, not the outside view.
+    pub fn f1_is_settings_key(&self) -> bool {
+        unsafe { read_volatile(addr_of!(self.overlay_open)) & 2 != 0 }
     }
 
     pub fn flags(&self) -> u32 {

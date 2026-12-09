@@ -21,6 +21,8 @@ CONTROLS
   F2  tap: start flying; while flying, park the drone where it is (tap again to fly on)
       hold: a fresh drone in front of your character
   F3  flip the drone upright (can also go on a radio switch: F4 > Radio > Set up game controls)
+  F1  while flying: watch the drone from outside (the game's camera); F1 again for the
+      drone's camera
   F4  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
       and more (use the mouse; F4 or Esc closes it). LarpFPV's own settings (video look, OSD
       style, rate presets...) are buttons in its Fly tab.
@@ -42,6 +44,12 @@ PROPS IN VIEW
   The camera shows the drone's own props, spinning at each motor's speed. On by default;
   F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that
   choice is kept: turn them back on there.
+
+OUTSIDE VIEW
+  While flying, F1 shows the game's own camera, and the game's drone prop flies where your
+  drone is, so you can watch it from outside. F1 again goes back to the drone's camera. If you
+  make F1 the settings window's key in F4, F1 opens that window instead. To fly without the
+  prop, set drone_model=0 under [settings] in Larp\mods\LarpFPV\larpfpv.ini.
 
 GAME SOUND WHILE FLYING
   The game's own sound (traffic, people, music) is heard from the drone's camera. To hear it

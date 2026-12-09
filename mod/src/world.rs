@@ -19,14 +19,15 @@ fn unit(v: Vec3) -> Vec3 {
 }
 
 /// The surfaces around the drone, and the water height (fpvhost slows the drone a little in it).
-pub fn surroundings(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>) -> (Vec<Plane>, Option<f32>) {
-    let planes = probe(game, at, velocity, ignore);
+/// `own` is the drone's prop (0: none): the probes look past it.
+pub fn surroundings(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize) -> (Vec<Plane>, Option<f32>) {
+    let planes = probe(game, at, velocity, ignore, own);
     let water = game.water_height(at).ok().flatten();
     (planes, water)
 }
 
 /// Probes around `at` (the drone's centre) for a drone moving at `velocity`.
-pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>) -> Vec<Plane> {
+pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize) -> Vec<Plane> {
     let speed = velocity.length();
     let reach = (4.0 + speed * 0.3).min(20.0);
     let mut rays: Vec<(Vec3, f32)> = Vec::with_capacity(48);
@@ -59,7 +60,18 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
         if planes.len() >= MAX_PLANES {
             break;
         }
-        let Ok(Some(hit)) = game.raycast(at, at + d * len, HITS, ignore) else { continue };
+        // The game takes one entity to ignore (the player): past the prop, cast again from beyond it.
+        let mut from = at;
+        let mut found = None;
+        for _ in 0..3 {
+            let Ok(Some(hit)) = game.raycast(from, at + d * len, HITS, ignore) else { break };
+            if own == 0 || hit.entity.is_none_or(|e| e.address() != own) {
+                found = Some(hit);
+                break;
+            }
+            from = hit.position + d * 0.01;
+        }
+        let Some(hit) = found else { continue };
         let mut n = hit.normal;
         if n.x * d.x + n.y * d.y + n.z * d.z > 0.0 {
             n = n * -1.0;
