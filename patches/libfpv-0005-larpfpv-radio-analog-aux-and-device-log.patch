@@ -1,0 +1,53 @@
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -113,6 +113,7 @@
+                 b.inverted = jb.value("inverted", false);
+                 b.toggle = jb.value("toggle", false);
+                 b.isSwitch = jb.value("switch", false);
++                b.analog = jb.value("analog", false);
+                 b.min = jb.value("min", -1.0f);
+                 b.center = jb.value("center", 0.0f);
+                 b.max = jb.value("max", 1.0f);
+@@ -146,7 +147,7 @@
+         jm["complete"] = m.complete;
+         auto binding = [](const ChannelBinding &b) {
+             return json{{"axis", b.axis},     {"button", b.button}, {"inverted", b.inverted}, {"toggle", b.toggle}, {"switch", b.isSwitch},
+-                        {"min", b.min},       {"center", b.center}, {"max", b.max}};
++                        {"analog", b.analog}, {"min", b.min},       {"center", b.center}, {"max", b.max}};
+         };
+         jm["channels"] = json::array();
+         for (auto &b : m.channels) jm["channels"].push_back(binding(b));
+@@ -336,7 +337,7 @@
+         const ChannelBinding &b = m.channels[c];
+         float v = (c == kThrottle || c >= kAux1) ? -1.0f : 0.0f;
+         if (b.axis >= 0 && b.axis < (int)d.axes.size()) {
+-            v = c >= kAux1 ? switchPosition(m, c, d.axes[b.axis]) : applyCalibration(b, d.axes[b.axis]);
++            v = c >= kAux1 && !b.analog ? switchPosition(m, c, d.axes[b.axis]) : applyCalibration(b, d.axes[b.axis]);
+         } else if (b.button >= 0 && b.button < (int)d.buttons.size()) {
+             bool pressed = d.buttons[b.button] != 0;
+             v = (pressed != b.inverted) ? 1.0f : -1.0f;
+--- a/src/client/input/input.h
++++ b/src/client/input/input.h
+@@ -36,6 +36,9 @@
+     // button" box unticked): an instant control acts on each flip of it,
+     // to ON and back to OFF.
+     bool isSwitch = false;
++    // LarpFPV: an AUX channel on an axis passed through as it is (calibrated),
++    // not as an on/off switch: a 3-position switch on one Betaflight channel.
++    bool analog = false;
+     // AUX switches on an axis are positions: "on" at one raw value, "off" at
+     // rest. Several switches can share one multi-position switch.
+     float switchOn() const { return inverted ? min : max; }
+--- a/src/client/input/sdl_backend.cpp
++++ b/src/client/input/sdl_backend.cpp
+@@ -73,8 +73,8 @@
+             d.name = name ? name : "Joystick";
+             int axes = SDL_GetNumJoystickAxes(d.joy);
+             d.radio = nameLooksLikeRadio(d.name) || (!d.pad && axes >= 4);
+-            FPV_LOGI("input device connected: %s (%d axes, %s)", d.name.c_str(), axes,
+-                     d.radio ? "radio" : (d.pad ? "gamepad" : "joystick"));
++            FPV_LOGI("input device connected: %s (%d axes, %d buttons, %s, guid %s)", d.name.c_str(), axes,
++                     SDL_GetNumJoystickButtons(d.joy), d.radio ? "radio" : (d.pad ? "gamepad" : "joystick"), guid);
+             m_open[ids[i]] = d;
+         }
+         // close removed devices

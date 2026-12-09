@@ -52,6 +52,20 @@ maps your sticks and switches (arm, flight modes, turtle mode) as you move them.
 
 An ExpressLRS radio's Bluetooth joystick ("ExpressLRS Joystick") works too.
 
+A 3-position switch can be one Betaflight channel with three positions (say Acro, Horizon, Angle)
+instead of an on/off switch. Set the radio up in F4 > Radio first; during that setup, leave the switch
+at its low end for the rest step and flip it to its high end for the Angle step, so its middle position
+lands at the centre. Then close the game, open `%APPDATA%\libfpv\radio_mappings.json`, find your
+radio under `devices` and set `"analog"` to `true` in that switch's entry in its `channels` (add the
+key if it is missing; the 5th entry is AUX1, the 6th AUX2, and so on). Then give the middle position a
+mode in F4 > Import & CLI, for example Horizon on AUX2's middle (Angle stays on its high position):
+`aux 6 2 1 1300 1700 0 0`, then `save`. Setting the radio up again in F4 > Radio sets `"analog"` back
+to `false`.
+
+To check a radio, `Larp\mods\LarpFPV\fpvhost.log` lists each device found with its axes, buttons and
+GUID (the key of its entry in `radio_mappings.json`), which device flies (`input:`) and, while flying,
+the AUX channels as Betaflight gets them, with arm, angle, horizon and turtle (`switches:`).
+
 ### Gamepad
 
 Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup;

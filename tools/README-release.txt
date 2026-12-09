@@ -25,6 +25,13 @@ CONTROLS
       and more (use the mouse; F4 or Esc closes it). LarpFPV's own settings (video look, OSD
       style, rate presets...) are buttons in its Fly tab.
   Radio: an EdgeTX radio plugged in by USB (joystick mode). Set it up in F4 > Radio.
+         A 3-position switch can be one channel with three positions: in the Radio setup, leave
+         the switch at its low end for the rest step and flip it high for the Angle step (so the
+         middle lands at the centre). Then set "analog" to true (add the key if it is missing) in
+         that switch's channel in %APPDATA%\libfpv\radio_mappings.json (game closed; the 5th
+         channel is AUX1) and give the middle a mode in F4 > Import & CLI,
+         e.g. "aux 6 2 1 1300 1700 0 0" then "save" for Horizon on AUX2's middle.
+         Larp\mods\LarpFPV\fpvhost.log shows each device found and the switches while flying.
   F5 to F10 are Larp's own keys; the mod leaves them alone.
 
   Gamepad (Xbox / PlayStation, no setup):
