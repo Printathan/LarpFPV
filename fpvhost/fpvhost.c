@@ -171,6 +171,12 @@ static int g_parked; /* the drone is parked (STATE_PARKED): frozen, not drawn in
 static float g_ground;
 static LONG g_kick_seen; /* kick_seq of the last kick taken */
 static LONG g_kick_hits; /* shot hits on this drone since it spawned (the downing counter) */
+#define DOWN_HITS 4       /* this many hits ... */
+#define DOWN_WINDOW 20e6  /* ... within this many microseconds shoot the drone down */
+static double g_hit_t[DOWN_HITS]; /* qpc_us of the last DOWN_HITS hits, a ring at g_kick_hits */
+static int g_down; /* shot down: held disarmed on idle channels until a fresh drone */
+static DWORD g_host_tid; /* host_thread's id */
+static volatile LONG g_libfpv_respawn; /* libfpv's own Respawn (its window) gave a fresh drone */
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
 static void logf_(const char *fmt, ...) {
@@ -238,6 +244,9 @@ static void read_world(void) {
  * Before the mod's first set arrives, a flat floor at the spawn ground keeps the drone up. */
 static int raycast(void *user, const float o[3], const float d[3], float max_distance, fpv_raycast_hit *hit) {
     (void)user;
+    /* We call libfpv's drone functions on host_thread only; a cast on another thread is the
+     * fpv_drone_reset of libfpv's own Respawn, which its window (ui.c's thread) does itself. */
+    if (GetCurrentThreadId() != g_host_tid) InterlockedExchange(&g_libfpv_respawn, 1);
     float best = max_distance;
     const float *normal = NULL;
     static const float up[3] = {0.0f, 0.0f, 1.0f};
@@ -285,6 +294,21 @@ static void rotate(const float q[4], const float v[3], float out[3]) {
     out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
     out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
     out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+}
+
+static double qpc_us(void) {
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return (double)c.QuadPart * 1e6 / (double)f.QuadPart;
+}
+
+/* A fresh drone, ours or libfpv's Respawn: no hits on it, not down. */
+static void clear_hits(const char *why) {
+    g_kick_hits = 0;
+    for (int i = 0; i < DOWN_HITS; i++) g_hit_t[i] = -1e30;
+    if (g_down) logf_("%s: hits reset", why);
+    g_down = 0;
 }
 
 /* Water is not solid: under the surface the drone is held back by a light drag (about 30 %
@@ -1319,7 +1343,7 @@ static int init_libfpv(void) {
 static void spawn(void) {
     g_parked = 0;
     g_kick_seen = (g_bridge.kick_seq + 1) & ~1; /* an old kick, even one being written, never reaches the fresh drone */
-    g_kick_hits = 0;
+    clear_hits("fresh drone");
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
@@ -1373,16 +1397,27 @@ static void shot_kick(void) {
     if (g_bridge.kick_seq != s1) return;
     LONG n = (s1 - g_kick_seen) / 2;
     g_kick_seen = s1;
-    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : !finite3(k) || dot3(k, k) > 100.0f ? "not a kick" : NULL;
+    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : g_down ? "down" : NULL;
     if (why) {
         logf_("shot: kick seq %ld ignored (%s)", s1 / 2, why);
         return;
     }
     if (n > 1) logf_("shot: %ld hits since the last look, only the latest kick applied", n);
-    g_kick_hits += n;
-    fpv_drone_push(g_drone, k, 0);
-    logf_("shot: kick (%.2f, %.2f, %.2f) seq %ld, drone %.1f m/s, hits %ld", k[0], k[1], k[2], s1 / 2,
-          sqrtf(dot3(g_bridge.velocity, g_bridge.velocity)), g_kick_hits);
+    double now = qpc_us();
+    for (LONG i = 0; i < n; i++) g_hit_t[g_kick_hits++ % DOWN_HITS] = now;
+    /* A bad vector is not pushed, but its hits still count toward downing. */
+    if (!finite3(k) || dot3(k, k) > 100.0f) {
+        logf_("shot: kick seq %ld not pushed (not a kick), hits %ld", s1 / 2, g_kick_hits);
+    } else {
+        fpv_drone_push(g_drone, k, 0);
+        logf_("shot: kick (%.2f, %.2f, %.2f) seq %ld, drone %.1f m/s, hits %ld", k[0], k[1], k[2], s1 / 2,
+              sqrtf(dot3(g_bridge.velocity, g_bridge.velocity)), g_kick_hits);
+    }
+    double first = g_hit_t[g_kick_hits % DOWN_HITS]; /* the oldest of the last DOWN_HITS */
+    if (now - first <= DOWN_WINDOW) {
+        g_down = 1;
+        logf_("shot down: motors cut until a fresh drone (%d hits in %.1f s)", DOWN_HITS, (now - first) / 1e6);
+    }
 }
 
 /* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
@@ -1428,6 +1463,7 @@ static void despawn(void) {
 
 static DWORD WINAPI host_thread(void *arg) {
     (void)arg;
+    g_host_tid = GetCurrentThreadId();
     if (!init_libfpv()) {
         InterlockedExchange(&g_bridge.state, STATE_FAILED);
         return 0;
@@ -1501,6 +1537,11 @@ static DWORD WINAPI host_thread(void *arg) {
             fpv_set_paused(0);
         }
         if (g_drone) {
+            /* Fresher than libfpv's 0.5 s, so neither radio nor pad reaches a shot-down drone: all
+             * idle, arm switch off. */
+            static const float idle[1] = {0.0f};
+            if (InterlockedExchange(&g_libfpv_respawn, 0)) clear_hits("libfpv respawn");
+            if (g_down) fpv_input_set_channels(idle, 0);
             read_world();
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
