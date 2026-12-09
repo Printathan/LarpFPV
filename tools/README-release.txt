@@ -51,9 +51,9 @@ PROPS IN VIEW
   choice is kept: turn them back on there.
 
 DRONES
-  F4 > Drone picks the quad. Next to libfpv's own presets there is a BetaFPV Meteor75 Pro
-  (Chonky af edition): a 75 mm 1S whoop with BetaFPV's stock tune, and at about 49 g ready to
-  fly an unusually heavy one.
+  F4 > Drone picks the quad. Next to libfpv's own presets there is a Meteor 75 Pro
+  (Chonky AF Edition): BetaFPV's 75 mm 1S whoop with its stock tune, and at about 49 g ready
+  to fly an unusually heavy one.
 
 PHYSICS
   F4 > Fly > Physics: Classic (as before, the default) or V3, optionally with extra gravity

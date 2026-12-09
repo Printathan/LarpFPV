@@ -3,7 +3,7 @@
 @@ -0,0 +1,64 @@
 +{
 +    "version": 1,
-+    "name": "BetaFPV Meteor75 Pro (Chonky af edition)",
++    "name": "Meteor 75 Pro (Chonky AF Edition)",
 +    "fileName": "betafpv-meteor75-pro",
 +    "buildIn": true,
 +    "description": "BetaFPV Meteor75 Pro (Matrix 1S board, BETAFPVG473): 75 mm 1S brushless whoop, 80.8 mm motor to motor, 1102 22000kV motors on Gemfan 45 mm 3-blade props in ducts, a C03 camera (NTSC, 4:3) and the Matrix VTX, on a LAVA II 1S 680mAh. 31.1 g dry, about 48.7 g ready to fly. Scaled from the Air65 II preset (its blackbox-fitted numbers) by size and mass; the prop's thrust is set to a measured hover (about 52 % throttle after the throttle curve). Inertia by mass times arm squared (x0.35), drag areas by arm squared (x1.55), collision sizes by arm (x1.24); thrust and torque in the propeller file.",
