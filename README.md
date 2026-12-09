@@ -137,8 +137,10 @@ the built-in value):
 
 ### People extras
 
-F4 > Fly > People extras (Off / On / On, police; default Off) adds to the above. With "On, police",
-three people hit or made to step away within a minute bring wanted level 1.
+F4 > Fly > People extras (Off / On / On, police; default Off) adds to the above. Some people cower or
+put their hands up instead of stepping away, and some film a slow drone 4 m or more away instead of
+looking at it; each person always reacts the same way. With "On, police", three people hit or made
+to step away within a minute bring wanted level 1.
 
 ## Settings (F4)
 
