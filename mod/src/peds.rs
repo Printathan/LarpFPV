@@ -263,7 +263,10 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
             continue;
         }
         let Ok(pos) = p.position() else { continue };
-        let ambient = p.is_ambient().unwrap_or(false);
+        // Story and mission characters are left alone: a hit must not hurt them or break a mission.
+        if !p.is_ambient().unwrap_or(false) {
+            continue;
+        }
         let i = match s.people.iter().position(|q| q.address == e.address() && q.slot == e.slot()) {
             Some(i) => i,
             None => {
@@ -326,19 +329,19 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                 let after = p.health().unwrap_or(before);
                 let dstate = p.death_state().unwrap_or(DeathState::Alive);
                 zrox::log!(
-                    "larp-fpv: ped hit: ped {:#x}/{} ({}), drone \"{}\" {:.0} g, impact {:.1} m/s ({:.0} km/h), energy {:.1} J, damage {} HP ({:.2}% of {}), health {} -> {}, knocked over {}, now {:?}",
-                    e.address(), e.slot(), if ambient { "ambient" } else { "scripted" }, quad.name, quad.mass * 1000.0,
+                    "larp-fpv: ped hit: ped {:#x}/{}, drone \"{}\" {:.0} g, impact {:.1} m/s ({:.0} km/h), energy {:.1} J, damage {} HP ({:.2}% of {}), health {} -> {}, knocked over {}, now {:?}",
+                    e.address(), e.slot(), quad.name, quad.mass * 1000.0,
                     speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
                 );
                 // Someone left standing walks off, hurrying after a hard hit.
-                if ambient && !knock && s.people[i].knock.is_none() && dstate == DeathState::Alive {
+                if !knock && s.people[i].knock.is_none() && dstate == DeathState::Alive {
                     walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
                 }
             }
             continue;
         }
 
-        if !ambient || s.people[i].walking.is_some() {
+        if s.people[i].walking.is_some() {
             continue;
         }
         let dist = (gap + BODY_RADIUS).max(0.0);

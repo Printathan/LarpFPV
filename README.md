@@ -100,6 +100,9 @@ People notice the drone while it flies (not while it is parked or the game is pa
   (ragdoll), and only from a solid hit; whoops never do. The drone's weight is the quad picked in
   F4 > Drone, read from libfpv's preset files.
 
+Story and mission characters are left alone: they don't look, step away or take damage, so a hit
+can't break a mission. The drone still bounces off them.
+
 | Drone (weight) | 5 m/s | 15 m/s | 30 m/s |
 | --- | --- | --- | --- |
 | BetaFPV Air65 (26 g) | 0.3 J, nothing | 2.9 J, 0.2% | 11.7 J, 1.5% |

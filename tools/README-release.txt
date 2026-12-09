@@ -48,7 +48,8 @@ PEOPLE
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
   drones of 250 g and up can knock someone over (worked in an earlier test build, not yet
   flown in this one). Every hit is logged in Larp\mods\LarpFPV\zrox.log; the numbers are in
-  larp_fpv.toml (restart the game after a change).
+  larp_fpv.toml (restart the game after a change). Story and mission characters
+  are left alone.
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
