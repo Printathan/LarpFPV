@@ -26,13 +26,13 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 8u
+#define BRIDGE_VERSION 9u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
 #define MAX_PLANES 48
-#define MAX_OPTIONS 16
+#define MAX_OPTIONS 17
 #define OSD_CELLS (FPV_OSD_ROWS * FPV_OSD_COLS)
 
 /* A surface one of the game's line probes hit: valid as a flat disc of `radius` around `point`
@@ -134,18 +134,18 @@ _Static_assert(offsetof(FpvBridge, world_seq) == 252, "bridge layout");
 _Static_assert(offsetof(FpvBridge, planes) == 272, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_request) == 1816, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_values) == 1840, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_labels) == 1904, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_texts) == 2288, "bridge layout");
-_Static_assert(offsetof(FpvBridge, configurator) == 2928, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd_seq) == 2992, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd) == 3000, "bridge layout");
-_Static_assert(offsetof(FpvBridge, pilot) == 3480, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_seq) == 3504, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_lines) == 3520, "bridge layout");
-_Static_assert(offsetof(FpvBridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(offsetof(FpvBridge, props_seq) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
-_Static_assert(offsetof(FpvBridge, prop_hubs) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 1908, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 2316, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 2996, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 3060, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 3068, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 3548, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 3572, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 3588, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148, "bridge layout");  /* 4 of them padding at the end */
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -465,7 +465,7 @@ static void start_audio(void) {
  * ------------------------------------------------------------------------------------------- */
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
-    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_COUNT
+    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -492,6 +492,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"props", "Props in view", 2, 0},
     {L"signal_loss_off", "Analog signal loss", 2, 0},
     {L"configurator", "Betaflight Configurator", 1, 0},
+    {L"physics", "Physics", 5, 0}, /* Classic: libfpv's own model */
 };
 
 static int g_opt[O_COUNT];
@@ -503,6 +504,8 @@ static const char *const RATE_NAMES[5] = {"Keep current", "Beginner", "Betafligh
 static const int RATE_SET[5][3] = {{0, 0, 0}, {10, 45, 30}, {7, 67, 0}, {20, 75, 50}, {25, 85, 40}};
 static const char *const EXPO_NAMES[5] = {"Keep (Configurator)", "0", "0.20", "0.40", "0.60"};
 static const int EXPO_SET[5] = {0, 0, 20, 40, 60};
+static const char *const PHYSICS_NAMES[5] = {"Classic", "V3", "V3, gravity x1.3", "V3, gravity x1.5", "V3, gravity x1.7"};
+static int g_battery_drain; /* larpfpv.ini battery_drain = 1: the pack empties, across restarts */
 static const char *const DEFAULT_PRESET = "Freestyler (5\" 6S)";
 
 static int opt_count(int i) {
@@ -543,6 +546,7 @@ static void opt_text(int i, char *out, size_t n) {
     case O_PROPS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_SIGNAL_LOSS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_CONFIGURATOR: snprintf(out, n, "%s", g_bridge.configurator[0] ? g_bridge.configurator : "off"); break;
+    case O_PHYSICS: snprintf(out, n, "%s", PHYSICS_NAMES[v]); break;
     default: out[0] = 0;
     }
 }
@@ -585,6 +589,21 @@ static void apply_option(int i, int changed) {
         }
         break;
     case O_FOV: fpv_camera_set_fov(v ? 60.0f + 10.0f * v : 0.0f); break;
+    case O_PHYSICS: {
+        uint32_t o = fpv_sim_get_options() &
+                     ~(uint32_t)(FPV_SIM_NO_BATTERY_DRAIN | FPV_SIM_PHYSICS_V3 | FPV_SIM_GRAVITY_BOOST_MASK);
+        if (!g_battery_drain) o |= FPV_SIM_NO_BATTERY_DRAIN;
+        if (v) o |= FPV_SIM_PHYSICS_V3 | ((uint32_t)(v - 1) << 3); /* FPV_SIM_GRAVITY_BOOST_* */
+        fpv_sim_set_options(o);
+        /* libfpv takes it when it next loads the quad: load it again. With libfpv's own window the
+         * quad is libfpv's choice, which it does not tell: then from the next take-off. */
+        if (changed && g_drone && LIBFPV_MENU) logf_("physics %s: from the next take-off", PHYSICS_NAMES[v]);
+        if (changed && g_drone && !LIBFPV_MENU && preset_name(g_opt[O_PRESET])) {
+            fpv_result r = fpv_drone_set_preset(g_drone, preset_name(g_opt[O_PRESET]));
+            logf_("physics %s: %s", PHYSICS_NAMES[v], r == FPV_OK ? "ok" : fpv_last_error());
+        }
+        break;
+    }
     case O_RATES:
         if (changed && v) {
             const int *s = RATE_SET[v];
@@ -641,6 +660,7 @@ static void save_settings(void) {
         }
         WritePrivateProfileStringW(L"settings", OPTS[i].key, text, g_ini);
     }
+    WritePrivateProfileStringW(L"settings", L"battery_drain", g_battery_drain ? L"1" : L"0", g_ini);
 }
 
 static void load_settings(void) {
@@ -649,6 +669,7 @@ static void load_settings(void) {
         if (v < 0 || v >= opt_count(i)) v = OPTS[i].def;
         g_opt[i] = v;
     }
+    g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
     wchar_t wide[128];
     char name[256];
     GetPrivateProfileStringW(L"settings", L"preset", L"", wide, 128, g_ini);
@@ -989,7 +1010,7 @@ static void change_option(int i, int delta) {
     char text[64];
     opt_text(i, text, sizeof text);
     logf_("option %s: %s", OPTS[i].label, text);
-    if (i == O_PRESET || i == O_RATES || i == O_THR_EXPO) {
+    if (i == O_PRESET || i == O_RATES || i == O_THR_EXPO || i == O_PHYSICS) {
         /* Switching quads reboots Betaflight and rates are written into it: wait until the
          * player stops on a value, so stepping through the list writes nothing on the way. */
         g_pending |= 1u << i;
@@ -1270,7 +1291,7 @@ static void publish_props(const fpv_frame *f, const fpv_camera *c) {
  * where you hear from); ours are only the ones it lacks. */
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
-           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR;
+           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS;
 }
 
 static int init_libfpv(void) {
@@ -1303,7 +1324,8 @@ static int init_libfpv(void) {
         return 0;
     }
     fpv_world_set_raycast_callback(raycast, NULL);
-    /* The player's choice: nothing breaks and the battery never runs down. */
+    /* The player's choice: nothing breaks and the battery never runs down (battery_drain = 1 in
+     * larpfpv.ini lets it, applied with the physics option below). */
     fpv_sim_set_options(fpv_sim_get_options() | FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
     start_audio();
     load_settings();

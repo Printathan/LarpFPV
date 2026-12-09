@@ -54,6 +54,15 @@ DRONES
   F4 > Drone picks the quad. Next to libfpv's own presets there is a BetaFPV Meteor75 Pro:
   a 75 mm 1S whoop with BetaFPV's stock tune.
 
+PHYSICS
+  F4 > Fly > Physics: Classic (as before, the default) or V3, optionally with extra gravity
+  (x1.3, x1.5, x1.7) so the drone falls faster. V3's ground and ceiling effect only work on
+  quads whose preset file sets them. A change applies from the next take-off (hold F2 for a
+  fresh drone). The battery never runs out unless you set
+  battery_drain=1 under [settings] in Larp\mods\LarpFPV\larpfpv.ini (it sticks across
+  restarts). The "Battery drains" checkbox in libfpv's Drone tab lasts only until the next
+  start or the next change of the Physics option.
+
 PEOPLE
   People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only

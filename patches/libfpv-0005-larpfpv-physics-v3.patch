@@ -1,0 +1,680 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index 530cdf3..f235875 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -839,7 +839,23 @@ enum fpv_sim_options {
+      * props from hits, prop-killing materials or fpv_drone_damage_props, no
+      * burned motors, no lasting VTX damage from hard hits or
+      * fpv_drone_damage_props. A hit still shakes the picture for a moment. */
+-    FPV_SIM_NO_DAMAGE = 1u << 1
++    FPV_SIM_NO_DAMAGE = 1u << 1,
++    /* The v3 flight-model terms, for presets that set them:
++     * groundEffectStrength and ceilingEffectStrength (a ground and
++     * ceiling effect instead of maxGroundEffectDist) and
++     * inflowExponent (thrust falls as 1 - (v / v0)^k with the climb speed;
++     * classic is 2). A preset without them flies as classic. Takes effect at
++     * the next spawn or preset change. */
++    FPV_SIM_PHYSICS_V3 = 1u << 2,
++    /* With FPV_SIM_PHYSICS_V3, on any preset: extra gravity, fading out
++     * between 5 and 13 m/s of fall (a gravity boost). The
++     * accelerometer adds only the real gravity to the acceleration, so it
++     * reads 1 g in a hover; the boost shows only while the quad accelerates.
++     * One value of FPV_SIM_GRAVITY_BOOST_MASK; 0 = off. */
++    FPV_SIM_GRAVITY_BOOST_1_3 = 1u << 3,
++    FPV_SIM_GRAVITY_BOOST_1_5 = 2u << 3,
++    FPV_SIM_GRAVITY_BOOST_1_7 = 3u << 3,
++    FPV_SIM_GRAVITY_BOOST_MASK = 3u << 3
+ };
+ 
+ FPV_API void fpv_sim_set_options(uint32_t options);  /* fpv_sim_options */
+diff --git a/patches/simitl/0033-physics-v3.patch b/patches/simitl/0033-physics-v3.patch
+new file mode 100644
+index 0000000..efdde4d
+--- /dev/null
++++ b/patches/simitl/0033-physics-v3.patch
+@@ -0,0 +1,66 @@
++diff --git a/src/network/packets.h b/src/network/packets.h
++index 7637e1e..354426a 100644
++--- a/src/network/packets.h
+++++ b/src/network/packets.h
++@@ -107,6 +107,16 @@ struct StateInit{
++ 
++   float ambientTemp = 0.0f;
++ 
+++  // libfpv: the v3 terms; the defaults keep the classic model.
+++  // Static thrust falls as 1 - (v / v0)^inflowExponent with the axial inflow.
+++  float inflowExponent = 2.0f;
+++  // Gravity times this (not felt by the accelerometer), fading out between
+++  // 5 and 13 m/s of fall.
+++  float gravityBoost = 1.0f;
+++  // 1: StateInput::groundEffect is the thrust gain itself (1 + groundEffect,
+++  // the host's ground and ceiling effect); 0: SimITL's 1 + 0.7 ge^2.
+++  uint8_t groundEffectGain = 0;
+++
++   GpsData gps {};
++ 
++   //eeprom file name
++diff --git a/src/sim/physics.cpp b/src/sim/physics.cpp
++index e64a9a1..b0c88ad 100644
++--- a/src/sim/physics.cpp
+++++ b/src/sim/physics.cpp
++@@ -362,7 +362,13 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
++       const float w = zeroThrustVel(pitch, rpm);
++       const float wMax = std::max(zeroThrustVel(pitch, mSimState->stateInit.propMaxRpm), 0.01f);
++       const float w2 = w * w, v2 = vel > 0.0f ? vel * vel : 0.0f;
++-      if (v2 <= w2) return mSimState->stateInit.propThrustFactor.z * (w2 - v2) / (wMax * wMax);
+++      if (v2 <= w2) {
+++        const float k = mSimState->stateInit.inflowExponent;
+++        if (k == 2.0f) return mSimState->stateInit.propThrustFactor.z * (w2 - v2) / (wMax * wMax);
+++        // libfpv v3: 1 - (v / w)^k, still zero at w (the windmilling branch below)
+++        const float j = w > 0.0f ? std::max(vel, 0.0f) / w : 0.0f;
+++        return mSimState->stateInit.propThrustFactor.z * w2 * (1.0f - std::pow(j, k)) / (wMax * wMax);
+++      }
++       const float r = 0.5f * mSimState->stateInit.propDiameter;
++       return -WINDMILL_DRAG_COEFF * 0.5f * AIR_RHO * float(M_PI) * r * r * (v2 - w2);
++     }
++@@ -644,7 +650,8 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
++       float propHealthFactor = 1.0f - state.propDamage[i];
++ 
++       // 1.0 + effect: increasing thrust close to ground
++-      float groundEffect = 1.0f + ((state.groundEffect[i] * state.groundEffect[i]) * 0.7f);
+++      float groundEffect = mSimState->stateInit.groundEffectGain ? 1.0f + state.groundEffect[i]
+++                                                                 : 1.0f + ((state.groundEffect[i] * state.groundEffect[i]) * 0.7f);
++       
++       // clamp speed so it has no propwash effect at 0 
++       // positive value depending on how much thrust is given against actual movement direction of quad
++@@ -850,6 +857,15 @@ float Physics::motorTorque(float volts, float rpm, float kV, float R, float I0)
++ 
++     // force sum:
++     vec3 total_force = gravity_force;
+++    // libfpv v3: gravity boost, fading out as the fall speed goes from 5 to 13 m/s
+++    if (mSimState->stateInit.gravityBoost != 1.0f) {
+++      vec3 v;
+++      copy(v, state.linearVelocity);
+++      const float g = length(gravity);
+++      const float fall = g > 0.0f ? dot(v, gravity) / g : 0.0f;
+++      const float fade = clamp(1.0f - (fall - 5.0f) / 8.0f, 0.0f, 1.0f);
+++      total_force = total_force + gravity_force * ((mSimState->stateInit.gravityBoost - 1.0f) * fade);
+++    }
++ 
++     // drag:
++     vec3 linearVelocity;
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+index 747bd1e..79f43dd 100644
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -379,7 +379,9 @@ void applySimOptions() {
+     rc.mode = L.settings.rcLinkMode;
+     rc.maxPowerMw = L.settings.rcLinkMaxPowerMw;
+     rc.dynamicPower = L.settings.rcLinkDynamic;
+-    L.server->setSimOptions(L.settings.batteryDrain, L.settings.damage, rc);
++    static const float kGravityBoost[4] = {1.0f, 1.3f, 1.5f, 1.7f};
++    L.server->setSimOptions(L.settings.batteryDrain, L.settings.damage, rc, (L.settings.physics & FPV_SIM_PHYSICS_V3) != 0,
++                            kGravityBoost[(L.settings.physics & FPV_SIM_GRAVITY_BOOST_MASK) >> 3]);
+     L.server->setBootLogoOnSpawn(L.settings.bootLogoOnSpawn);
+ }
+ 
+@@ -1080,6 +1082,7 @@ FPV_API void fpv_sim_set_options(uint32_t options) {
+     std::lock_guard<std::recursive_mutex> lock(L.mutex);
+     L.settings.batteryDrain = !(options & FPV_SIM_NO_BATTERY_DRAIN);
+     L.settings.damage = !(options & FPV_SIM_NO_DAMAGE);
++    L.settings.physics = options & (FPV_SIM_PHYSICS_V3 | FPV_SIM_GRAVITY_BOOST_MASK);
+     applySimOptions();
+     if (L.initialized) saveSettings();
+ }
+@@ -1088,7 +1091,7 @@ FPV_API uint32_t fpv_sim_get_options(void) {
+     Lib &L = lib();
+     std::lock_guard<std::recursive_mutex> lock(L.mutex);
+     return (L.settings.batteryDrain ? 0u : (uint32_t)FPV_SIM_NO_BATTERY_DRAIN) |
+-           (L.settings.damage ? 0u : (uint32_t)FPV_SIM_NO_DAMAGE);
++           (L.settings.damage ? 0u : (uint32_t)FPV_SIM_NO_DAMAGE) | L.settings.physics;
+ }
+ 
+ // --- the RC link (D36) -------------------------------------------------------------
+diff --git a/src/client/lib.h b/src/client/lib.h
+index 69b8642..dcbb106 100644
+--- a/src/client/lib.h
++++ b/src/client/lib.h
+@@ -60,6 +60,7 @@ struct Settings {
+     float windStrength = 1.0f;  // scales the weather's wind, 0..2
+     bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
+     bool damage = true;         // off: FPV_SIM_NO_DAMAGE
++    uint32_t physics = 0;       // FPV_SIM_PHYSICS_V3 | FPV_SIM_GRAVITY_BOOST_*, not saved: the host sets it
+     bool bootLogoOnSpawn = false;  // Betaflight's boot logo on every spawn (Configurator tab)
+     // the RC link (fpv_rc_link_*, D36): off = a perfect link
+     bool rcLink = false;
+diff --git a/src/client/remote_server.cpp b/src/client/remote_server.cpp
+index f0304e6..538e5c2 100644
+--- a/src/client/remote_server.cpp
++++ b/src/client/remote_server.cpp
+@@ -286,8 +286,8 @@ public:
+     void setHome(bool set, Vec3 home) override { post(wire::kSetHome, set, home); }
+     void setWind(const WindState &state) override { post(wire::kSetWind, state); }
+     void addBlast(Vec3 pos, float radius) override { post(wire::kAddBlast, pos, radius); }
+-    void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) override {
+-        post(wire::kSetSimOptions, batteryDrain, damage, rcLink);
++    void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink, bool physicsV3, float gravityBoost) override {
++        post(wire::kSetSimOptions, batteryDrain, damage, rcLink, physicsV3, gravityBoost);
+     }
+     void setBootLogoOnSpawn(bool on) override { post(wire::kSetBootLogoOnSpawn, on); }
+     void setHostObstruction(const HostObstruction &o) override { post(wire::kSetHostObstruction, o); }
+diff --git a/src/server/main.cpp b/src/server/main.cpp
+index 5ac416f..0866e0b 100644
+--- a/src/server/main.cpp
++++ b/src/server/main.cpp
+@@ -283,9 +283,10 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
+         return true;
+     }
+     case wire::kSetSimOptions: {
+-        bool drain = false, damage = false;
++        bool drain = false, damage = false, v3 = false;
++        float boost = 1.0f;
+         RcLinkConfig rc;
+-        if (wire::unpack(r, drain, damage, rc)) server.setSimOptions(drain, damage, rc);
++        if (wire::unpack(r, drain, damage, rc, v3, boost)) server.setSimOptions(drain, damage, rc, v3, boost);
+         return true;
+     }
+     case wire::kSetBootLogoOnSpawn: {
+diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
+index fba6cec..506b42a 100644
+--- a/src/server/sim/flight.cpp
++++ b/src/server/sim/flight.cpp
+@@ -58,7 +58,8 @@ void fillRotation(StateInput &in, Quat q) {
+ Vec3F toVec3F(Vec3 v) { return {v.x, v.y, v.z}; }
+ 
+ // The preset's physical parameters as SimITL takes them (eepromName empty).
+-StateInit toStateInit(const PhysicsParams &p) {
++// v3: FPV_SIM_PHYSICS_V3's terms, with its gravity multiplier.
++StateInit toStateInit(const PhysicsParams &p, bool v3, float gravityBoost) {
+     StateInit s{};
+     for (int i = 0; i < 4; i++) {
+         s.motorKV[i] = p.motorKV[i];
+@@ -98,6 +99,11 @@ StateInit toStateInit(const PhysicsParams &p) {
+     s.propWashAngleOfAttack = p.propWashAngleOfAttack;
+     s.propWashFactor = p.propWashFactor;
+     s.ambientTemp = p.ambientTemp;
++    if (v3) {
++        s.inflowExponent = p.inflowExponent;
++        s.gravityBoost = gravityBoost;
++        s.groundEffectGain = p.groundEffectStrength != 0 || p.ceilingEffectStrength != 0;
++    }
+     return s;
+ }
+ }  // namespace
+@@ -105,7 +111,7 @@ StateInit toStateInit(const PhysicsParams &p) {
+ void Flight::initBetaflight(const std::string &eepromPath, const DronePreset &parkedPreset) {
+     if (m_bfReady) return;
+     m_preset = parkedPreset;
+-    StateInit init = toStateInit(parkedPreset.physics);
++    StateInit init = toStateInit(parkedPreset.physics, m_physicsV3, m_gravityBoost);
+     std::memset(init.eepromName, 0, sizeof(init.eepromName));
+     std::strncpy((char *)init.eepromName, eepromPath.c_str(), sizeof(init.eepromName) - 1);
+     simitl_init(init);
+@@ -191,7 +197,8 @@ void Flight::applyPreset(const DronePreset &presetIn) {
+     // penetration push would shove it sideways until it fell through
+     float bottom = m_shape.empty() ? 0 : shapeBottom();
+     m_preset = preset;
+-    StateInit init = toStateInit(preset.physics);
++    StateInit init = toStateInit(preset.physics, m_physicsV3, m_gravityBoost);
++    m_v3Ground = init.groundEffectGain != 0;
+     std::memset(init.eepromName, 0, sizeof(init.eepromName));
+     simitl_reinit_physics(init);
+     // Betaflight sets its low-voltage thresholds once, when it first sees a
+@@ -806,16 +813,35 @@ void Flight::propStrikes(float dt) {
+ void Flight::updateGroundEffect(float out[4]) {
+     Mat3 rot = toMat3(m_rot);
+     Vec3 down = -rot.col(1);
+-    float maxD = std::max(0.01f, m_preset.maxGroundEffectDist);
++    const PhysicsParams &pp = m_preset.physics;
++    // v3 (SimITL takes out[] as the thrust gain): ground effect 1 + min(0.6, g(h) - c(hc)),
++    // g(h) = s x^2 / (1 - min(0.9, x^2)), x = R / 4h, nothing past 4 R; c the same up to a ceiling
++    const float r = 0.5f * pp.propDiameter;
++    auto effect = [r](float s, float h) {
++        float x = r / (4 * std::max(h, 1e-4f));
++        float x2 = x * x;
++        return s * x2 / (1 - std::min(0.9f, x2));
++    };
++    float maxD = m_v3Ground ? 4 * r : std::max(0.01f, m_preset.maxGroundEffectDist);
+     for (int i = 0; i < 4; i++) {
+         out[i] = 0;
+-        const Vec3 &lp = m_preset.physics.quadMotorPos[i];
++        const Vec3 &lp = pp.quadMotorPos[i];
+         Vec3 hub = m_pos + rot * Vec3{lp.x, lp.y, lp.z};
+         float t;
+         Vec3 n;
+         uint8_t mat;
+         uint32_t obj;
+-        if (m_world->raycast(hub, down, maxD, m_simTime, t, n, mat, obj)) out[i] = std::clamp(1.0f - t / maxD, 0.0f, 1.0f);
++        if (!m_v3Ground) {
++            if (m_world->raycast(hub, down, maxD, m_simTime, t, n, mat, obj)) out[i] = std::clamp(1.0f - t / maxD, 0.0f, 1.0f);
++            continue;
++        }
++        float gain = 0;
++        if (pp.groundEffectStrength != 0 && m_world->raycast(hub, down, maxD, m_simTime, t, n, mat, obj))
++            gain += effect(pp.groundEffectStrength, t);
++        if (pp.ceilingEffectStrength != 0 && m_world->raycast(hub, -down, maxD, m_simTime, t, n, mat, obj))
++            gain -= effect(pp.ceilingEffectStrength, t);
++        // the lower bound is ours: a strong ceiling term would otherwise turn the thrust round
++        out[i] = std::clamp(gain, -0.6f, 0.6f);
+     }
+ }
+ 
+diff --git a/src/server/sim/flight.h b/src/server/sim/flight.h
+index 24e73fa..e72fbcb 100644
+--- a/src/server/sim/flight.h
++++ b/src/server/sim/flight.h
+@@ -62,6 +62,11 @@ public:
+     // charge it has (it still sags; a respawn brings a full one), props, motors and the VTX take no damage.
+     void setBatteryDrain(bool on) { m_batteryDrain = on; }
+     void setDamage(bool on) { m_damage = on; }
++    // FPV_SIM_PHYSICS_V3 and its gravity multiplier: taken by the next applyPreset
++    void setPhysics(bool v3, float gravityBoost) {
++        m_physicsV3 = v3;
++        m_gravityBoost = gravityBoost;
++    }
+     // Zeroes Betaflight's total armed time, the OSD flight timer.
+     void resetFlightTime();
+     void applyPreset(const DronePreset &preset);
+@@ -165,6 +170,9 @@ private:
+     float m_vtxDamage = 0;
+     void damageVtx(float amount);
+     std::atomic<bool> m_batteryDrain{true}, m_damage{true};
++    std::atomic<bool> m_physicsV3{false};
++    std::atomic<float> m_gravityBoost{1.0f};
++    bool m_v3Ground = false;  // the preset's v3 ground and ceiling effect, latched by applyPreset
+     void keepBattery(double capacity);  // FPV_SIM_NO_BATTERY_DRAIN
+     void keepMotors();   // FPV_SIM_NO_DAMAGE
+     double m_simTime = 0;
+diff --git a/src/server/sim/sim_server.cpp b/src/server/sim/sim_server.cpp
+index 76556ba..e946221 100644
+--- a/src/server/sim/sim_server.cpp
++++ b/src/server/sim/sim_server.cpp
+@@ -532,7 +532,8 @@ void SimServer::setWind(const WindState &state) { m_flight.setWind(state); }
+ 
+ void SimServer::addBlast(Vec3 pos, float radius) { m_flight.addBlast(pos, radius); }
+ 
+-void SimServer::setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) {
++void SimServer::setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink, bool physicsV3, float gravityBoost) {
++    m_flight.setPhysics(physicsV3, gravityBoost);
+     m_flight.setBatteryDrain(batteryDrain);
+     m_flight.setDamage(damage);
+     m_flight.setRcLinkConfig(rcLink);
+diff --git a/src/server/sim/sim_server.h b/src/server/sim/sim_server.h
+index 1043a57..19faf66 100644
+--- a/src/server/sim/sim_server.h
++++ b/src/server/sim/sim_server.h
+@@ -55,7 +55,7 @@ public:
+     void setHome(bool set, Vec3 home) override;
+     void setWind(const WindState &state) override;
+     void addBlast(Vec3 pos, float radius) override;
+-    void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) override;
++    void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink, bool physicsV3, float gravityBoost) override;
+     void setBootLogoOnSpawn(bool on) override;
+     void setHostObstruction(const HostObstruction &o) override;
+ 
+diff --git a/src/shared/config/physics.h b/src/shared/config/physics.h
+index e7106f3..dfe8432 100644
+--- a/src/shared/config/physics.h
++++ b/src/shared/config/physics.h
+@@ -58,6 +58,11 @@ struct PhysicsParams {
+     float propWashFactor = 1.0f;
+ 
+     float ambientTemp = 0.0f;  // °C
++
++    // the v3 terms (FPV_SIM_PHYSICS_V3); the defaults fly as classic
++    float groundEffectStrength = 0.0f;   // v3 ground effect (both 0: maxGroundEffectDist's)
++    float ceilingEffectStrength = 0.0f;  // signed: positive, thrust drops under a ceiling
++    float inflowExponent = 2.0f;         // static thrust times 1 - (v / v0)^k climbing
+ };
+ 
+ }  // namespace fpv
+diff --git a/src/shared/config/preset.cpp b/src/shared/config/preset.cpp
+index c2afb9d..5e708f2 100644
+--- a/src/shared/config/preset.cpp
++++ b/src/shared/config/preset.cpp
+@@ -111,6 +111,9 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
+     s.ductThrustGain = num(q, "ductThrustGain", 0.0f);
+     s.rotorTurbulence = num(q, "rotorTurbulence", 0.0f);
+     s.electronicsPower = num(q, "electronicsPower", 5.0f);
++    s.groundEffectStrength = num(q, "groundEffectStrength", 0.0f);
++    s.ceilingEffectStrength = num(q, "ceilingEffectStrength", 0.0f);
++    s.inflowExponent = std::clamp(num(q, "inflowExponent", 2.0f), 0.5f, 4.0f);
+     const char *posKeys[4] = {"motor1Pos", "motor2Pos", "motor3Pos", "motor4Pos"};
+     const char *dirKeys[4] = {"motor1Dir", "motor2Dir", "motor3Dir", "motor4Dir"};
+     const float defDir[4] = {-1, 1, 1, -1};
+diff --git a/src/shared/simapi/server.h b/src/shared/simapi/server.h
+index e578a75..66919ff 100644
+--- a/src/shared/simapi/server.h
++++ b/src/shared/simapi/server.h
+@@ -130,7 +130,9 @@ public:
+     virtual void setHome(bool set, Vec3 home) = 0;
+     virtual void setWind(const WindState &state) = 0;
+     virtual void addBlast(Vec3 pos, float radius) = 0;
+-    virtual void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink) = 0;
++    // physicsV3, gravityBoost: FPV_SIM_PHYSICS_V3 and its gravity multiplier
++    // (1 = off), taken at the next spawn or preset change
++    virtual void setSimOptions(bool batteryDrain, bool damage, const RcLinkConfig &rcLink, bool physicsV3, float gravityBoost) = 0;
+     // Betaflight's boot logo on every spawn, as a real quad at power-up (off:
+     // the warm-up's simulated seconds use it up before the drone appears).
+     virtual void setBootLogoOnSpawn(bool on) = 0;
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index 3e1d24a..64bdd48 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -920,8 +920,8 @@ void hoverFromRest(Session &s, const Host &h, float thr, const char *preset = nu
+ }
+ 
+ // Hover throttle by bisection on the direction of motion from rest.
+-float findHoverThrottle(const Host &h, const char *preset = nullptr) {
+-    float lo = -1.0f, hi = 0.2f;
++float findHoverThrottle(const Host &h, const char *preset = nullptr, float hi = 0.2f) {
++    float lo = -1.0f;
+     for (int iter = 0; iter < 14; iter++) {
+         float mid = 0.5f * (lo + hi);
+         Session s;
+@@ -1419,6 +1419,297 @@ void testIdleAttitude() {
+     }
+ }
+ 
++// Whoop figures under the physics switch (FPV_SIM_PHYSICS_V3): hover
++// throttle, thrust to weight, spool, sag, ground and ceiling effect, thrust
++// against inflow, shake descending through the own wake, gravity boost and a
++// final position to diff between two processes (in-process repeats differ:
++// SimITL's noise uses rand()). The target bands are printed, not enforced.
++namespace whoop {
++float sumThrust(const fpv_frame &f) {
++    float t = 0;
++    for (const fpv_motor_state &m : f.motors) t += m.thrust_newton;
++    return t;
++}
++float meanRpm(const fpv_frame &f) {
++    float r = 0;
++    for (const fpv_motor_state &m : f.motors) r += m.rpm;
++    return r / 4;
++}
++float hubUp(const Host &h, const fpv_frame &f) { return h.up(f.position) + h.up(f.motors[0].position); }
++
++struct Held {
++    float k;       // thrust per rpm^2, all four props: the ground, ceiling and inflow factors at fixed geometry
++    float rpm;     // mean
++    float thrust;  // mean sum
++    float thrustSd, rateRms;  // per-motor thrust standard deviation (N), angular rate RMS (rad/s)
++    float hub;     // mean hub height reached, m
++};
++
++// Holds the level quad with its hubs `hub` m above the ground (put back every
++// tick) moving `climb` m/s along up (negative: descending) at the current stick.
++Held hold(Session &s, const Host &h, float hub, float climb, float seconds, bool keepPos = true) {
++    float rot[4] = {0, 0, 0, 1}, p[3], v[3];
++    h.pos(0, hub, 0, p);
++    fpv_drone_reset(s.drone, p, rot);
++    s.run(0.01f);
++    float off = hubUp(h, s.f) - hub;  // where a reset to p puts the hubs
++    h.pos(0, hub - off, 0, p);
++    h.pos(0, climb, 0, v);
++    double T = 0, R2 = 0, rpm = 0, sum = 0, t1 = 0, t2 = 0, w2 = 0, hubs = 0;
++    int n = (int)std::lround(seconds / 0.01f), m = 0;
++    for (int i = 0; i < n; i++) {
++        if (keepPos || i == 0) fpv_drone_reset(s.drone, p, rot);
++        fpv_drone_push(s.drone, v, 1);
++        s.run(0.01f);
++        if (i < n / 4) continue;  // settle
++        m++;
++        for (const fpv_motor_state &mo : s.f.motors) {
++            T += mo.thrust_newton;
++            R2 += (double)mo.rpm * mo.rpm;
++            t1 += mo.thrust_newton;
++            t2 += (double)mo.thrust_newton * mo.thrust_newton;
++        }
++        rpm += meanRpm(s.f);
++        sum += sumThrust(s.f);
++        hubs += hubUp(h, s.f);
++        const float *w = s.f.angular_velocity;
++        w2 += w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
++    }
++    double mean = t1 / (4.0 * m);
++    return {float(T / R2), float(rpm / m), float(sum / m), float(std::sqrt(std::max(0.0, t2 / (4.0 * m) - mean * mean))),
++            float(std::sqrt(w2 / m)), float(hubs / m)};
++}
++
++// the v3 effect factor: 1 + s x^2 / (1 - min(0.9, x^2)), x = R / (4h), 0 past 4R
++float effectFactor(float strength, float r, float h) {
++    if (h >= 4 * r) return 0;
++    float x2 = (r / (4 * h)) * (r / (4 * h));
++    return strength * x2 / (1 - std::min(0.9f, x2));
++}
++}  // namespace whoop
++
++void testWhoopV3() {
++    using namespace whoop;
++    Host h(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
++    const uint32_t base = fpv_sim_get_options() & ~(FPV_SIM_PHYSICS_V3 | FPV_SIM_GRAVITY_BOOST_MASK);
++    // close to the surface only the denominator's x^2 is clamped: 0.01 * 4 / 0.1, not 0.01 * 0.9 / 0.1
++    // (the hubs never get this close in flight, so the checks below agree with either form)
++    CHECK(std::fabs(effectFactor(0.01f, 0.0225f, 0.0225f / 8) - 0.4f) < 1e-4f, "effect factor 0.01 at R/8: %.4f, want 0.4",
++          effectFactor(0.01f, 0.0225f, 0.0225f / 8));
++    struct Quad {
++        const char *preset;
++        float realHover;  // stick %: the fitted hover of the Air65 II
++        float propD;      // m
++        float geStrength, ceStrength;  // its v3 preset values (0 = classic ground effect, no ceiling)
++        float mass;       // kg, frame + motors + props + battery
++        const char *target; // target bands
++    };
++    const Quad quads[] = {
++        {"betafpv-air65-ii", 33, 0.031f, 0, 0, 0.02602f, "65 mm: hover 38-46 %, T:W 1.8-2.4"},
++        // v3 only: the Air65 II with a strong ground and ceiling effect (made below), so the
++        // formula stands out of the rotor turbulence
++        {"whoop-v3-strong", 33, 0.031f, 3.5f, 3.5f, 0.02602f, "65 mm: hover 38-46 %, T:W 1.8-2.4"},
++    };
++    auto makeStrong = [] {
++        namespace fs = std::filesystem;
++        fs::path dir = fs::path(fpv_preset_directory()) / "quad";
++        std::ifstream in(dir / "betafpv-air65-ii.json");
++        std::string j((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++        auto set = [&](const std::string &key, const std::string &value) {
++            size_t a = j.find("\"" + key + "\"");
++            if (a == std::string::npos) return;
++            j.replace(a, j.find_first_of(",\n", a) - a, "\"" + key + "\": " + value);
++        };
++        // libfpv's presets have no v3 keys: add them after the name
++        set("name", "\"whoop v3 strong\",\n    \"groundEffectStrength\": 3.5,\n    \"ceilingEffectStrength\": 3.5");
++        set("fileName", "\"whoop-v3-strong\"");
++        std::ofstream(dir / "whoop-v3-strong.json") << j;
++        fs::copy_file(dir / "betafpv-air65-ii.diff.txt", dir / "whoop-v3-strong.diff.txt",
++                      fs::copy_options::overwrite_existing);
++        fpv_global_terminate();  // presets are read at init
++        init(fpv_coords_preset(FPV_COORDS_Y_UP_RIGHT_HANDED, 1));
++    };
++    for (int v3 = 0; v3 < 2; v3++) {  // every classic figure before any v3 one: they share rand()
++        if (v3) makeStrong();
++        for (const Quad &q : quads) {
++            if (!v3 && q.geStrength > 1) continue;
++            fpv_sim_set_options(base | (v3 ? FPV_SIM_PHYSICS_V3 : 0));
++            const char *mode = v3 ? "v3" : "classic";
++            const float R = 0.5f * q.propD;
++            loadWorld(makeLevel(h, 300, 0));
++            Session s;
++            // hover: the stick whose thrust is the weight, held in place (a free flight's bisection is noisier)
++            const float weight = q.mass * 9.81f;
++            float lo = -1, hi = 0.6f;
++            for (int i = 0; i < 12; i++) {
++                float mid = 0.5f * (lo + hi);
++                hoverFromRest(s, h, mid, q.preset);
++                (hold(s, h, 50.0f, 0, 1.0f).thrust > weight ? hi : lo) = mid;
++                s.destroy();
++            }
++            float thr = 0.5f * (lo + hi), hoverPct = (thr + 1) * 50;
++            float freePct = (findHoverThrottle(h, q.preset, 0.6f) + 1) * 50;
++
++            // full stick from hover, held in place (no inflow) in 1 ms steps: spool and static thrust to weight
++            float zero[3] = {0, 0, 0};
++            hoverFromRest(s, h, thr, q.preset);
++            s.run(0.5f, [&](float) { fpv_drone_push(s.drone, zero, 1); });
++            auto meanCmd = [](const fpv_frame &f) {
++                float c = 0;
++                for (const fpv_motor_state &m : f.motors) c += m.command / 4;
++                return c;
++            };
++            const float rpm0 = meanRpm(s.f), cmd0 = meanCmd(s.f);
++            s.rc.ch[2] = 1.0f;
++            std::vector<float> rpm, cmd;
++            float peakThrust = 0;
++            for (int i = 0; i < 200; i++) {
++                fpv_drone_push(s.drone, zero, 1);
++                s.rc.send();
++                fpv_step(0.001f);
++                fpv_drone_tick(s.drone, 0.001f, &s.f);
++                rpm.push_back(meanRpm(s.f));
++                cmd.push_back(meanCmd(s.f));
++                peakThrust = std::max(peakThrust, sumThrust(s.f));
++            }
++            s.destroy();
++            // ms until x has risen `frac` of the way from x0 to its top
++            auto rise = [](const std::vector<float> &x, float x0, float frac) {
++                float top = *std::max_element(x.begin(), x.end());
++                for (size_t i = 0; i < x.size(); i++)
++                    if (x[i] >= x0 + frac * (top - x0)) return (float)i + 1;
++                return -1.0f;
++            };
++            float spool = rise(rpm, rpm0, 0.9f) - rise(rpm, rpm0, 0.1f);
++            float cmdRise = rise(cmd, cmd0, 0.9f) - rise(cmd, cmd0, 0.1f);
++            float lag = rise(rpm, rpm0, 0.9f) - rise(cmd, cmd0, 0.9f);
++            float tw = peakThrust / weight;
++
++            // sag: a free 1 s punch from hover
++            hoverFromRest(s, h, thr, q.preset);
++            s.run(0.5f);
++            float vHover = s.f.battery.voltage, vMin = vHover;
++            s.rc.ch[2] = 1.0f;
++            s.run(1.0f, [&](float) { vMin = std::min(vMin, s.f.battery.voltage); });
++            float sag = vHover - vMin;
++            s.destroy();
++            std::printf("    %s %s: hover %.1f%% stick (free-flight bisection %.1f%%, pilot's %.0f%%) | T:W %.2f static at "
++                        "full stick | spool %.0f ms rpm 10-90 %% (%.0f -> %.0f rpm), command 10-90 %% in %.0f ms, rpm 90 %% "
++                        "%.0f ms after the command's | sag %.2f V from %.2f V | target %s\n",
++                        q.preset, mode, hoverPct, freePct, q.realHover, tw, spool, rpm0,
++                        *std::max_element(rpm.begin(), rpm.end()), cmdRise, lag, sag, vHover, q.target);
++            CHECK(std::fabs(hoverPct - q.realHover) < 5, "%s %s hover %.1f%% within 5 points of %.0f%%", q.preset, mode,
++                  hoverPct, q.realHover);
++            // printed only: a ~10 ms target is not libfpv's fitted motor model (60-90 ms here)
++            CHECK(sag > 0 && sag < 1.5f, "%s %s sag %.2f V", q.preset, mode, sag);
++
++            // ground effect: thrust per rpm^2 near the floor against 1 m up (the frame stops the hubs about 1.4 R up)
++            hoverFromRest(s, h, thr, q.preset);
++            Held ref = hold(s, h, 1.0f, 0, 2.0f);
++            std::printf("    %s %s ground effect:", q.preset, mode);
++            for (float hr : {1.5f, 2.0f, 3.0f, 5.0f}) {
++                Held g = hold(s, h, hr * R, 0, 2.0f);
++                // against the hub height reached: contacts may push the frame
++                float ratio = g.k / ref.k, want = 1 + (v3 && q.geStrength > 0 ? std::min(0.6f, effectFactor(q.geStrength, R, g.hub)) : 0);
++                std::printf(" %.1fR %.4f (hubs %.1f mm up)", hr, ratio, g.hub * 1000);
++                if (v3 && q.geStrength > 0) {
++                    std::printf(" (want %.4f)", want);
++                    CHECK(std::fabs(ratio - want) < 0.01f, "%s v3 ground effect at %.1fR %.4f, want %.4f", q.preset, hr, ratio,
++                          want);
++                }
++            }
++            std::printf("\n");
++
++            // inflow: thrust per rpm^2 climbing against hovering in place, J = v / (n D)
++            std::printf("    %s %s inflow (T/T_static at J):", q.preset, mode);
++            Held still = hold(s, h, 50.0f, 0, 1.0f);
++            for (float climb : {2.0f, 4.0f, 6.0f, 8.0f}) {
++                Held c = hold(s, h, 50.0f, climb, 1.0f);
++                std::printf(" %.0f m/s J %.2f %.2f", climb, climb / (c.rpm / 60 * q.propD), c.k / still.k);
++            }
++            std::printf("\n");
++
++            // descending through the own wake
++            std::printf("    %s %s wake (per-motor thrust sd N, rate rms deg/s):", q.preset, mode);
++            float rms2 = 0, rms6 = 0;
++            for (float down : {0.0f, 2.0f, 4.0f, 6.0f}) {
++                Held d = hold(s, h, 50.0f, -down, 1.0f);
++                std::printf(" %.0f m/s %.4f %.1f", down, d.thrustSd, d.rateRms * 57.3f);
++                if (down == 2) rms2 = d.rateRms;
++                if (down == 6) rms6 = d.rateRms;
++            }
++            std::printf("\n");
++            CHECK(rms6 > rms2, "%s %s wake shake grows with descent speed (%.3f -> %.3f rad/s)", q.preset, mode, rms2, rms6);
++            s.destroy();
++
++            // ceiling: a flat ceiling 3 m up, hubs 3R and 3.5R under it (the canopy stops them about 2.8R under it)
++            World w = makeLevel(h, 300, 0);
++            float a[3], b[3], c[3], d[3];
++            h.pos(-20, 3, -20, a);
++            h.pos(20, 3, -20, b);
++            h.pos(20, 3, 20, c);
++            h.pos(-20, 3, 20, d);
++            w.quad(a, b, c, d);
++            w.quad(d, c, b, a);  // both windings: it is seen from below
++            loadWorld(w);
++            hoverFromRest(s, h, thr, q.preset);
++            ref = hold(s, h, 1.5f, 0, 2.0f);
++            std::printf("    %s %s ceiling effect:", q.preset, mode);
++            for (float hr : {3.0f, 3.5f}) {
++                Held g = hold(s, h, 3.0f - hr * R, 0, 2.0f);
++                std::printf(" %.1fR %.4f (hubs %.1f mm under it)", hr, g.k / ref.k, (3.0f - g.hub) * 1000);
++                if (v3 && q.ceStrength != 0) {
++                    float want = 1 - effectFactor(q.ceStrength, R, 3.0f - g.hub);
++                    std::printf(" (want %.4f)", want);
++                    CHECK(std::fabs(g.k / ref.k - want) < 0.01f, "%s v3 ceiling effect at %.1fR %.4f, want %.4f", q.preset, hr,
++                          g.k / ref.k, want);
++                }
++            }
++            std::printf("\n");
++            s.destroy();
++            loadWorld(makeLevel(h, 300, 0));
++
++            // gravity boost x1.5 (v3): at the stick whose thrust is the weight it sinks at 0.5 g; the chop falls harder
++            if (v3) {
++                auto fall = [&](float t, float seconds) {  // g gained downwards over `seconds` from rest at stick t
++                    hoverFromRest(s, h, thr, q.preset);
++                    s.rc.ch[2] = t;
++                    s.run(seconds);
++                    float g = -h.up(s.f.velocity) / seconds / 9.81f;
++                    s.destroy();
++                    return g;
++                };
++                float sink1 = fall(thr, 0.3f), chop1 = fall(-1, 0.3f);
++                fpv_sim_set_options(base | FPV_SIM_PHYSICS_V3 | FPV_SIM_GRAVITY_BOOST_1_5);
++                float sinkB = fall(thr, 0.3f), chopB = fall(-1, 0.3f), chopLong = fall(-1, 2.0f);
++                float thrB = findHoverThrottle(h, q.preset, 0.6f);
++                std::printf("    %s v3 gravity x1.5: sinks %.2f g at the x1 hover stick (x1: %.2f g) | chop %.2f g over 0.3 s "
++                            "(x1: %.2f g), %.2f g over 2 s | free-flight hover %.1f%% stick\n",
++                            q.preset, sinkB, sink1, chopB, chop1, chopLong, (thrB + 1) * 50);
++                CHECK(std::fabs(sinkB - sink1 - 0.5f) < 0.05f, "%s gravity x1.5 adds %.2f g at hover", q.preset, sinkB - sink1);
++                CHECK(chopB > chop1 + 0.4f, "%s gravity x1.5 chop %.2f g against %.2f g", q.preset, chopB, chop1);
++                fpv_sim_set_options(base | FPV_SIM_PHYSICS_V3);
++            }
++
++            // determinism: a scripted 3 s flight from the ground
++            float p[3];
++            h.pos(0, 0, 0, p);
++            s.spawn(p, q.preset);
++            s.rc.ch[5] = 1;
++            s.arm();
++            s.run(3.0f, [&](float t) {
++                s.rc.ch[2] = t < 1 ? 0.3f : 0.1f;
++                s.rc.ch[0] = t > 1 && t < 1.5f ? 0.3f : 0;
++                s.rc.ch[1] = t > 1.5f && t < 2.5f ? 0.4f : 0;
++            });
++            std::printf("    %s %s 3 s scripted flight ends at %.9g %.9g %.9g\n", q.preset, mode, s.f.position[0],
++                        s.f.position[1], s.f.position[2]);
++            s.destroy();
++        }
++    }
++    fpv_sim_set_options(base);
++}
++
+ // Stick directions in every host convention: pitch forward flies forward,
+ // roll right flies right, yaw right turns clockwise seen from above.
+ void testAxes(fpv_coords_preset_id preset, float upm, const char *name) {
+@@ -4969,6 +5260,7 @@ int main(int argc, char **argv) {
+         {"keyboard_hover", testKeyboardHover},
+         {"punch_out", testPunchOut},
+         {"flight_realism", testFlightRealism},
++        {"whoop_v3", testWhoopV3},
+         {"high_speed_throttle_cut", testHighSpeedThrottleCut},
+         {"idle_attitude", testIdleAttitude},
+         {"battery_endurance", testBatteryEndurance},
