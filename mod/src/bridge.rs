@@ -8,10 +8,10 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
-pub const MAX_OPTIONS: usize = 16;
+pub const MAX_OPTIONS: usize = 17;
 pub const OSD_COLS: usize = 30;
 pub const OSD_CELLS: usize = 16 * OSD_COLS;
 pub const MAX_PLANES: usize = 48;
@@ -148,18 +148,18 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, planes) == 272);
     assert!(core::mem::offset_of!(Bridge, opt_request) == 1816);
     assert!(core::mem::offset_of!(Bridge, opt_values) == 1840);
-    assert!(core::mem::offset_of!(Bridge, opt_labels) == 1904);
-    assert!(core::mem::offset_of!(Bridge, opt_texts) == 2288);
-    assert!(core::mem::offset_of!(Bridge, configurator) == 2928);
-    assert!(core::mem::offset_of!(Bridge, osd_seq) == 2992);
-    assert!(core::mem::offset_of!(Bridge, osd) == 3000);
-    assert!(core::mem::offset_of!(Bridge, pilot) == 3480);
-    assert!(core::mem::offset_of!(Bridge, video_seq) == 3504);
-    assert!(core::mem::offset_of!(Bridge, video_lines) == 3520);
-    assert!(core::mem::offset_of!(Bridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
-    assert!(core::mem::offset_of!(Bridge, props_seq) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
-    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
-    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, opt_labels) == 1908);
+    assert!(core::mem::offset_of!(Bridge, opt_texts) == 2316);
+    assert!(core::mem::offset_of!(Bridge, configurator) == 2996);
+    assert!(core::mem::offset_of!(Bridge, osd_seq) == 3060);
+    assert!(core::mem::offset_of!(Bridge, osd) == 3068);
+    assert!(core::mem::offset_of!(Bridge, pilot) == 3548);
+    assert!(core::mem::offset_of!(Bridge, video_seq) == 3572);
+    assert!(core::mem::offset_of!(Bridge, video_lines) == 3588);
+    assert!(core::mem::offset_of!(Bridge, overlay_open) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
+    assert!(core::mem::offset_of!(Bridge, props_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
+    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
+    assert!(core::mem::size_of::<Bridge>() == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148); // 4 of them padding at the end
 };
 
 static mut BRIDGE: usize = 0;

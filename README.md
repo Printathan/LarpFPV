@@ -142,7 +142,7 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 - **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
   settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
   digital video, aspect ratio, OSD style (Betaflight / simple / off), props in view, analog signal
-  loss and sound tone (Soft takes the edge off the motors' whine).
+  loss, sound tone (Soft takes the edge off the motors' whine) and the physics (below).
 - **Radio:** radio and controller setup.
 - **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
   presets).
@@ -154,7 +154,19 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 
 Each quad starts with a LarpFPV OSD layout the first time you fly it; after that the layout is yours.
 
-The drone takes no damage and the battery never runs out. Water only slows it down.
+**Physics:** Classic (libfpv as before, the default) or V3, optionally with a gravity boost of x1.3, x1.5
+or x1.7. The gravity boost works on any quad: the drone falls faster, fading back to normal gravity
+between 5 and 13 m/s of fall. V3 also adds a ground and ceiling effect (more thrust close to the
+ground, less under a ceiling) and thrust that falls off differently in a climb, for quads that set
+them in their JSON (`groundEffectStrength`, `ceilingEffectStrength`, `inflowExponent`); libfpv's own
+presets don't set them, so on those V3 flies like Classic apart from the gravity boost. Betaflight
+stays the flight controller either way. A change applies from the next take-off (hold F2 for a fresh
+drone).
+
+The drone takes no damage. The battery never runs out unless `battery_drain=1` is set under
+`[settings]` in `LarpFPV\larpfpv.ini`, which makes the drain stick across restarts; the "Battery
+drains" checkbox in libfpv's Drone tab lasts only until the next start or the next change of the
+Physics option. Water only slows it down.
 
 ## How it works
 
