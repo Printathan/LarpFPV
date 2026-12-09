@@ -43,6 +43,7 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 | F2 (tap) | Start flying; while flying, park the drone and go back to your character; tap again to fly on from where it rests |
 | F2 (hold) | A fresh drone on the ground in front of your character |
 | F3 | Flip the drone upright |
+| F1 | While flying: the game's own camera, to watch the drone from outside; F1 again for the drone's camera. If you pick F1 as the settings window's key, F1 opens that window and the outside view has no key. |
 | F4 | Settings window (use the mouse; F4 or Esc closes it) |
 
 ### Radio
@@ -157,6 +158,7 @@ the built-in value):
 | `peds_ragdoll_min_energy` | `40` | Joules needed to knock someone over (a 5" at about 12 m/s) |
 | `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
+| `hear_game_from_character` | `false` | While you fly, the game's own sound is heard from your character, not the drone (see below) |
 
 ## Settings (F4)
 
@@ -204,6 +206,15 @@ drone that lands on a car or bus rides along and turns with it. To try it, land 
 waiting at a light and let it drive off. `Larp\mods\LarpFPV\fpvhost.log` says at the start whether it
 is on and that its self-check passed, and notes each time the drone lands on or leaves something moving
 and at what speeds; send that file along if riding goes wrong.
+
+With `hear_game_from_character = true` in `larp_fpv.toml`, the game's own sound (traffic, people,
+music) is heard while you fly from where your character stands, facing the character's way, not from
+the drone's camera. It is off by default; restart the game after changing it.
+
+The game's own drone prop flies where the drone is, so you can watch it from outside (F1). It is
+hidden while the FPV camera shows, since that camera sits inside it. A parked drone's prop stays
+where the drone rests until you fly on or take a fresh drone. `drone_model=0` under `[settings]` in
+`LarpFPV\larpfpv.ini` turns it off.
 
 ## How it works
 

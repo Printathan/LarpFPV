@@ -369,6 +369,23 @@ static void ui_poll_actions(void) {
     }
 }
 
+/* Whether F1 is libfpv's settings key, from its settings.json (libfpv has no getter for it):
+ * then the settings key wins over the mod's F1 outside view. */
+static int ui_f1_is_settings_key(void) {
+    static char text[65536];
+    wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
+    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir);
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return 0;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    const char *at = strstr(text, "\"overlayToggleKey\"");
+    const char *colon = at ? strchr(at, ':') : NULL;
+    return colon && atoi(colon + 1) == FPV_KEY_F1;
+}
+
 static DWORD WINAPI ui_thread(void *arg) {
     (void)arg;
     while (g_bridge.state == STATE_STARTING) Sleep(100);
@@ -392,6 +409,7 @@ static DWORD WINAPI ui_thread(void *arg) {
     int held_open = 0;
     unsigned fkeys_was = 0;
     int was_open = 0, shown = 0;
+    int f1_settings = ui_f1_is_settings_key(); /* read again each time the window closes */
     logf_("settings window: libfpv's own (F4)");
     for (;;) {
         MSG m;
@@ -441,13 +459,14 @@ static DWORD WINAPI ui_thread(void *arg) {
         }
         HWND fg = GetForegroundWindow();
         /* Its key in the game opens it: libfpv toggles on its own key (F4 here, the player may
-         * pick another in the window), so each F-key press goes to libfpv, except F2 and F3,
-         * the mod's flight keys. In our window libfpv gets the keys from the messages above.
+         * pick another in the window), so each F-key press goes to libfpv, except F1, F2 and F3,
+         * the mod's flight keys (F1 only while it is not libfpv's key). In our window libfpv gets
+         * the keys from the messages above.
          * Not with Alt held: Alt+F4 closes the game and must not open the window on the way. */
         int alt = GetAsyncKeyState(VK_MENU) < 0;
         for (int k = 0; k < 12; k++) {
             int down = GetAsyncKeyState(VK_F1 + k) < 0;
-            int mine = VK_F1 + k == VK_F2 || VK_F1 + k == VK_F3;
+            int mine = (VK_F1 + k == VK_F1 && !f1_settings) || VK_F1 + k == VK_F2 || VK_F1 + k == VK_F3;
             if (down && !(fkeys_was >> k & 1) && fg == g_game && !mine && !alt) {
                 fpv_input_key(FPV_KEY_F1 + k, 1);
                 fpv_input_key(FPV_KEY_F1 + k, 0);
@@ -462,11 +481,12 @@ static DWORD WINAPI ui_thread(void *arg) {
             ui_set_interactive(open);
             if (open) {
                 ui_publish_actions();
-            } else if (GetForegroundWindow() == g_ui) {
-                SetForegroundWindow(g_game);
+            } else {
+                f1_settings = ui_f1_is_settings_key();
+                if (GetForegroundWindow() == g_ui) SetForegroundWindow(g_game);
             }
         }
-        InterlockedExchange((volatile LONG *)&g_bridge.overlay_open, open);
+        InterlockedExchange((volatile LONG *)&g_bridge.overlay_open, open | f1_settings << 1);
 
         RECT r;
         POINT at = {0, 0};

@@ -26,7 +26,7 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 9u
+#define BRIDGE_VERSION 10u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -117,7 +117,8 @@ typedef struct FpvBridge {
     uint32_t video_picture_lines;
     float video_roll;            /* 0 locked, else the fraction of the frame the picture rolled */
     uint8_t video_lines[MAX_SIGNAL_LINES * SIGNAL_BYTES];
-    /* host -> mod: libfpv's settings window is open (it has the mouse and keyboard). */
+    /* host -> mod: bit 0 libfpv's settings window is open (it has the mouse and keyboard), bit 1 F1
+     * is its key (ui.c). */
     volatile uint32_t overlay_open;
     /* host -> mod, the drone's own props, motors and arms as the onboard camera sees them
      * (publish_props); odd while written. Camera space: x right, y up, z forward, metres. */
@@ -131,6 +132,8 @@ typedef struct FpvBridge {
     float prop_center[3];     /* the frame's centre */
     float prop_hubs[16];      /* per motor: hub x, y, z, and rpm (+ turns from right toward forward) */
     uint32_t prop_broken;     /* a bit per motor whose prop is broken */
+    float rotation[4];        /* host -> mod: the drone's attitude, quaternion x, y, z, w (with `position`) */
+    uint32_t drone_model;     /* host -> mod: larpfpv.ini drone_model: 0 none, 1 the game's drone prop */
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -155,7 +158,8 @@ _Static_assert(offsetof(FpvBridge, video_lines) == 6160, "bridge layout");
 _Static_assert(offsetof(FpvBridge, overlay_open) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
 _Static_assert(offsetof(FpvBridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
 _Static_assert(offsetof(FpvBridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, rotation) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -752,6 +756,9 @@ static void save_settings(void) {
     }
     WritePrivateProfileStringW(L"settings", L"battery_drain", g_battery_drain ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"settings", L"moving_surfaces", g_moving_surfaces ? L"1" : L"0", g_ini);
+    wchar_t model[4];
+    _snwprintf(model, 4, L"%u", g_bridge.drone_model);
+    WritePrivateProfileStringW(L"settings", L"drone_model", model, g_ini);
 }
 
 static void load_settings(void) {
@@ -762,6 +769,9 @@ static void load_settings(void) {
     }
     g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
     g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 0, g_ini) != 0;
+    /* drone_model = 0: no drone drawn where it flies; 1: the game's prop */
+    g_bridge.drone_model = GetPrivateProfileIntW(L"settings", L"drone_model", 1, g_ini);
+    if (g_bridge.drone_model > 1) g_bridge.drone_model = 1;
     wchar_t wide[128];
     char name[256];
     GetPrivateProfileStringW(L"settings", L"preset", L"", wide, 128, g_ini);
@@ -1518,6 +1528,7 @@ static void spawn(void) {
     desc.rotation[2] = sinf(h);
     desc.rotation[3] = cosf(h);
     memcpy(desc.pilot_position, g_bridge.spawn, sizeof desc.pilot_position);
+    memcpy(g_bridge.rotation, desc.rotation, sizeof g_bridge.rotation);
     desc.preset = LIBFPV_MENU ? NULL : preset_name(g_opt[O_PRESET]); /* NULL: libfpv's last choice */
     fpv_result r = fpv_drone_create(&desc, &g_drone);
     if (r != FPV_OK) {
@@ -1717,6 +1728,7 @@ static DWORD WINAPI host_thread(void *arg) {
                 }
                 memcpy(g_bridge.position, frame.position, sizeof g_bridge.position);
                 memcpy(g_bridge.velocity, frame.velocity, sizeof g_bridge.velocity);
+                memcpy(g_bridge.rotation, frame.rotation, sizeof g_bridge.rotation);
                 g_bridge.cell_voltage = frame.battery.cell_voltage;
                 g_bridge.throttle = 0.25f * (frame.motors[0].command + frame.motors[1].command +
                                              frame.motors[2].command + frame.motors[3].command);
