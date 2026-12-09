@@ -42,13 +42,9 @@ const IN_COMBAT: usize = 10;
 const FACING: usize = 11;
 const SHOOTING: usize = 12;
 
-/// GTA V's names; this game's may differ.
-const HOSTILE: [&str; 19] = [
-    "COP", "ARMY", "SECURITY_GUARD", "PRIVATE_SECURITY",
-    "AMBIENT_GANG_LOST", "AMBIENT_GANG_MEXICAN", "AMBIENT_GANG_FAMILY", "AMBIENT_GANG_BALLAS", "AMBIENT_GANG_MARABUNTE",
-    "AMBIENT_GANG_CULT", "AMBIENT_GANG_SALVA", "AMBIENT_GANG_WEICHENG", "AMBIENT_GANG_HILLBILLY",
-    "GANG_1", "GANG_2", "GANG_9", "GANG_10", "CIVMALE", "CIVFEMALE",
-];
+/// This game's group names that match a hash (police; criminals; civilians). The other 58 groups
+/// are unnamed and may be animals, medics, firemen or mission groups, so they stay untouched.
+const HOSTILE: [&str; 5] = ["COP", "CRIMINAL", "CIV", "RURAL", "TOURIST"];
 /// When ADD_RELATIONSHIP_GROUP gives no group: the first of these with nobody near in it.
 /// Risk: a mission's own peds in that group become targets during a mission.
 const FALLBACK: [&str; 9] = ["MISSION8", "MISSION7", "MISSION6", "MISSION5", "MISSION4", "MISSION3", "MISSION2", "MISSION1", "SPECIAL"];
