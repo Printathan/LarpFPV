@@ -13,7 +13,7 @@ You should end up with:
   Larp\mods\LarpFPV\fpvhost.dll
   Larp\mods\LarpFPV\libfpv.dll
   Larp\mods\LarpFPV\mods\larp_fpv.dll
-  Larp\mods\LarpFPV\mods\larp_fpv.toml   (settings for how people react to the drone)
+  Larp\mods\LarpFPV\mods\larp_fpv.toml   (settings for how people react to the drone, and the game's sound)
 
 Then start the game with Larp as usual.
 
@@ -42,6 +42,11 @@ PROPS IN VIEW
   The camera shows the drone's own props, spinning at each motor's speed. On by default;
   F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that
   choice is kept: turn them back on there.
+
+GAME SOUND WHILE FLYING
+  The game's own sound (traffic, people, music) is heard from the drone's camera. To hear it
+  from where your character stands instead, set hear_game_from_character = true in
+  Larp\mods\LarpFPV\mods\larp_fpv.toml and restart the game.
 
 PEOPLE
   People turn to look at the drone, step away when it buzzes past, and get hurt when it hits

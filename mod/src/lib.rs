@@ -11,6 +11,7 @@ extern crate alloc;
 mod bridge;
 mod camera_guard;
 mod game_hud;
+mod listener;
 mod menu;
 mod overlay;
 mod pad_block;
@@ -149,8 +150,10 @@ fn register(module: &mut Mod) {
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
     peds::configure(module);
+    listener::configure(module);
     module.on_start(|game| {
         camera_guard::install();
+        listener::install();
         overlay::load(game);
         match bridge::get() {
             Ok(b) => zrox::log!("larp-fpv: started; fpvhost says \"{}\" (state {})", b.message(), b.state()),
@@ -433,6 +436,14 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     }
     // The drone is heard from the character's feet when the player chose so.
     b.set_pilot(player.as_ref().and_then(|p| p.position().ok()));
+    // The game's own sound is heard from the character's head, facing the character's way.
+    // A failed read keeps the last head for this tick; only end_flight() gives the listener back.
+    if let Some(head) = player.as_ref().and_then(|p| {
+        let facing = look_direction(Rotation { yaw: p.heading().ok()?, ..Rotation::default() });
+        Some((p.position().ok()? + Vec3::UP * 0.7, facing))
+    }) {
+        listener::set_player(Some(head));
+    }
     // Let the world (and its collision) stream around the drone once it is away from the player.
     if now >= f.next_focus {
         f.next_focus = now + 1000;
@@ -517,6 +528,7 @@ fn end_flight(game: &Game<'_>, reason: &str) -> bool {
         b.detach_camera();
         b.set_pilot(None);
     }
+    listener::set_player(None);
     let blocked = camera_guard::release();
     let _ = game.stop_rendering_cameras(0);
     if f.camera.exists() {

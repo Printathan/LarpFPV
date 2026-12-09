@@ -61,7 +61,7 @@ mod imp {
     };
     use alloc::format;
     use alloc::vec::Vec;
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicU32, Ordering};
 
     const BRANCH_LEN: usize = 5;
     const PAGE_LEN: usize = 4096;
@@ -315,7 +315,14 @@ mod imp {
             {
                 return Err(format!("VirtualProtect(RWX) at {from:#x} failed"));
             }
-            core::ptr::copy_nonoverlapping(encoded.as_ptr(), from as *mut u8, BRANCH_LEN);
+            // Other threads may be running the site: with the opcode unchanged and the
+            // displacement 4-byte aligned, one aligned store swaps the target atomically.
+            if *(from as *const u8) == encoded[0] && (from + 1) % 4 == 0 {
+                let disp = u32::from_le_bytes([encoded[1], encoded[2], encoded[3], encoded[4]]);
+                (*((from + 1) as *const AtomicU32)).store(disp, Ordering::SeqCst);
+            } else {
+                core::ptr::copy_nonoverlapping(encoded.as_ptr(), from as *mut u8, BRANCH_LEN);
+            }
             let mut unused = 0u32;
             (api.virtual_protect)(from as *const c_void, BRANCH_LEN, old, &mut unused);
             (api.flush_instruction_cache)(

@@ -134,6 +134,7 @@ the built-in value):
 | `peds_ragdoll_min_energy` | `40` | Joules needed to knock someone over (a 5" at about 12 m/s) |
 | `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
+| `hear_game_from_character` | `false` | While you fly, the game's own sound is heard from your character, not the drone (see below) |
 
 ## Settings (F4)
 
@@ -155,6 +156,10 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 Each quad starts with a LarpFPV OSD layout the first time you fly it; after that the layout is yours.
 
 The drone takes no damage and the battery never runs out. Water only slows it down.
+
+With `hear_game_from_character = true` in `larp_fpv.toml`, the game's own sound (traffic, people,
+music) is heard while you fly from where your character stands, facing the character's way, not from
+the drone's camera. It is off by default; restart the game after changing it.
 
 ## How it works
 
