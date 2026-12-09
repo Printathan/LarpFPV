@@ -17,12 +17,13 @@ You should end up with:
 Then start the game with Larp as usual.
 
 CONTROLS
-  F6  start / stop flying
-  F5  flip the drone upright
-  F8  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
-      and more (use the mouse; F8 or Esc closes it). LarpFPV's own settings (video look, OSD
+  F2  start / stop flying
+  F3  flip the drone upright
+  F4  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
+      and more (use the mouse; F4 or Esc closes it). LarpFPV's own settings (video look, OSD
       style, rate presets...) are buttons in its Fly tab.
-  Radio: an EdgeTX radio plugged in by USB (joystick mode). Set it up in F8 > Radio.
+  Radio: an EdgeTX radio plugged in by USB (joystick mode). Set it up in F4 > Radio.
+  F5 to F10 are Larp's own keys; the mod leaves them alone.
 
   Gamepad (Xbox / PlayStation, no setup):
     Left stick      throttle (up from the centre) and yaw

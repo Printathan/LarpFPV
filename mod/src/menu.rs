@@ -43,7 +43,7 @@ pub const BLOCKED: [Control; 17] = [
     Control::named("INPUT_FRONTEND_PAUSE"),
 ];
 
-/// This build shows libfpv's own settings window on F8 instead of this menu; the rows are still
+/// This build shows libfpv's own settings window on F4 instead of this menu; the rows are still
 /// read for the options the overlay draws (video look, OSD style, props).
 const OWN_MENU: bool = false;
 
@@ -88,7 +88,7 @@ impl Menu {
             self.rows = rows;
         }
         if !OWN_MENU {
-            return None; // F8 opens libfpv's own window (fpvhost ui.c)
+            return None; // F4 opens libfpv's own window (fpvhost ui.c)
         }
         let now = game.now_ms();
         let mut pressed = [false; 7];

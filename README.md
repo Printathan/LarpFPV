@@ -3,7 +3,7 @@
 An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp). Fly a
 simulated quad with your EdgeTX radio or a gamepad (Xbox, PlayStation): a real Betaflight flight controller (via
 [libfpv](https://github.com/hammerill/libfpv)), analog or digital video, Betaflight's own OSD, prop
-and motor sound, and libfpv's own settings window in the game (F8) for radio and controller setup,
+and motor sound, and libfpv's own settings window in the game (F4) for radio and controller setup,
 rates, tuning, the OSD layout and Betaflight's CLI.
 
 No trainer, no patched game files: Larp loads the mod from its `mods` folder.
@@ -39,13 +39,13 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 
 | Key | Action |
 | --- | --- |
-| F6 | Start / stop flying |
-| F5 | Flip the drone upright |
-| F8 | Settings window (use the mouse; F8 or Esc closes it) |
+| F2 | Start / stop flying |
+| F3 | Flip the drone upright |
+| F4 | Settings window (use the mouse; F4 or Esc closes it) |
 
 ### Radio
 
-Fly with an EdgeTX radio plugged in by USB in joystick mode. Set it up in F8 > Radio: the setup
+Fly with an EdgeTX radio plugged in by USB in joystick mode. Set it up in F4 > Radio: the setup
 maps your sticks and switches (arm, flight modes, turtle mode) as you move them.
 
 An ExpressLRS radio's Bluetooth joystick ("ExpressLRS Joystick") works too. It has no USB vendor or
@@ -56,7 +56,7 @@ with a different device ID after reconnecting, so a radio set up once is recogni
 ### Gamepad
 
 Any Xbox or PlayStation controller (or another one Windows sees as a gamepad) works with no setup;
-F8 > Radio sets it up your own way if you like. A radio is better for real FPV flying: a gamepad's throttle stick springs back to the middle.
+F4 > Radio sets it up your own way if you like. A radio is better for real FPV flying: a gamepad's throttle stick springs back to the middle.
 
 | Xbox | PlayStation | Action |
 | --- | --- | --- |
@@ -70,11 +70,13 @@ F8 > Radio sets it up your own way if you like. A radio is better for real FPV f
 
 While flying, your controller, mouse and keyboard fly only the drone, not your character. Start or Esc pauses the game as usual: the drone pauses with it and the controls go back to the game's menu until you unpause.
 
-F7, F9 and F10 belong to Larp and are never used by the mod.
+F5 to F10 belong to Larp (F5 on-foot keys, F6 mouse capture, F7 first-person view, F8 vehicle camera
+auto-center, F9 performance panel, F10 Larp's settings) and are never used by the mod. If you pick another key for the
+settings window in its own options, avoid those.
 
-## Settings (F8)
+## Settings (F4)
 
-F8 opens libfpv's settings window over the game; the game is held still while it is open.
+F4 opens libfpv's settings window over the game; the game is held still while it is open.
 
 - **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
   settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
@@ -123,7 +125,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.4`.
+5. Release zip: `tools\package.ps1 -Version 0.5`.
 
 ## License
 

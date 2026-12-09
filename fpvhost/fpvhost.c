@@ -27,7 +27,7 @@
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 6u
-/* F8 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
+/* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
@@ -444,7 +444,7 @@ static void start_audio(void) {
 }
 
 /* ---------------------------------------------------------------------------------------------
- * Settings: the menu's options (F8 in the game), kept in <mod folder>\larpfpv.ini. libfpv keeps
+ * Settings: the menu's options (F4 in the game), kept in <mod folder>\larpfpv.ini. libfpv keeps
  * its own copy of some of them in its settings.json too; ours is applied over it at start.
  * ------------------------------------------------------------------------------------------- */
 enum {
@@ -1193,7 +1193,7 @@ static int init_libfpv(void) {
     /* We do not draw the fisheye post-process, so keep the plain field of view. */
     cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED; /* the analog signal per line, drawn by the overlay */
     cfg.host_name = "LarpFPV";
-    cfg.host_build = "0.4.0";
+    cfg.host_build = "0.5.0";
     cfg.host_url = "";
     note_new_quads();
     fpv_result r = fpv_global_init(&cfg);
@@ -1217,6 +1217,12 @@ static int init_libfpv(void) {
         apply_option(O_BEEP_VOL, 0);
         apply_option(O_WIND_VOL, 0);
         WritePrivateProfileStringW(L"settings", L"libfpv_menu_volumes", L"1", g_ini);
+    }
+    if (LIBFPV_MENU && !GetPrivateProfileIntW(L"settings", L"settings_key_f4", 0, g_ini)) {
+        /* Once: F4 opens the window, not libfpv's F8, which Larp uses in vehicles (camera
+         * auto-center). A key the player picks later in the window stays theirs. */
+        fpv_overlay_set_toggle_key(FPV_KEY_F4);
+        WritePrivateProfileStringW(L"settings", L"settings_key_f4", L"1", g_ini);
     }
     if (LIBFPV_MENU) seed_new_quads();
     else seed_osd();
@@ -1307,7 +1313,7 @@ static DWORD WINAPI host_thread(void *arg) {
     set_message("ready");
     InterlockedExchange(&g_bridge.state, STATE_READY);
 
-    /* B on an Xbox pad, Circle on a PlayStation one: flip upright, like F5. (libfpv's own
+    /* B on an Xbox pad, Circle on a PlayStation one: flip upright, like F3. (libfpv's own
      * gamepad layout is patched to leave that button free; X / Square switches flight mode.) */
     enum { CONTROL_FLIP = 1 };
     fpv_control_desc controls[1] = {{sizeof(fpv_control_desc), CONTROL_FLIP, "larpfpv.flip_upright", "Flip upright",
@@ -1440,7 +1446,7 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     g_bridge.state = STATE_STARTING;
     set_message("starting");
     g_bridge.magic = BRIDGE_MAGIC;
-    logf_("fpvhost 0.4.0, bridge at %p", (void *)&g_bridge);
+    logf_("fpvhost 0.5.0, bridge at %p", (void *)&g_bridge);
     HANDLE t = CreateThread(NULL, 0, host_thread, NULL, 0, NULL);
     if (!t) {
         logf_("could not start the host thread (%lu)", GetLastError());

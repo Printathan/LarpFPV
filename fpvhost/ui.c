@@ -1,4 +1,4 @@
-/* ui.c: libfpv's own settings window (F8), shown over the game. Included by fpvhost.c.
+/* ui.c: libfpv's own settings window (F4), shown over the game. Included by fpvhost.c.
  *
  * libfpv builds its window with Dear ImGui and hands back plain triangles (fpv_overlay_render).
  * The game's own renderer is out of our reach, so we draw them ourselves, in software, into a
@@ -270,8 +270,8 @@ static LRESULT CALLBACK ui_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
         int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         int key = ui_key_from_vk(wp, lp);
-        /* A held F8 or Esc repeats: only its first press toggles. */
-        if (down && (lp & (1 << 30)) && (wp == VK_F8 || wp == VK_ESCAPE)) return 0;
+        /* A held F-key (the toggle, F4 here) or Esc repeats: only its first press toggles. */
+        if (down && (lp & (1 << 30)) && ((wp >= VK_F1 && wp <= VK_F12) || wp == VK_ESCAPE)) return 0;
         if (key) fpv_input_key(key, down);
         if (wp == VK_F4 && (msg == WM_SYSKEYDOWN)) break; /* Alt+F4: WM_CLOSE below */
         return 0;
@@ -390,8 +390,9 @@ static DWORD WINAPI ui_thread(void *arg) {
     QueryPerformanceCounter(&last);
     ULONGLONG next_find = 0, game_since = 0;
     int held_open = 0;
-    int f8_was = 0, was_open = 0, shown = 0;
-    logf_("settings window: libfpv's own (F8)");
+    unsigned fkeys_was = 0;
+    int was_open = 0, shown = 0;
+    logf_("settings window: libfpv's own (F4)");
     for (;;) {
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
@@ -439,14 +440,18 @@ static DWORD WINAPI ui_thread(void *arg) {
             g_ui_interactive = 0;
         }
         HWND fg = GetForegroundWindow();
-        /* F8 in the game opens it (libfpv toggles on its key); in our window libfpv gets the
-         * keys from the messages above. */
-        int f8 = GetAsyncKeyState(VK_F8) < 0;
-        if (f8 && !f8_was && fg == g_game) {
-            fpv_input_key(FPV_KEY_F8, 1);
-            fpv_input_key(FPV_KEY_F8, 0);
+        /* Its key in the game opens it: libfpv toggles on its own key (F4 here, the player may
+         * pick another in the window), so each F-key press goes to libfpv, except F2 and F3,
+         * the mod's flight keys. In our window libfpv gets the keys from the messages above. */
+        for (int k = 0; k < 12; k++) {
+            int down = GetAsyncKeyState(VK_F1 + k) < 0;
+            int mine = VK_F1 + k == VK_F2 || VK_F1 + k == VK_F3;
+            if (down && !(fkeys_was >> k & 1) && fg == g_game && !mine) {
+                fpv_input_key(FPV_KEY_F1 + k, 1);
+                fpv_input_key(FPV_KEY_F1 + k, 0);
+            }
+            fkeys_was = down ? fkeys_was | 1u << k : fkeys_was & ~(1u << k);
         }
-        f8_was = f8;
 
         int open = fpv_overlay_is_open();
         if (open != was_open) {

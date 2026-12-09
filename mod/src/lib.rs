@@ -1,5 +1,5 @@
-//! LarpFPV in-game mod. F6 puts an FPV drone on the ground in front of the player and shows its
-//! camera; F6 again brings the normal camera back. The flying itself happens in fpvhost.dll
+//! LarpFPV in-game mod. F2 puts an FPV drone on the ground in front of the player and shows its
+//! camera; F2 again brings the normal camera back. The flying itself happens in fpvhost.dll
 //! (libfpv, the radio, Betaflight), which writes the drone camera into the script camera made
 //! here about 500 times a second. This mod runs on the game's thread a few dozen times a second:
 //! it creates and keeps the camera, and asks fpvhost to spawn and remove the drone.
@@ -25,10 +25,11 @@ use zrox::{look_direction, Camera, Error, Flow, Game, Mod, Result, Rotation, Vec
 const CAM_FROM_HANDLE_RVA: u32 = 0x0585_5030;
 /// How long the stop guard holds without a renewal (the mod renews it every call).
 const HOLD_MS: u64 = 1500;
-/// VK_F6: start and stop a flight (Larp uses F9).
-const FLY_KEY: i32 = 0x75;
-/// VK_F5: flip the drone upright (Larp uses F7 for its first-person view, F9 and F10; F8 is the menu).
-const FLIP_KEY: i32 = 0x74;
+/// VK_F2: start and stop a flight. Larp has F5-F10 (F5 on-foot keys, F6 the mouse, F7 first
+/// person, F8 vehicle camera auto-center, F9 its panel, F10 its menu); F4 is the settings window.
+const FLY_KEY: i32 = 0x71;
+/// VK_F3: flip the drone upright.
+const FLIP_KEY: i32 = 0x72;
 /// The game counts as paused once its timer has stood still this long.
 const PAUSE_AFTER_MS: u64 = 150;
 
@@ -117,7 +118,7 @@ fn flight() -> &'static mut Option<Flight> {
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
-    module.description("LarpFPV: fly an FPV drone with your radio (F6 flies, F5 flips it upright, F8 options)");
+    module.description("LarpFPV: fly an FPV drone with your radio (F2 flies, F3 flips it upright, F4 settings)");
     match module.setting_u64("bridge") {
         Some(at) => bridge::set(at),
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
@@ -144,7 +145,7 @@ fn register(module: &mut Mod) {
                 if let Ok(b) = bridge::get() {
                     if b.idle() {
                         b.flip();
-                        zrox::log!("larp-fpv: F5: flip upright");
+                        zrox::log!("larp-fpv: F3: flip upright");
                     }
                 }
             }
@@ -152,13 +153,13 @@ fn register(module: &mut Mod) {
             let down = focused && zrox_rt::win32::async_key_down(FLY_KEY);
             if down && !was_down {
                 let result = if flight().is_some() {
-                    land(game, "F6");
+                    land(game, "F2");
                     Ok(())
                 } else {
                     take_off(game)
                 };
                 if let Err(e) = result {
-                    zrox::log!("larp-fpv: F6: {e}");
+                    zrox::log!("larp-fpv: F2: {e}");
                 }
             }
             was_down = down;
