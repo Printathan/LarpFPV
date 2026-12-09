@@ -11,7 +11,7 @@ $m = "$root\Larp\mods"
 New-Item -ItemType Directory -Force "$m\LarpFPV\mods", "$root\licenses" | Out-Null
 Copy-Item loader\target\release\LarpFPV.dll $m\
 Copy-Item build\fpvhost\fpvhost.dll, build\libfpv\libfpv.dll "$m\LarpFPV\"
-Copy-Item mod\target\x86_64-pc-windows-msvc\release\larp_fpv.dll "$m\LarpFPV\mods\"
+Copy-Item mod\target\x86_64-pc-windows-msvc\release\larp_fpv.dll, mod\larp_fpv.toml "$m\LarpFPV\mods\"
 Copy-Item LICENSE "$root\licenses\GPL-3.0.txt"
 Copy-Item refs\libfpv\LICENSE-MIT "$root\licenses\libfpv-MIT.txt"
 Copy-Item mod\movie\DejaVu-LICENSE "$root\licenses\DejaVu-LICENSE.txt"

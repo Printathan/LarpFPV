@@ -1,0 +1,437 @@
+//! Pedestrians notice the drone. While a drone flies (not parked, not paused), the people around
+//! it turn to look at it when they can see it, step away when it buzzes past them, and take damage
+//! when it hits them: a whoop does next to nothing, a 5" at speed hurts, and only a big drone
+//! knocks people over.
+//!
+//! The people come from the game's own ped list (the ones within reach of the drone). A hit is the
+//! drone's path since the last tick (a line from where it was to where it is, so a fast drone can't
+//! skip through someone between two ticks) passing within the drone's size of the person's body (an
+//! upright capsule). The drone itself bounces off people already: the world probes in world.rs see
+//! them, and libfpv collides with what they find.
+//!
+//! The damage follows the impact energy, `0.5 * mass * speed^2` with the speed of the drone
+//! relative to the person: a share of the person's health of `scale * energy^exponent` percent,
+//! capped. Every number is a `[mod]` setting in larp_fpv.toml (see `Tuning`).
+
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+
+use zrox::query::{Force, Hits};
+use zrox::{heading_of, DeathState, EntityKind, Game, Gait, Mod, Task, Vec3};
+
+use crate::preset::{self, Quad};
+
+/// What the drone does to people; `[mod]` settings `peds_*` in larp_fpv.toml.
+#[derive(Clone, Copy, Debug)]
+pub struct Tuning {
+    /// `peds`: the whole feature on or off.
+    pub enabled: bool,
+    /// `peds_look_range` (m): people this close who can see the drone turn to look at it.
+    pub look_range: f32,
+    /// `peds_look_cooldown_ms`: how long one person waits before turning to look again.
+    pub look_cooldown_ms: u64,
+    /// `peds_close_pass` (m): a drone passing this close makes people step away...
+    pub close_pass: f32,
+    /// `peds_close_pass_speed` (m/s): ...when it passes at least this fast (or hovers at half the
+    /// distance).
+    pub close_pass_speed: f32,
+    /// `peds_walk_away` (m): how far they go.
+    pub walk_away: f32,
+    /// `peds_walk_away_ms`: how long they keep at it before going back to what they did.
+    pub walk_away_ms: u64,
+    /// `peds_walk_cooldown_ms`: how long before the same person steps away again.
+    pub walk_cooldown_ms: u64,
+    /// `peds_damage_scale`: percent of a person's health per joule^exponent.
+    pub damage_scale: f32,
+    /// `peds_damage_exponent`: how much faster than the energy the damage grows.
+    pub damage_exponent: f32,
+    /// `peds_min_energy` (J): softer touches do no damage.
+    pub min_energy: f32,
+    /// `peds_max_damage_pct`: the most one hit takes, in percent of the person's health.
+    pub max_damage_pct: f32,
+    /// `peds_ragdoll_min_mass_g` (g): lighter drones never knock anyone over.
+    pub ragdoll_min_mass_g: f32,
+    /// `peds_ragdoll_min_energy` (J): and heavier ones only from this much energy.
+    pub ragdoll_min_energy: f32,
+    /// `peds_ragdoll_push`: the shove given with a knock-over hit (the game's impulse units).
+    pub ragdoll_push: f32,
+    /// `peds_hit_cooldown_ms`: one person takes at most one hit in this time.
+    pub hit_cooldown_ms: u64,
+}
+
+impl Tuning {
+    pub const DEFAULT: Tuning = Tuning {
+        enabled: true,
+        look_range: 12.0,
+        look_cooldown_ms: 8000,
+        close_pass: 2.5,
+        close_pass_speed: 3.0,
+        walk_away: 7.0,
+        walk_away_ms: 6000,
+        walk_cooldown_ms: 10_000,
+        damage_scale: 0.06,
+        damage_exponent: 1.3,
+        min_energy: 0.5,
+        max_damage_pct: 100.0,
+        ragdoll_min_mass_g: 250.0,
+        ragdoll_min_energy: 40.0,
+        ragdoll_push: 20.0,
+        hit_cooldown_ms: 300,
+    };
+
+    /// Percent of a person's health one hit of `energy` joules takes (0 below `min_energy`).
+    pub fn damage_pct(&self, energy: f32) -> f32 {
+        if !(energy >= self.min_energy) {
+            return 0.0;
+        }
+        (self.damage_scale * libm::powf(energy, self.damage_exponent)).clamp(0.0, self.max_damage_pct)
+    }
+
+    /// Whether a hit by a drone of `mass` kg with `energy` joules knocks the person over.
+    pub fn knocks_over(&self, mass: f32, energy: f32) -> bool {
+        mass * 1000.0 >= self.ragdoll_min_mass_g && energy >= self.ragdoll_min_energy
+    }
+}
+
+/// A person's body for the hit test: from the entity position (about the hips, a metre above the
+/// feet) down to the feet and up to the head.
+const BODY_DOWN: f32 = 1.0;
+const BODY_UP: f32 = 0.75;
+const BODY_RADIUS: f32 = 0.3;
+/// The longest a whoop's hit keeps a person from falling limp.
+const NO_RAGDOLL_MS: u64 = 1500;
+/// Line-of-sight probes per tick, for the look.
+const LOOKS_PER_TICK: u32 = 4;
+/// How often libfpv's settings file is checked for another quad.
+const QUAD_CHECK_MS: u64 = 2000;
+
+/// One person the drone has met.
+struct Person {
+    address: usize,
+    slot: u32,
+    seen: u64,
+    next_look: u64,
+    next_walk: u64,
+    next_hit: u64,
+    /// The step-away task, and when it is called off.
+    walking: Option<(Task, u64)>,
+    /// When the person may fall limp again after a whoop's hit (it was allowed before).
+    restore_ragdoll: Option<u64>,
+}
+
+struct State {
+    tuning: Tuning,
+    people: Vec<Person>,
+    /// The drone at the last active tick: position, velocity.
+    last: Option<(Vec3, Vec3)>,
+    quad: Option<Quad>,
+    quad_stamp: Option<(u64, u64)>,
+    next_quad_check: u64,
+    looks: u32,
+    next_summary: u64,
+}
+
+struct Slot(UnsafeCell<Option<State>>);
+unsafe impl Sync for Slot {}
+static STATE: Slot = Slot(UnsafeCell::new(None));
+
+fn state() -> &'static mut State {
+    // SAFETY: Z-ROX's home thread only (registration and the mod's timer both run there).
+    let s = unsafe { &mut *STATE.0.get() };
+    s.get_or_insert_with(|| State {
+        tuning: Tuning::DEFAULT,
+        people: Vec::new(),
+        last: None,
+        quad: None,
+        quad_stamp: None,
+        next_quad_check: 0,
+        looks: 0,
+        next_summary: 0,
+    })
+}
+
+/// Reads the `peds_*` settings.
+pub fn configure(module: &mut Mod) {
+    let mut t = Tuning::DEFAULT;
+    let f = |m: &Mod, key: &str, v: &mut f32| {
+        if let Some(s) = m.setting(key) {
+            match s.trim().trim_matches('"').parse::<f32>() {
+                Ok(x) if x.is_finite() && x >= 0.0 => *v = x,
+                _ => zrox::log!("larp-fpv: [mod] {key} = {s} is not a number; using {v}"),
+            }
+        }
+    };
+    let ms = |m: &Mod, key: &str, v: &mut u64| {
+        if let Some(s) = m.setting(key) {
+            match s.trim().trim_matches('"').parse::<u64>() {
+                Ok(x) => *v = x,
+                _ => zrox::log!("larp-fpv: [mod] {key} = {s} is not a whole number; using {v}"),
+            }
+        }
+    };
+    if let Some(on) = module.setting_bool("peds") {
+        t.enabled = on;
+    }
+    f(module, "peds_look_range", &mut t.look_range);
+    ms(module, "peds_look_cooldown_ms", &mut t.look_cooldown_ms);
+    f(module, "peds_close_pass", &mut t.close_pass);
+    f(module, "peds_close_pass_speed", &mut t.close_pass_speed);
+    f(module, "peds_walk_away", &mut t.walk_away);
+    ms(module, "peds_walk_away_ms", &mut t.walk_away_ms);
+    ms(module, "peds_walk_cooldown_ms", &mut t.walk_cooldown_ms);
+    f(module, "peds_damage_scale", &mut t.damage_scale);
+    f(module, "peds_damage_exponent", &mut t.damage_exponent);
+    f(module, "peds_min_energy", &mut t.min_energy);
+    f(module, "peds_max_damage_pct", &mut t.max_damage_pct);
+    f(module, "peds_ragdoll_min_mass_g", &mut t.ragdoll_min_mass_g);
+    f(module, "peds_ragdoll_min_energy", &mut t.ragdoll_min_energy);
+    f(module, "peds_ragdoll_push", &mut t.ragdoll_push);
+    ms(module, "peds_hit_cooldown_ms", &mut t.hit_cooldown_ms);
+    t.max_damage_pct = t.max_damage_pct.min(100.0);
+    zrox::log!(
+        "larp-fpv: pedestrians {}: look {:.0} m, step away under {:.1} m, damage {}% x E^{} (from {} J, at most {}%), knock-over from {} g and {} J, hit cooldown {} ms",
+        if t.enabled { "react" } else { "off" },
+        t.look_range, t.close_pass, t.damage_scale, t.damage_exponent, t.min_energy, t.max_damage_pct,
+        t.ragdoll_min_mass_g, t.ragdoll_min_energy, t.hit_cooldown_ms
+    );
+    state().tuning = t;
+}
+
+/// Each tick. `drone`: its position and velocity while it flies (None while there is no flight,
+/// it is parked, the game is paused or the drone waits for the world to load): then nobody
+/// reacts, and what people were told to do is called off in time as usual.
+pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
+    let s = state();
+    let now = game.now_ms();
+    housekeeping(game, s, now);
+    let Some((at, velocity)) = drone.filter(|(p, v)| p.is_finite() && v.is_finite()) else {
+        s.last = None;
+        return;
+    };
+    if !s.tuning.enabled {
+        return;
+    }
+    if now >= s.next_quad_check {
+        s.next_quad_check = now + QUAD_CHECK_MS;
+        let stamp = preset::stamp();
+        if s.quad.is_none() || stamp != s.quad_stamp {
+            s.quad_stamp = stamp;
+            let quad = preset::current();
+            match &quad {
+                Some(q) => zrox::log!("larp-fpv: pedestrians: the drone is \"{}\", {:.0} g", q.name, q.mass * 1000.0),
+                None => zrox::log!("larp-fpv: pedestrians: could not read libfpv's preset; taking the drone as 500 g"),
+            }
+            s.quad = quad;
+        }
+    }
+    let quad = s.quad.clone().unwrap_or(Quad { name: "unknown".into(), mass: 0.5 });
+    let (from, last_velocity) = s.last.unwrap_or((at, velocity));
+    s.last = Some((at, velocity));
+    // The tick after a hit may already see the drone bounced off: the faster of the two is the
+    // speed it came in with.
+    let impact_velocity = if last_velocity.length() > velocity.length() { last_velocity } else { velocity };
+    // About the size of the quad: 6 cm for a whoop, 15 cm for a 5", up to 20 cm.
+    let drone_radius = (0.05 + 0.18 * quad.mass).min(0.2);
+
+    let reach = s.tuning.look_range.max(s.tuning.close_pass) + from.distance(at);
+    let Ok(near) = game.entities_near(EntityKind::Ped, at, reach) else { return };
+    let player = game.player().ok().map(|p| p.entity().address());
+    let mut probes = 0u32;
+    for e in near {
+        if Some(e.address()) == player {
+            continue;
+        }
+        let Some(p) = e.as_ped() else { continue };
+        if p.vehicle().ok().flatten().is_some() {
+            continue;
+        }
+        if p.death_state().map_or(true, |d| d != DeathState::Alive) {
+            continue;
+        }
+        let Ok(pos) = p.position() else { continue };
+        let ambient = p.is_ambient().unwrap_or(false);
+        let i = match s.people.iter().position(|q| q.address == e.address() && q.slot == e.slot()) {
+            Some(i) => i,
+            None => {
+                s.people.push(Person {
+                    address: e.address(),
+                    slot: e.slot(),
+                    seen: now,
+                    next_look: 0,
+                    next_walk: 0,
+                    next_hit: 0,
+                    walking: None,
+                    restore_ragdoll: None,
+                });
+                s.people.len() - 1
+            }
+        };
+        s.people[i].seen = now;
+        let t = s.tuning;
+        let feet = pos - Vec3::UP * BODY_DOWN;
+        let head = pos + Vec3::UP * BODY_UP;
+        let gap = segment_distance(from, at, feet, head) - BODY_RADIUS;
+
+        if gap <= drone_radius + 0.05 {
+            if now >= s.people[i].next_hit {
+                s.people[i].next_hit = now + t.hit_cooldown_ms;
+                let ped_velocity = p.velocity().unwrap_or(Vec3::ZERO);
+                let relative = impact_velocity - ped_velocity;
+                let speed = relative.length();
+                let energy = 0.5 * quad.mass * speed * speed;
+                let pct = t.damage_pct(energy);
+                let knock = t.knocks_over(quad.mass, energy);
+                let max = p.max_health().unwrap_or(100).max(1);
+                let before = p.health().unwrap_or(0);
+                let hp = if pct > 0.0 { libm::ceilf(pct / 100.0 * max as f32).max(1.0) as i32 } else { 0 };
+                // A light drone never knocks anyone over: the game's own hit reaction to the
+                // damage must not either.
+                if !knock && s.people[i].restore_ragdoll.is_none() && p.can_ragdoll().unwrap_or(false) && p.set_can_ragdoll(false).is_ok() {
+                    s.people[i].restore_ragdoll = Some(now + NO_RAGDOLL_MS);
+                }
+                if hp > 0 {
+                    let _ = p.damage(hp);
+                }
+                if knock {
+                    let mut dir = relative * (1.0 / speed.max(0.01));
+                    dir = Vec3::new(dir.x, dir.y, dir.z.max(0.0) + 0.25);
+                    let strength = t.ragdoll_push * libm::sqrtf((energy / t.ragdoll_min_energy.max(0.01)).min(4.0));
+                    let _ = p.activate_physics();
+                    let _ = p.apply_force(Force::Impulse, dir * strength, Vec3::ZERO, false);
+                }
+                let after = p.health().unwrap_or(before);
+                let dstate = p.death_state().unwrap_or(DeathState::Alive);
+                zrox::log!(
+                    "larp-fpv: ped hit: ped {:#x}/{} ({}), drone \"{}\" {:.0} g, impact {:.1} m/s ({:.0} km/h), energy {:.1} J, damage {} HP ({:.2}% of {}), health {} -> {}, knocked over {}, now {:?}",
+                    e.address(), e.slot(), if ambient { "ambient" } else { "scripted" }, quad.name, quad.mass * 1000.0,
+                    speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
+                );
+                // Someone left standing walks off, hurrying after a hard hit.
+                if ambient && !knock && dstate == DeathState::Alive {
+                    walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
+                }
+            }
+            continue;
+        }
+
+        if !ambient || s.people[i].walking.is_some() {
+            continue;
+        }
+        let dist = (gap + BODY_RADIUS).max(0.0);
+        let passing = (velocity - p.velocity().unwrap_or(Vec3::ZERO)).length();
+        if dist < t.close_pass && (passing >= t.close_pass_speed || dist < t.close_pass * 0.5) && now >= s.people[i].next_walk {
+            zrox::log!("larp-fpv: ped {:#x}/{} steps away from the drone ({:.1} m, {:.1} m/s)", e.address(), e.slot(), dist, passing);
+            walk_away(game, s, i, &p, pos, at, velocity, passing, now);
+            continue;
+        }
+        let to_drone = at - head;
+        if to_drone.length() <= t.look_range && now >= s.people[i].next_look && probes < LOOKS_PER_TICK {
+            probes += 1;
+            let blocked = game
+                .raycast(head, at, Hits::MAP | Hits::VEHICLES | Hits::OBJECTS, Some(&*p))
+                .ok()
+                .flatten()
+                .is_some_and(|hit| hit.position.distance(head) < to_drone.length() - 0.3);
+            // Unseen: try again in a moment.
+            s.people[i].next_look = now + if blocked { 1000 } else { t.look_cooldown_ms };
+            if !blocked && p.turn_to(heading_of(to_drone), Some(2500)).is_ok() {
+                s.looks += 1;
+            }
+        }
+    }
+    if s.looks > 0 && now >= s.next_summary {
+        s.next_summary = now + 10_000;
+        zrox::log!("larp-fpv: {} people turned to look at the drone", s.looks);
+        s.looks = 0;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, velocity: Vec3, speed: f32, now: u64) {
+    let t = s.tuning;
+    let mut away = Vec3::new(pos.x - drone.x, pos.y - drone.y, 0.0);
+    if away.length() < 0.2 {
+        // Right under it: off to the side of where it flies.
+        away = Vec3::new(-velocity.y, velocity.x, 0.0);
+    }
+    if away.length() < 0.01 {
+        away = Vec3::new(1.0, 0.0, 0.0);
+    }
+    let target = pos + away * (t.walk_away / away.length());
+    let gait = if speed > 10.0 { Gait::Run } else { Gait::Walk };
+    let person = &mut s.people[i];
+    person.next_walk = now + t.walk_cooldown_ms;
+    person.next_look = now + t.walk_away_ms + 2000;
+    if let Ok(task) = p.go_to(target, gait) {
+        person.walking = Some((task, now + t.walk_away_ms));
+    }
+    let _ = game;
+}
+
+/// Calls off step-away tasks that are done, lets people fall limp again, forgets people gone.
+fn housekeeping(game: &Game<'_>, s: &mut State, now: u64) {
+    for person in s.people.iter_mut() {
+        if let Some((task, until)) = person.walking {
+            // The game's go-to holds the person at the spot: release them to what they did.
+            if now >= until || task.status(game).is_done() {
+                task.cancel(game);
+                person.walking = None;
+            }
+        }
+    }
+    if s.people.iter().any(|q| q.restore_ragdoll.is_some_and(|at| now >= at)) {
+        let peds = game.peds();
+        for person in s.people.iter_mut() {
+            if person.restore_ragdoll.is_some_and(|at| now >= at) {
+                person.restore_ragdoll = None;
+                if let Some(p) = peds.iter().find(|p| p.address() == person.address && p.slot() == person.slot) {
+                    let _ = p.set_can_ragdoll(true);
+                }
+            }
+        }
+    }
+    s.people.retain(|q| q.walking.is_some() || q.restore_ragdoll.is_some() || now.saturating_sub(q.seen) < 60_000);
+}
+
+/// The shortest distance between the segments a-b and c-d.
+fn segment_distance(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f32 {
+    let (u, v, w) = (b - a, d - c, a - c);
+    let (aa, bb, cc, dd, ee) = (u.dot(u), u.dot(v), v.dot(v), u.dot(w), v.dot(w));
+    let den = aa * cc - bb * bb;
+    let (mut sn, mut sd, mut tn, td) = if den < 1e-7 {
+        (0.0f32, 1.0f32, ee, cc)
+    } else {
+        let (sn, tn) = (bb * ee - cc * dd, aa * ee - bb * dd);
+        if sn < 0.0 {
+            (0.0, den, ee, cc)
+        } else if sn > den {
+            (den, den, ee + bb, cc)
+        } else {
+            (sn, den, tn, den)
+        }
+    };
+    if tn < 0.0 {
+        tn = 0.0;
+        if -dd < 0.0 {
+            sn = 0.0;
+        } else if -dd > aa {
+            sn = sd;
+        } else {
+            sn = -dd;
+            sd = aa;
+        }
+    } else if tn > td {
+        tn = td;
+        if -dd + bb < 0.0 {
+            sn = 0.0;
+        } else if -dd + bb > aa {
+            sn = sd;
+        } else {
+            sn = -dd + bb;
+            sd = aa;
+        }
+    }
+    let sc = if sn.abs() < 1e-7 || sd.abs() < 1e-7 { 0.0 } else { sn / sd };
+    let tc = if tn.abs() < 1e-7 || td.abs() < 1e-7 { 0.0 } else { tn / td };
+    (w + u * sc - v * tc).length()
+}

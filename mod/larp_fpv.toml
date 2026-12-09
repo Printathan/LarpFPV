@@ -1,0 +1,44 @@
+# LarpFPV in-game mod settings. This file sits next to larp_fpv.dll (Larp\mods\LarpFPV\mods\).
+# It is read when the game starts: restart the game after changing it. Delete a line to get the
+# built-in value back. Keep comments on their own lines.
+
+[mod]
+
+# --- Pedestrians and the drone -------------------------------------------------------------
+# People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
+# them. false switches all of it off.
+peds = true
+
+# People this close (metres) who can see the drone turn to look at it, at most once per
+# peds_look_cooldown_ms each.
+peds_look_range = 12.0
+peds_look_cooldown_ms = 8000
+
+# A drone passing closer than peds_close_pass metres, at peds_close_pass_speed m/s or faster
+# (or hovering at half that distance), makes people walk peds_walk_away metres away from it.
+# They go back to what they were doing after peds_walk_away_ms, and the same person doesn't
+# step away again for peds_walk_cooldown_ms.
+peds_close_pass = 2.5
+peds_close_pass_speed = 3.0
+peds_walk_away = 7.0
+peds_walk_away_ms = 6000
+peds_walk_cooldown_ms = 10000
+
+# Hit damage. Impact energy E = 0.5 x drone mass (kg) x impact speed^2 (m/s, relative to the
+# person), in joules. Damage = peds_damage_scale x E ^ peds_damage_exponent, in percent of the
+# person's health, at most peds_max_damage_pct per hit; nothing below peds_min_energy joules.
+# With these values: Air65 (26 g) at 30 m/s = 1.5%, a 5" (550 g) at 15 m/s = 13%, at 30 m/s = 78%.
+peds_damage_scale = 0.06
+peds_damage_exponent = 1.3
+peds_min_energy = 0.5
+peds_max_damage_pct = 100
+
+# Knock-over (ragdoll): only drones of at least peds_ragdoll_min_mass_g grams, hitting with at
+# least peds_ragdoll_min_energy joules (a 5" at about 12 m/s). Lighter drones never knock anyone
+# over. peds_ragdoll_push is the shove given with it (the game's own impulse units).
+peds_ragdoll_min_mass_g = 250
+peds_ragdoll_min_energy = 40
+peds_ragdoll_push = 20
+
+# One person takes at most one hit in this many milliseconds.
+peds_hit_cooldown_ms = 300

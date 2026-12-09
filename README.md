@@ -30,6 +30,7 @@ Larp\mods\LarpFPV.dll
 Larp\mods\LarpFPV\fpvhost.dll
 Larp\mods\LarpFPV\libfpv.dll
 Larp\mods\LarpFPV\mods\larp_fpv.dll
+Larp\mods\LarpFPV\mods\larp_fpv.toml
 ```
 
 Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` and the
@@ -84,6 +85,53 @@ F5 to F10 belong to Larp (F5 on-foot keys, F6 mouse capture, F7 first-person vie
 auto-center, F9 performance panel, F10 Larp's settings) and are never used by the mod. If you pick another key for the
 settings window in its own options, avoid those.
 
+## Pedestrians
+
+People notice the drone while it flies (not while it is parked or the game is paused):
+
+- **They look at it:** people within about 12 m who can see the drone turn to face it.
+- **They step away:** a drone buzzing past closer than about 2.5 m makes them walk a few metres
+  away from it, running if it was fast. After a few seconds they go back to what they were doing,
+  and the same person won't do it again for a while.
+- **Hits hurt, by how hard they are:** the damage follows the impact energy, ½ × drone weight ×
+  impact speed² (the speed relative to the person). A tiny whoop does almost nothing; a 5" at full
+  speed takes most of a person's health. Only drones of 250 g and up can knock someone over
+  (ragdoll), and only from a solid hit; whoops never do. The drone's weight is the quad picked in
+  F4 > Drone, read from libfpv's preset files.
+
+| Drone (weight) | 5 m/s | 15 m/s | 30 m/s |
+| --- | --- | --- | --- |
+| BetaFPV Air65 (26 g) | 0.3 J, nothing | 2.9 J, 0.2% | 11.7 J, 1.5% |
+| Fluid75 (33 g) | 0.4 J, nothing | 3.7 J, 0.3% | 15 J, 2% |
+| PropEater 5" (489 g) | 6 J, 0.6% | 55 J, 11%, knocked over | 220 J, 67%, knocked over |
+| Freestyler 5" (552 g) | 7 J, 0.7% | 62 J, 13%, knocked over | 249 J, 78%, knocked over |
+
+(Percent of the person's health; every hit that does damage takes at least 1 point.)
+
+Every hit is written to `Larp\mods\LarpFPV\zrox.log` ("ped hit": the drone, its weight, the impact
+speed, energy, damage, health before and after, knocked over or not), for tuning. The numbers are
+settings in `Larp\mods\LarpFPV\mods\larp_fpv.toml` (read when the game starts; delete a line for
+the built-in value):
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `peds` | `true` | All of the above on or off |
+| `peds_look_range` | `12.0` | Metres within which people look at the drone |
+| `peds_look_cooldown_ms` | `8000` | How often one person turns to look again |
+| `peds_close_pass` | `2.5` | Metres: a drone passing closer makes people step away |
+| `peds_close_pass_speed` | `3.0` | m/s: ...when passing at least this fast (or hovering at half the distance) |
+| `peds_walk_away` | `7.0` | Metres they walk away |
+| `peds_walk_away_ms` | `6000` | How long before they go back to what they were doing |
+| `peds_walk_cooldown_ms` | `10000` | How long before the same person steps away again |
+| `peds_damage_scale` | `0.06` | Damage in % of health = scale × energy (J) ^ exponent |
+| `peds_damage_exponent` | `1.3` | |
+| `peds_min_energy` | `0.5` | Joules: softer touches do no damage |
+| `peds_max_damage_pct` | `100` | Most one hit can take, in % of health |
+| `peds_ragdoll_min_mass_g` | `250` | Lighter drones never knock anyone over |
+| `peds_ragdoll_min_energy` | `40` | Joules needed to knock someone over (a 5" at about 12 m/s) |
+| `peds_ragdoll_push` | `20` | The shove that goes with a knock-over (the game's own units) |
+| `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
+
 ## Settings (F4)
 
 F4 opens libfpv's settings window over the game; the game is held still while it is open.
@@ -110,7 +158,7 @@ The drone takes no damage and the battery never runs out. Water only slows it do
 | Part | Folder | What it does |
 | --- | --- | --- |
 | `LarpFPV.dll` | `loader/` | Loaded by Larp from `mods`; links the Z-ROX mod into the game. |
-| `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, flight keys, overlay (OSD, props, video look), keeps the controls from the character. |
+| `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, flight keys, overlay (OSD, props, video look), keeps the controls from the character, pedestrian reactions (`peds.rs`). |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`). |
 | `fpvhost.dll` | `fpvhost/` | Runs libfpv on its own thread (about 400 Hz), writes the game camera, plays sound, draws libfpv's settings window over the game (`ui.c`), owns LarpFPV's own options. |
 | `libfpv.dll` | built from libfpv | The simulator and Betaflight SITL. |

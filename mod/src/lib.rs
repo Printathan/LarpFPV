@@ -14,6 +14,8 @@ mod game_hud;
 mod menu;
 mod overlay;
 mod pad_block;
+mod peds;
+mod preset;
 mod world;
 
 use core::cell::UnsafeCell;
@@ -146,6 +148,7 @@ fn register(module: &mut Mod) {
         Some(at) => bridge::set(at),
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
+    peds::configure(module);
     module.on_start(|game| {
         camera_guard::install();
         overlay::load(game);
@@ -221,6 +224,9 @@ fn register(module: &mut Mod) {
                 b.set_game_running(!paused);
             }
             let altitude = if flight().is_some() { keep_flying(game, paused) } else { None };
+            // People react only to a drone in the air: not parked, not paused, not waiting for
+            // the world to load around it.
+            peds::update(game, if paused { None } else { reacting_drone() });
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
             game_hud::update(game, flight().is_some() && !paused);
             pad_block::set(flight().is_some() && !paused, settings_open);
@@ -453,6 +459,13 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     }
     // Betaflight's altitude is the height above where it armed: here, above the take-off point.
     Some(drone.z - f.home.z)
+}
+
+/// The flying drone's position and velocity, while people should react to it.
+fn reacting_drone() -> Option<(Vec3, Vec3)> {
+    let f = flight().as_ref()?;
+    let b = bridge::get().ok()?;
+    (f.settle_until == 0 && b.idle() && b.state() == bridge::STATE_FLYING).then(|| (b.position(), b.velocity()))
 }
 
 /// Puts the menu, the OSD and the props on screen as the options and the flight want them.

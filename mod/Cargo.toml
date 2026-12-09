@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 [dependencies]
 zrox = { path = "../zrox/crates/zrox", features = ["short-camera-handoff"] }
 zrox-rt = { path = "../zrox/crates/zrox-rt" }
+libm = "0.2"
 
 [profile.dev]
 panic = "abort"
