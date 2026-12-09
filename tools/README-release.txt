@@ -43,6 +43,11 @@ PROPS IN VIEW
   F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that
   choice is kept: turn them back on there.
 
+PILOT GEAR
+  F4 > Fly > Pilot gear: while you fly, your character wears VR-style goggles and holds a game
+  controller as a stand-in radio. Off by default. Parking puts the clothes back as they were.
+  A change applies from the next take-off (or when a parked drone flies on).
+
 PEOPLE
   People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only

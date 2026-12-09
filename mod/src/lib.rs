@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod bridge;
 mod camera_guard;
+mod gear;
 mod game_hud;
 mod menu;
 mod overlay;
@@ -114,6 +115,8 @@ struct Flight {
     home: Vec3,
     /// Until then the drone stays paused while no surface has been found around it.
     settle_until: u64,
+    /// pilot_gear was On at take-off or flying on: the character wears the gear while flying.
+    gear: bool,
 }
 
 /// The take-off point of the parked drone, kept for when it flies on.
@@ -140,6 +143,12 @@ fn flight() -> &'static mut Option<Flight> {
     unsafe { &mut *FLIGHT.0.get() }
 }
 
+/// Option row `i` as fpvhost last published it (bridge::OPT_*); 0 (off) before the first publish.
+fn option(i: usize) -> i32 {
+    // SAFETY: home thread only, see `MenuSlot`; no `&mut` to MENU is live across this call.
+    unsafe { &*MENU.0.get() }.values().get(i).copied().unwrap_or(0)
+}
+
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
@@ -149,6 +158,10 @@ fn register(module: &mut Mod) {
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
     peds::configure(module);
+    module.on_unload(|_| {
+        gear::unload();
+        Ok(())
+    });
     module.on_start(|game| {
         camera_guard::install();
         overlay::load(game);
@@ -227,6 +240,8 @@ fn register(module: &mut Mod) {
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
             peds::update(game, if paused { None } else { reacting_drone() });
+            // Goggles on while a flight is on (take_off/fly_on), off once end_flight (or park) ends it.
+            gear::tick(game, flight().as_ref().is_some_and(|f| f.gear));
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
             game_hud::update(game, flight().is_some() && !paused);
             pad_block::set(flight().is_some() && !paused, settings_open);
@@ -302,6 +317,7 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, settle: 
         start,
         home,
         settle_until: if settle { now + SETTLE_MS } else { 0 },
+        gear: option(bridge::OPT_PILOT_GEAR) == 1,
     }
 }
 

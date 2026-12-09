@@ -26,13 +26,13 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 8u
+#define BRIDGE_VERSION 9u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
 #define MAX_PLANES 48
-#define MAX_OPTIONS 16
+#define MAX_OPTIONS 17
 #define OSD_CELLS (FPV_OSD_ROWS * FPV_OSD_COLS)
 
 /* A surface one of the game's line probes hit: valid as a flat disc of `radius` around `point`
@@ -134,18 +134,18 @@ _Static_assert(offsetof(FpvBridge, world_seq) == 252, "bridge layout");
 _Static_assert(offsetof(FpvBridge, planes) == 272, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_request) == 1816, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_values) == 1840, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_labels) == 1904, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_texts) == 2288, "bridge layout");
-_Static_assert(offsetof(FpvBridge, configurator) == 2928, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd_seq) == 2992, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd) == 3000, "bridge layout");
-_Static_assert(offsetof(FpvBridge, pilot) == 3480, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_seq) == 3504, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_lines) == 3520, "bridge layout");
-_Static_assert(offsetof(FpvBridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(offsetof(FpvBridge, props_seq) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
-_Static_assert(offsetof(FpvBridge, prop_hubs) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 1908, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 2316, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 2996, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 3060, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 3068, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 3548, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 3572, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 3588, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148, "bridge layout");  /* 4 of them padding at the end */
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -465,7 +465,7 @@ static void start_audio(void) {
  * ------------------------------------------------------------------------------------------- */
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
-    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_COUNT
+    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PILOT_GEAR, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -492,6 +492,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"props", "Props in view", 2, 0},
     {L"signal_loss_off", "Analog signal loss", 2, 0},
     {L"configurator", "Betaflight Configurator", 1, 0},
+    {L"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
 };
 
 static int g_opt[O_COUNT];
@@ -543,6 +544,7 @@ static void opt_text(int i, char *out, size_t n) {
     case O_PROPS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_SIGNAL_LOSS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_CONFIGURATOR: snprintf(out, n, "%s", g_bridge.configurator[0] ? g_bridge.configurator : "off"); break;
+    case O_PILOT_GEAR: snprintf(out, n, "%s", v ? "On" : "Off"); break;
     default: out[0] = 0;
     }
 }
@@ -1234,7 +1236,7 @@ static void publish_props(const fpv_frame *f, const fpv_camera *c) {
  * where you hear from); ours are only the ones it lacks. */
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
-           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR;
+           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PILOT_GEAR;
 }
 
 static int init_libfpv(void) {

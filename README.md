@@ -142,7 +142,7 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 - **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
   settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
   digital video, aspect ratio, OSD style (Betaflight / simple / off), props in view, analog signal
-  loss and sound tone (Soft takes the edge off the motors' whine).
+  loss, sound tone (Soft takes the edge off the motors' whine) and pilot gear (below).
 - **Radio:** radio and controller setup.
 - **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
   presets).
@@ -153,6 +153,10 @@ F4 opens libfpv's settings window over the game; the game is held still while it
   Options > manual connection mode). While it is connected the drone won't arm, like a real quad on USB.
 
 Each quad starts with a LarpFPV OSD layout the first time you fly it; after that the layout is yours.
+
+**Pilot gear** (default Off): while you fly, the character wears VR-style goggles (the game takes the cap off
+for them) and holds a game controller as a stand-in radio. Parking puts the clothes back exactly as they were.
+Switch it on in F4 > Fly > Pilot gear; a change applies from the next take-off or when the drone flies on.
 
 The drone takes no damage and the battery never runs out. Water only slows it down.
 
@@ -187,6 +191,11 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
 5. Release zip: `tools\package.ps1 -Version 0.6`.
+
+## Credits
+
+Command names and argument layouts were checked against VISE, Kerosene and the vicehook/scripthook-vi NativeDB
+(CC BY 4.0). Only facts were used; no code was taken.
 
 ## License
 
