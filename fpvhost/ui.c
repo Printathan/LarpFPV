@@ -442,11 +442,13 @@ static DWORD WINAPI ui_thread(void *arg) {
         HWND fg = GetForegroundWindow();
         /* Its key in the game opens it: libfpv toggles on its own key (F4 here, the player may
          * pick another in the window), so each F-key press goes to libfpv, except F2 and F3,
-         * the mod's flight keys. In our window libfpv gets the keys from the messages above. */
+         * the mod's flight keys. In our window libfpv gets the keys from the messages above.
+         * Not with Alt held: Alt+F4 closes the game and must not open the window on the way. */
+        int alt = GetAsyncKeyState(VK_MENU) < 0;
         for (int k = 0; k < 12; k++) {
             int down = GetAsyncKeyState(VK_F1 + k) < 0;
             int mine = VK_F1 + k == VK_F2 || VK_F1 + k == VK_F3;
-            if (down && !(fkeys_was >> k & 1) && fg == g_game && !mine) {
+            if (down && !(fkeys_was >> k & 1) && fg == g_game && !mine && !alt) {
                 fpv_input_key(FPV_KEY_F1 + k, 1);
                 fpv_input_key(FPV_KEY_F1 + k, 0);
             }
