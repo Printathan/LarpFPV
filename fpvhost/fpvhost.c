@@ -1089,6 +1089,42 @@ static void hold_disarmed(void) {
     }
 }
 
+/* Logs which device flies whenever it changes (libfpv logs each device it finds, with its guid). */
+static void log_input(void) {
+    static fpv_input_status last;
+    fpv_input_status in;
+    memset(&in, 0, sizeof in);
+    in.struct_size = sizeof in;
+    if (fpv_input_get_status(&in) != FPV_OK) return;
+    if (in.source == last.source && in.device_count == last.device_count && in.needs_setup == last.needs_setup &&
+        strcmp(in.device_name, last.device_name) == 0)
+        return;
+    last = in;
+    logf_("input: source %d (1 radio, 2 gamepad, 3 keyboard), device \"%s\", %d device(s), needs setup %d", (int)in.source,
+          in.device_name, in.device_count, in.needs_setup);
+}
+
+/* Logs the switches as Betaflight gets them, and its modes, when either changes: switch positions
+ * in thirds (an analog AUX near a step must not flood the log), at most once a second; a change
+ * held back is logged when the second is up. */
+static void log_switches(const fpv_frame *f) {
+    static int last_key = -1;
+    static uint32_t last_modes = ~0u;
+    static ULONGLONG last_at;
+    int key = 0;
+    for (int k = 4; k < 10; k++) key = key * 3 + (int)lrintf(f->channels[k]) + 1;
+    uint32_t modes = f->flags & (FPV_DRONE_ARMED | FPV_DRONE_MODE_ANGLE | FPV_DRONE_MODE_HORIZON | FPV_DRONE_TURTLE);
+    ULONGLONG now = GetTickCount64();
+    if ((key == last_key && modes == last_modes) || now - last_at < 1000) return;
+    last_key = key;
+    last_modes = modes;
+    last_at = now;
+    logf_("switches: aux1 %.2f aux2 %.2f aux3 %.2f aux4 %.2f aux5 %.2f aux6 %.2f; armed %d angle %d horizon %d turtle %d",
+          f->channels[4], f->channels[5], f->channels[6], f->channels[7], f->channels[8], f->channels[9],
+          !!(modes & FPV_DRONE_ARMED), !!(modes & FPV_DRONE_MODE_ANGLE), !!(modes & FPV_DRONE_MODE_HORIZON),
+          !!(modes & FPV_DRONE_TURTLE));
+}
+
 /* Keeps the Configurator address in the menu current. */
 static void refresh_configurator(void) {
     fpv_configurator_info info;
@@ -1296,12 +1332,7 @@ static int init_libfpv(void) {
     publish_menu();
     logf_("libfpv %s started, data in %s; %u presets", fpv_version_string(), g_data_dir, fpv_preset_count());
     for (uint32_t i = 0; i < fpv_preset_count(); i++) logf_("  preset: %s", fpv_preset_name(i));
-    fpv_input_status in;
-    memset(&in, 0, sizeof in);
-    in.struct_size = sizeof in;
-    if (fpv_input_get_status(&in) == FPV_OK)
-        logf_("input: source %d, device \"%s\", %d device(s), needs setup %d", (int)in.source, in.device_name,
-              in.device_count, in.needs_setup);
+    log_input();
     return 1;
 }
 
@@ -1442,6 +1473,7 @@ static DWORD WINAPI host_thread(void *arg) {
         if (++idle_ticks % 100 == 0) {
             refresh_configurator();
             if (LIBFPV_MENU) seed_new_quads();
+            log_input();
         }
         hold_disarmed();
 
@@ -1500,6 +1532,7 @@ static DWORD WINAPI host_thread(void *arg) {
                         logf_("impact %.1f m/s object %u", frame.impacts[i].speed, frame.impacts[i].object_id);
                 g_bridge.speed_kmh = frame.speed_kmh;
                 g_bridge.armed = (frame.flags & FPV_DRONE_ARMED) != 0;
+                log_switches(&frame);
                 if (++ticks % 2500 == 0)
                     logf_("pos (%.1f, %.1f, %.1f) %.0f km/h armed %u, %ld writes, %u world sets, %u planes, water %d %.1f, "
                           "disarm reason \"%s\"",
