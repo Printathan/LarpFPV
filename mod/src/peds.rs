@@ -16,8 +16,9 @@
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
+use zrox::commands::Args;
 use zrox::query::{Force, Hits};
-use zrox::{heading_of, DeathState, EntityKind, Game, Gait, Mod, Task, Vec3};
+use zrox::{heading_of, DeathState, EntityKind, Game, Gait, Mod, ScriptHandle, Task, Vec3};
 
 use crate::preset::{self, Quad};
 
@@ -100,6 +101,17 @@ const BODY_UP: f32 = 0.75;
 const BODY_RADIUS: f32 = 0.3;
 /// The longest a whoop's hit keeps a person from falling limp.
 const NO_RAGDOLL_MS: u64 = 1500;
+/// A knock-over asks the game to make the person fall limp for this long (min, max ms), and gives
+/// the shove once they are: a shove on someone still standing rarely makes them fall.
+const KNOCK_MS: (u32, u32) = (2500, 3500);
+/// How long to wait for the fall before the shove is dropped.
+const KNOCK_WAIT_MS: u64 = 2000;
+/// _REQUEST_RAGDOLL_FOR_PED (ped, params) -> bool and IS_PED_RAGDOLL (ped) -> bool: the command's
+/// hash and where its handler sits in the game. Called only if the game's handler is that one.
+const REQUEST_RAGDOLL: (u64, usize) = (0x54b6_2956_7f80_cd9a, 0x04bd_49e0);
+const IS_RAGDOLL: (u64, usize) = (0xa7e3_a4aa_b81b_1688, 0x04bd_1410);
+/// The fall type "relax" (joaat of the name). The type "script" says yes but nobody falls.
+const RAGDOLL_RELAX: u32 = 0x4349_e22b;
 /// Line-of-sight probes per tick, for the look.
 const LOOKS_PER_TICK: u32 = 4;
 /// How often libfpv's settings file is checked for another quad.
@@ -117,6 +129,8 @@ struct Person {
     walking: Option<(Task, u64)>,
     /// When the person may fall limp again after a whoop's hit (it was allowed before).
     restore_ragdoll: Option<u64>,
+    /// The shove that waits for the person to fall, and when the fall was asked for.
+    knock: Option<(Vec3, u64)>,
 }
 
 struct State {
@@ -262,6 +276,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     next_hit: 0,
                     walking: None,
                     restore_ragdoll: None,
+                    knock: None,
                 });
                 s.people.len() - 1
             }
@@ -285,8 +300,8 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                 let before = p.health().unwrap_or(0);
                 let hp = if pct > 0.0 { libm::ceilf(pct / 100.0 * max as f32).max(1.0) as i32 } else { 0 };
                 // A light drone never knocks anyone over: the game's own hit reaction to the
-                // damage must not either.
-                if !knock && s.people[i].restore_ragdoll.is_none() && p.can_ragdoll().unwrap_or(false) && p.set_can_ragdoll(false).is_ok() {
+                // damage must not either. A light touch on someone already falling changes nothing.
+                if !knock && s.people[i].knock.is_none() && s.people[i].restore_ragdoll.is_none() && p.can_ragdoll().unwrap_or(false) && p.set_can_ragdoll(false).is_ok() {
                     s.people[i].restore_ragdoll = Some(now + NO_RAGDOLL_MS);
                 }
                 if hp > 0 {
@@ -296,8 +311,17 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     let mut dir = relative * (1.0 / speed.max(0.01));
                     dir = Vec3::new(dir.x, dir.y, dir.z.max(0.0) + 0.25);
                     let strength = t.ragdoll_push * libm::sqrtf((energy / t.ragdoll_min_energy.max(0.01)).min(4.0));
-                    let _ = p.activate_physics();
-                    let _ = p.apply_force(Force::Impulse, dir * strength, Vec3::ZERO, false);
+                    // Someone the game kept from falling may fall now.
+                    if p.can_ragdoll() == Ok(false) {
+                        let _ = p.set_can_ragdoll(true);
+                    }
+                    if p.handle().ok().and_then(|h| request_ragdoll(game, h)) == Some(true) {
+                        s.people[i].knock = Some((dir * strength, now));
+                    } else {
+                        // The game said no, or has no such command: the shove alone.
+                        let _ = p.activate_physics();
+                        let _ = p.apply_force(Force::Impulse, dir * strength, Vec3::ZERO, false);
+                    }
                 }
                 let after = p.health().unwrap_or(before);
                 let dstate = p.death_state().unwrap_or(DeathState::Alive);
@@ -307,7 +331,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
                 );
                 // Someone left standing walks off, hurrying after a hard hit.
-                if ambient && !knock && dstate == DeathState::Alive {
+                if ambient && !knock && s.people[i].knock.is_none() && dstate == DeathState::Alive {
                     walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
                 }
             }
@@ -368,7 +392,8 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
     let _ = game;
 }
 
-/// Calls off step-away tasks that are done, lets people fall limp again, forgets people gone.
+/// Calls off step-away tasks that are done, lets people fall limp again, gives the shove to people
+/// who fell, forgets people gone.
 fn housekeeping(game: &Game<'_>, s: &mut State, now: u64) {
     for person in s.people.iter_mut() {
         if let Some((task, until)) = person.walking {
@@ -379,18 +404,66 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64) {
             }
         }
     }
-    if s.people.iter().any(|q| q.restore_ragdoll.is_some_and(|at| now >= at)) {
+    if s.people.iter().any(|q| q.restore_ragdoll.is_some_and(|at| now >= at) || q.knock.is_some()) {
         let peds = game.peds();
         for person in s.people.iter_mut() {
+            let ped = peds.iter().find(|p| p.address() == person.address && p.slot() == person.slot);
             if person.restore_ragdoll.is_some_and(|at| now >= at) {
                 person.restore_ragdoll = None;
-                if let Some(p) = peds.iter().find(|p| p.address() == person.address && p.slot() == person.slot) {
+                if let Some(p) = ped {
                     let _ = p.set_can_ragdoll(true);
+                }
+            }
+            if let Some((push, asked)) = person.knock {
+                let fell = ped.and_then(|p| p.handle().ok()).and_then(|h| is_ragdoll(game, h)) == Some(true);
+                if let (true, Some(p)) = (fell, ped) {
+                    let _ = p.apply_force(Force::Impulse, push, Vec3::ZERO, false);
+                    zrox::log!("larp-fpv: ped {:#x}/{} fell after {} ms, shove {:.0}", person.address, person.slot, now - asked, push.length());
+                    person.knock = None;
+                } else if ped.is_none() {
+                    zrox::log!("larp-fpv: ped {:#x}/{} gone before the fall, no shove", person.address, person.slot);
+                    person.knock = None;
+                } else if now.saturating_sub(asked) >= KNOCK_WAIT_MS {
+                    zrox::log!("larp-fpv: ped {:#x}/{} did not fall within {} ms, no shove", person.address, person.slot, KNOCK_WAIT_MS);
+                    person.knock = None;
                 }
             }
         }
     }
-    s.people.retain(|q| q.walking.is_some() || q.restore_ragdoll.is_some() || now.saturating_sub(q.seen) < 60_000);
+    s.people.retain(|q| q.walking.is_some() || q.restore_ragdoll.is_some() || q.knock.is_some() || now.saturating_sub(q.seen) < 60_000);
+}
+
+/// Whether the game's handler for a command is the one this mod was written against.
+fn checked(game: &Game<'_>, (hash, at): (u64, usize)) -> bool {
+    game.command_handler(hash) == Some(zrox::hooks::game_base() + at)
+}
+
+/// Asks the game to make the person fall limp ("relax", for KNOCK_MS); None if the command is
+/// not the expected one.
+fn request_ragdoll(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+    if !checked(game, REQUEST_RAGDOLL) {
+        return None;
+    }
+    // +0 type, +4 min ms, +8 max ms; other types read up to +0x80.
+    #[repr(C, align(16))]
+    struct Params([u32; 64]);
+    let mut params = Params([0; 64]);
+    params.0[..3].copy_from_slice(&[RAGDOLL_RELAX, KNOCK_MS.0, KNOCK_MS.1]);
+    let mut a = Args::new();
+    a.handle(h).ptr(&params);
+    // SAFETY: (Handle ped, params*) -> bool, as the handler reads it.
+    unsafe { game.call_by_hash(REQUEST_RAGDOLL.0, &a, 1) }.map(|r| r.bool())
+}
+
+/// Whether the person is limp now; None if the command is not the expected one.
+fn is_ragdoll(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+    if !checked(game, IS_RAGDOLL) {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(h);
+    // SAFETY: (Handle ped) -> bool.
+    unsafe { game.call_by_hash(IS_RAGDOLL.0, &a, 1) }.map(|r| r.bool())
 }
 
 /// The shortest distance between the segments a-b and c-d.

@@ -46,8 +46,9 @@ PROPS IN VIEW
 PEOPLE
   People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
-  drones of 250 g and up can knock someone over (not reliable yet). Every hit is logged in
-  Larp\mods\LarpFPV\zrox.log; the numbers are in larp_fpv.toml (restart the game after a change).
+  drones of 250 g and up can knock someone over (worked in an earlier test build, not yet
+  flown in this one). Every hit is logged in Larp\mods\LarpFPV\zrox.log; the numbers are in
+  larp_fpv.toml (restart the game after a change).
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
