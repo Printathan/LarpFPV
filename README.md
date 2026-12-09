@@ -119,6 +119,9 @@ People notice the drone while it flies (not while it is parked or the game is pa
   (ragdoll), and only from a solid hit; whoops never do. The drone's weight is the quad picked in
   F4 > Drone, read from libfpv's preset files.
 
+Story and mission characters are left alone: they don't look, step away or take damage, so a hit
+can't break a mission. The drone still bounces off them.
+
 | Drone (weight) | 5 m/s | 15 m/s | 30 m/s |
 | --- | --- | --- | --- |
 | BetaFPV Air65 (26 g) | 0.3 J, nothing | 2.9 J, 0.2% | 11.7 J, 1.5% |
@@ -129,7 +132,7 @@ People notice the drone while it flies (not while it is parked or the game is pa
 
 (Percent of the person's health; every hit that does damage takes at least 1 point.)
 
-Knock-over is not reliable yet and will be revisited: in testing, the shove did not visibly make anyone fall. Looking, stepping away and the damage work.
+Knock-over first asks the game to make the person fall, and gives the shove once they are down: in testing, the shove alone did not visibly make anyone fall. This way worked in an earlier test build but has not been flown in this version yet. Looking, stepping away and the damage work.
 
 Every hit is written to `Larp\mods\LarpFPV\zrox.log` ("ped hit": the drone, its weight, the impact
 speed, energy, damage, health before and after, knocked over or not), for tuning. The numbers are
