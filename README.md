@@ -135,6 +135,16 @@ the built-in value):
 | `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
 
+### People extras
+
+F4 > Fly > People extras (Off / On / On, police; default Off) adds to the above. Some people cower or
+put their hands up instead of stepping away, and some film a slow drone 4 m or more away instead of
+looking at it; each person always reacts the same way. With "On, police", three people hit or made
+to step away within a minute bring wanted level 1. Police, criminals and civilians dislike the drone
+with On and hate it with "On, police"; whether anyone opens fire on it is not confirmed yet. A hit
+shoves the drone, and four hits within 20 s cut the motors until a fresh drone (hold F2, or Respawn
+in F4 > Fly).
+
 ## Settings (F4)
 
 F4 opens libfpv's settings window over the game; the game is held still while it is open.
@@ -142,7 +152,7 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 - **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
   settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
   digital video, aspect ratio, OSD style (Betaflight / simple / off), props in view, analog signal
-  loss and sound tone (Soft takes the edge off the motors' whine).
+  loss, sound tone (Soft takes the edge off the motors' whine) and People extras.
 - **Radio:** radio and controller setup.
 - **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
   presets).
@@ -154,14 +164,15 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 
 Each quad starts with a LarpFPV OSD layout the first time you fly it; after that the layout is yours.
 
-The drone takes no damage and the battery never runs out. Water only slows it down.
+The drone takes no damage (only shots with People extras on can bring it down) and the battery never
+runs out. Water only slows it down.
 
 ## How it works
 
 | Part | Folder | What it does |
 | --- | --- | --- |
 | `LarpFPV.dll` | `loader/` | Loaded by Larp from `mods`; links the Z-ROX mod into the game. |
-| `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, flight keys, overlay (OSD, props, video look), keeps the controls from the character, pedestrian reactions (`peds.rs`). |
+| `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, flight keys, overlay (OSD, props, video look), keeps the controls from the character, pedestrian reactions (`peds.rs`) and People extras (`npc.rs`, `standin.rs`). |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`). |
 | `fpvhost.dll` | `fpvhost/` | Runs libfpv on its own thread (about 400 Hz), writes the game camera, plays sound, draws libfpv's settings window over the game (`ui.c`), owns LarpFPV's own options. |
 | `libfpv.dll` | built from libfpv | The simulator and Betaflight SITL. |

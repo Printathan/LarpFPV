@@ -59,7 +59,18 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
         if planes.len() >= MAX_PLANES {
             break;
         }
-        let Ok(Some(hit)) = game.raycast(at, at + d * len, HITS, ignore) else { continue };
+        // The People extras stand-in (standin.rs) is at the drone: past it, cast again from beyond it.
+        let mut from = at;
+        let mut found = None;
+        for _ in 0..2 {
+            let Ok(Some(hit)) = game.raycast(from, at + d * len, HITS, ignore) else { break };
+            if hit.entity.as_ref().is_none_or(|e| Some(e.address()) != crate::standin::address()) {
+                found = Some(hit);
+                break;
+            }
+            from = hit.position + d * 0.01;
+        }
+        let Some(hit) = found else { continue };
         let mut n = hit.normal;
         if n.x * d.x + n.y * d.y + n.z * d.z > 0.0 {
             n = n * -1.0;

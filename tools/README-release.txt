@@ -48,6 +48,11 @@ PEOPLE
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
   drones of 250 g and up can knock someone over (not reliable yet). Every hit is logged in
   Larp\mods\LarpFPV\zrox.log; the numbers are in larp_fpv.toml (restart the game after a change).
+  F4 > Fly > People extras (off by default): some people cower, put their hands up or film the
+  drone instead; with "On, police", three people disturbed within a minute bring the police.
+  Police, criminals and civilians dislike the drone with On and hate it with "On, police";
+  whether anyone opens fire on it is not confirmed yet. A hit shoves the drone, and four hits
+  within 20 s cut the motors until a fresh drone (hold F2).
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.

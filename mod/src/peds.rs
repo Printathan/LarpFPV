@@ -129,6 +129,8 @@ struct State {
     next_quad_check: u64,
     looks: u32,
     next_summary: u64,
+    /// People hit or made to step away since npc.rs last took them (ped addresses).
+    incidents: Vec<usize>,
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -147,7 +149,13 @@ fn state() -> &'static mut State {
         next_quad_check: 0,
         looks: 0,
         next_summary: 0,
+        incidents: Vec::new(),
     })
+}
+
+/// The ambient people hit or made to step away since the last call (npc.rs's police).
+pub(crate) fn take_incidents() -> Vec<usize> {
+    core::mem::take(&mut state().incidents)
 }
 
 /// Reads the `peds_*` settings.
@@ -208,6 +216,15 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
         s.last = None;
         return;
     };
+    // People extras: filming ends once the drone is over FILM_FAR m away (housekeeping ends it).
+    for q in s.people.iter_mut() {
+        if let Some((task, until)) = q.walking.as_mut() {
+            if crate::npc::film_too_far(game, task, q.address, at) {
+                zrox::log!("larp-fpv: npc: {:#x}: filming ends (drone far)", q.address);
+                *until = now;
+            }
+        }
+    }
     if !s.tuning.enabled {
         return;
     }
@@ -238,7 +255,8 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
     let player = game.player().ok().map(|p| p.entity().address());
     let mut probes = 0u32;
     for e in near {
-        if Some(e.address()) == player {
+        // The People extras stand-in (standin.rs) is the drone, not a person.
+        if Some(e.address()) == player || Some(e.address()) == crate::standin::address() {
             continue;
         }
         let Some(p) = e.as_ped() else { continue };
@@ -306,6 +324,9 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     e.address(), e.slot(), if ambient { "ambient" } else { "scripted" }, quad.name, quad.mass * 1000.0,
                     speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
                 );
+                if ambient {
+                    s.incidents.push(e.address());
+                }
                 // Someone left standing walks off, hurrying after a hard hit.
                 if ambient && !knock && dstate == DeathState::Alive {
                     walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
@@ -320,6 +341,12 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
         let dist = (gap + BODY_RADIUS).max(0.0);
         let passing = (velocity - p.velocity().unwrap_or(Vec3::ZERO)).length();
         if dist < t.close_pass && (passing >= t.close_pass_speed || dist < t.close_pass * 0.5) && now >= s.people[i].next_walk {
+            s.incidents.push(e.address());
+            // People extras: some people cower or put their hands up instead.
+            if let Some(task) = crate::npc::instead_of_step_away(game, &p, now) {
+                hold(s, i, task, now);
+                continue;
+            }
             zrox::log!("larp-fpv: ped {:#x}/{} steps away from the drone ({:.1} m, {:.1} m/s)", e.address(), e.slot(), dist, passing);
             walk_away(game, s, i, &p, pos, at, velocity, passing, now);
             continue;
@@ -334,6 +361,11 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                 .is_some_and(|hit| hit.position.distance(head) < to_drone.length() - 0.3);
             // Unseen: try again in a moment.
             s.people[i].next_look = now + if blocked { 1000 } else { t.look_cooldown_ms };
+            // People extras: some people film a slow drone instead.
+            if let Some(task) = (!blocked).then(|| crate::npc::instead_of_look(game, &p, to_drone.length(), velocity.length(), now)).flatten() {
+                hold(s, i, task, now);
+                continue;
+            }
             if !blocked && p.turn_to(heading_of(to_drone), Some(2500)).is_ok() {
                 s.looks += 1;
             }
@@ -366,6 +398,14 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
         person.walking = Some((task, now + t.walk_away_ms));
     }
     let _ = game;
+}
+
+/// Holds a People extras task (npc.rs) in the step-away slot until its end, as walk_away does.
+fn hold(s: &mut State, i: usize, (task, until): (Task, u64), now: u64) {
+    let person = &mut s.people[i];
+    person.next_walk = now + s.tuning.walk_cooldown_ms;
+    person.next_look = until + 2000;
+    person.walking = Some((task, until));
 }
 
 /// Calls off step-away tasks that are done, lets people fall limp again, forgets people gone.
