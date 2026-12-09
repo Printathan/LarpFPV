@@ -17,8 +17,9 @@ You should end up with:
 Then start the game with Larp as usual.
 
 CONTROLS
-  F2  start / stop flying
-  F3  flip the drone upright
+  F2  tap: start flying; while flying, park the drone where it is (tap again to fly on)
+      hold: a fresh drone in front of your character
+  F3  flip the drone upright (can also go on a radio switch: F4 > Radio > Set up game controls)
   F4  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
       and more (use the mouse; F4 or Esc closes it). LarpFPV's own settings (video look, OSD
       style, rate presets...) are buttons in its Fly tab.

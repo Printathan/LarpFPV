@@ -26,7 +26,7 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 6u
+#define BRIDGE_VERSION 7u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -44,8 +44,9 @@ typedef struct WorldPlane {
     uint32_t object;   /* 0 the map, else what was hit (for impacts later) */
 } WorldPlane;
 
-enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3 };
-enum { STATE_STARTING = 0, STATE_READY = 1, STATE_FLYING = 2, STATE_FAILED = -1 };
+enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3, CMD_PARK = 4, CMD_RESUME = 5 };
+/* PARKED: the drone stays where it was, frozen, with no camera, until CMD_RESUME flies on. */
+enum { STATE_STARTING = 0, STATE_READY = 1, STATE_FLYING = 2, STATE_PARKED = 3, STATE_FAILED = -1 };
 
 typedef struct FpvBridge {
     uint32_t magic, version;
@@ -146,6 +147,7 @@ static FpvBridge g_bridge;
 static FILE *g_log;
 static char g_data_dir[MAX_PATH * 3];
 static fpv_drone *g_drone;
+static int g_parked; /* the drone is parked (STATE_PARKED): frozen, not drawn into any camera */
 static float g_ground;
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
@@ -1244,6 +1246,7 @@ static int init_libfpv(void) {
 }
 
 static void spawn(void) {
+    g_parked = 0;
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
@@ -1294,7 +1297,30 @@ static void flip(void) {
     logf_("flipped upright at (%.2f, %.2f, %.2f): %s", at[0], at[1], at[2], r == FPV_OK ? "ok" : fpv_last_error());
 }
 
+/* F2 tapped in flight: the drone stays where it is, frozen (libfpv paused), until it flies on. */
+static void park(void) {
+    if (!g_drone || g_parked) return;
+    g_parked = 1;
+    fpv_set_paused(1);
+    logf_("drone parked at (%.2f, %.2f, %.2f)", g_bridge.position[0], g_bridge.position[1], g_bridge.position[2]);
+    set_message("parked");
+    InterlockedExchange(&g_bridge.state, STATE_PARKED);
+}
+
+/* F2 tapped while parked: flies on from where it was parked, with the world the mod just found there. */
+static void resume(void) {
+    if (!g_drone || !g_parked) return;
+    g_parked = 0;
+    g_have_world = 0;
+    g_plane_count = 0;
+    read_world();
+    logf_("drone flies on from (%.2f, %.2f, %.2f)", g_bridge.position[0], g_bridge.position[1], g_bridge.position[2]);
+    set_message("flying");
+    InterlockedExchange(&g_bridge.state, STATE_FLYING);
+}
+
 static void despawn(void) {
+    g_parked = 0;
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
@@ -1338,11 +1364,13 @@ static DWORD WINAPI host_thread(void *arg) {
             if (g_bridge.command == CMD_SPAWN) spawn();
             else if (g_bridge.command == CMD_DESPAWN) despawn();
             else if (g_bridge.command == CMD_FLIP) flip();
+            else if (g_bridge.command == CMD_PARK) park();
+            else if (g_bridge.command == CMD_RESUME) resume();
             InterlockedExchange(&g_bridge.done, req);
         }
         uint32_t flips = 0;
         fpv_control_poll(CONTROL_FLIP, &flips);
-        if (flips && g_drone) flip();
+        if (flips && g_drone && !g_parked) flip();
         LONG opt = g_bridge.opt_request;
         if (opt != g_bridge.opt_done) {
             MemoryBarrier();
@@ -1367,10 +1395,10 @@ static DWORD WINAPI host_thread(void *arg) {
             /* The mod writes 0 itself for the pause menu; a stale value means its scripts stopped
              * (a loading screen). Signed: its stamp is odd (never 0), so it can be 1 ms ahead of
              * this clock, which unsigned read as stale and paused the drone for a moment. */
-            int paused = alive == 0 || (int32_t)(now_ms - alive) > 300;
+            int paused = g_parked || alive == 0 || (int32_t)(now_ms - alive) > 300;
             if (paused != fpv_is_paused()) {
                 fpv_set_paused(paused);
-                logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
+                if (!g_parked) logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
             }
         } else if (fpv_is_paused()) {
             fpv_set_paused(0);
@@ -1421,11 +1449,11 @@ static DWORD WINAPI host_thread(void *arg) {
 
         if (timer) {
             LARGE_INTEGER due;
-            due.QuadPart = g_drone ? -20000 : -100000; /* 2 ms flying, 10 ms idle (100 ns units) */
+            due.QuadPart = g_drone && !g_parked ? -20000 : -100000; /* 2 ms flying, 10 ms idle (100 ns units) */
             SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
             WaitForSingleObject(timer, INFINITE);
         } else {
-            Sleep(g_drone ? 2 : 10);
+            Sleep(g_drone && !g_parked ? 2 : 10);
         }
     }
 }

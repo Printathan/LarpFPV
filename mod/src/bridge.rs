@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 16;
@@ -27,12 +27,17 @@ pub struct Plane {
 }
 
 pub const CMD_SPAWN: u32 = 1;
+#[allow(dead_code)]
 pub const CMD_DESPAWN: u32 = 2;
 pub const CMD_FLIP: u32 = 3;
+pub const CMD_PARK: u32 = 4;
+pub const CMD_RESUME: u32 = 5;
 
 pub const STATE_STARTING: i32 = 0;
 pub const STATE_READY: i32 = 1;
 pub const STATE_FLYING: i32 = 2;
+/// The drone waits where it was parked, frozen, for `resume`.
+pub const STATE_PARKED: i32 = 3;
 
 #[repr(C)]
 pub struct Bridge {
@@ -189,6 +194,23 @@ impl Bridge {
         self.request.fetch_add(1, Ordering::SeqCst);
     }
 
+    fn command(&self, command: u32) {
+        // SAFETY: as in `spawn`.
+        unsafe { write_volatile(addr_of_mut!((*self.raw()).command), command) };
+        self.request.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Leaves the drone where it is, frozen, until `resume`.
+    pub fn park(&self) {
+        self.command(CMD_PARK);
+    }
+
+    /// Flies the parked drone on from where it waits.
+    pub fn resume(&self) {
+        self.command(CMD_RESUME);
+    }
+
+    #[allow(dead_code)]
     pub fn despawn(&self) {
         // SAFETY: as in `spawn`.
         unsafe { write_volatile(addr_of_mut!((*self.raw()).command), CMD_DESPAWN) };

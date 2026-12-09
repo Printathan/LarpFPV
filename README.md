@@ -39,7 +39,8 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 
 | Key | Action |
 | --- | --- |
-| F2 | Start / stop flying |
+| F2 (tap) | Start flying; while flying, park the drone where it is and go back to your character; tap again to fly on from there |
+| F2 (hold) | A fresh drone on the ground in front of your character |
 | F3 | Flip the drone upright |
 | F4 | Settings window (use the mouse; F4 or Esc closes it) |
 
@@ -67,6 +68,15 @@ F4 > Radio sets it up your own way if you like. A radio is better for real FPV f
 | X | Square | Flight mode: Angle (self-levelling, the default) / Acro |
 | B | Circle | Flip the drone upright |
 | Y | Triangle | Turtle mode (flip over after a crash) on / off |
+
+"Flip upright" can go on a radio switch too: F4 > Radio > "Set up game controls". Each flip of the
+switch, either way, flips the drone upright.
+
+While flying, the game's own HUD (minimap, markers, popups, subtitles) is hidden; it comes back when
+you park or pause.
+
+Parking, and a fresh drone on a held F2, were inspired by schuberty's fork
+(https://github.com/Printathan/LarpFPV/issues/3).
 
 While flying, your controller, mouse and keyboard fly only the drone, not your character. Start or Esc pauses the game as usual: the drone pauses with it and the controls go back to the game's menu until you unpause.
 
