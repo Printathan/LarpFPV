@@ -1,6 +1,6 @@
 //! LarpFPV in-game mod. F2 puts an FPV drone on the ground in front of the player and shows its
-//! camera; F2 again parks the drone where it is and brings the normal camera back, and F2 once
-//! more flies on from there. Holding F2 puts a fresh drone in front of the player. The flying itself happens in fpvhost.dll
+//! camera; F2 again parks the drone (it disarms and comes to rest) and brings the normal camera
+//! back, and F2 once more flies on from there. Holding F2 puts a fresh drone in front of the player. The flying itself happens in fpvhost.dll
 //! (libfpv, the radio, Betaflight), which writes the drone camera into the script camera made
 //! here about 500 times a second. This mod runs on the game's thread a few dozen times a second:
 //! it creates and keeps the camera, and asks fpvhost to spawn and remove the drone.
@@ -223,7 +223,12 @@ fn register(module: &mut Mod) {
             if let Ok(b) = bridge::get() {
                 b.set_game_running(!paused);
             }
-            let altitude = if flight().is_some() { keep_flying(game, paused) } else { None };
+            let altitude = if flight().is_some() {
+                keep_flying(game, paused)
+            } else {
+                keep_parked(game);
+                None
+            };
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
             peds::update(game, if paused { None } else { reacting_drone() });
@@ -461,6 +466,22 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     Some(drone.z - f.home.z)
 }
 
+/// A parked drone falls and comes to rest: the surfaces around it stay current while it moves.
+fn keep_parked(game: &Game<'_>) {
+    let Ok(b) = bridge::get() else { return };
+    let (drone, velocity) = (b.position(), b.velocity());
+    if b.state() != bridge::STATE_PARKED || !b.idle() || !drone.is_finite() || velocity.length() < 0.1 {
+        return;
+    }
+    let player = game.player().ok();
+    let ignore = player.as_ref().map(|p| p.entity());
+    let (planes, water) = world::surroundings(game, drone, velocity, ignore.as_ref());
+    // None found: the world there may not be loaded (parked far away); keep the last set.
+    if !planes.is_empty() {
+        b.publish_world(&planes, water);
+    }
+}
+
 /// The flying drone's position and velocity, while people should react to it.
 fn reacting_drone() -> Option<(Vec3, Vec3)> {
     let f = flight().as_ref()?;
@@ -501,7 +522,7 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>) {
     overlay::update(game, frame);
 }
 
-/// Parks the drone where it is (fpvhost keeps it, frozen) and gives the normal camera back.
+/// Parks the drone (fpvhost disarms it, and it comes to rest) and gives the normal camera back.
 fn park(game: &Game<'_>, reason: &str) {
     if end_flight(game, reason) {
         if let Ok(b) = bridge::get() {

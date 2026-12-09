@@ -36,7 +36,7 @@ pub const CMD_RESUME: u32 = 5;
 pub const STATE_STARTING: i32 = 0;
 pub const STATE_READY: i32 = 1;
 pub const STATE_FLYING: i32 = 2;
-/// The drone waits where it was parked, frozen, for `resume`.
+/// The drone is parked: disarmed and silent, it falls and comes to rest, and waits for `resume`.
 pub const STATE_PARKED: i32 = 3;
 
 #[repr(C)]
@@ -230,12 +230,12 @@ impl Bridge {
         self.request.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Leaves the drone where it is, frozen, until `resume`.
+    /// Disarms the drone on idle sticks and silences it; it falls to rest and waits for `resume`.
     pub fn park(&self) {
         self.command(CMD_PARK);
     }
 
-    /// Flies the parked drone on from where it waits.
+    /// Flies the parked drone on from where it rests.
     pub fn resume(&self) {
         self.command(CMD_RESUME);
     }

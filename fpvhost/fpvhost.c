@@ -45,7 +45,8 @@ typedef struct WorldPlane {
 } WorldPlane;
 
 enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3, CMD_PARK = 4, CMD_RESUME = 5 };
-/* PARKED: the drone stays where it was, frozen, with no camera, until CMD_RESUME flies on. */
+/* PARKED: the drone is disarmed on idle sticks, silent and with no camera, and falls to rest
+ * where it was; CMD_RESUME gives the pilot's radio back and flies on from there. */
 enum { STATE_STARTING = 0, STATE_READY = 1, STATE_FLYING = 2, STATE_PARKED = 3, STATE_FAILED = -1 };
 
 typedef struct FpvBridge {
@@ -161,7 +162,7 @@ static FpvBridge g_bridge;
 static FILE *g_log;
 static char g_data_dir[MAX_PATH * 3];
 static fpv_drone *g_drone;
-static int g_parked; /* the drone is parked (STATE_PARKED): frozen, not drawn into any camera */
+static int g_parked; /* the drone is parked (STATE_PARKED): idle sticks, silent, not drawn into any camera */
 static float g_ground;
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
@@ -430,7 +431,7 @@ static DWORD WINAPI audio_thread(void *arg) {
         }
         for (int i = 0; i < AUDIO_BUFFERS; i++) {
             if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
-            if (g_drone) {
+            if (g_drone && !g_parked) {
                 fpv_audio_read(samples[i], AUDIO_FRAMES);
                 shape(samples[i], AUDIO_FRAMES, &shaper, g_soft_tone);
             } else memset(samples[i], 0, sizeof samples[i]);
@@ -1307,6 +1308,7 @@ static int init_libfpv(void) {
 
 static void spawn(void) {
     g_parked = 0;
+    fpv_input_clear_channels(); /* the pilot's radio, if a parked drone had idle sticks */
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
@@ -1357,20 +1359,23 @@ static void flip(void) {
     logf_("flipped upright at (%.2f, %.2f, %.2f): %s", at[0], at[1], at[2], r == FPV_OK ? "ok" : fpv_last_error());
 }
 
-/* F2 tapped in flight: the drone stays where it is, frozen (libfpv paused), until it flies on. */
+/* F2 tapped in flight: the drone disarms on idle sticks (see host_thread), goes silent and falls
+ * to rest, until it flies on. */
 static void park(void) {
     if (!g_drone || g_parked) return;
     g_parked = 1;
-    fpv_set_paused(1);
-    logf_("drone parked at (%.2f, %.2f, %.2f)", g_bridge.position[0], g_bridge.position[1], g_bridge.position[2]);
+    logf_("drone parked at (%.2f, %.2f, %.2f): idle sticks, silent", g_bridge.position[0], g_bridge.position[1],
+          g_bridge.position[2]);
     set_message("parked");
     InterlockedExchange(&g_bridge.state, STATE_PARKED);
 }
 
-/* F2 tapped while parked: flies on from where it was parked, with the world the mod just found there. */
+/* F2 tapped while parked: flies on from where it came to rest, with the world the mod just found
+ * there. The pilot's radio is back: it arms as its arm switch says. */
 static void resume(void) {
     if (!g_drone || !g_parked) return;
     g_parked = 0;
+    fpv_input_clear_channels();
     g_have_world = 0;
     g_plane_count = 0;
     read_world();
@@ -1381,6 +1386,7 @@ static void resume(void) {
 
 static void despawn(void) {
     g_parked = 0;
+    fpv_input_clear_channels();
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
@@ -1455,15 +1461,19 @@ static DWORD WINAPI host_thread(void *arg) {
             /* The mod writes 0 itself for the pause menu; a stale value means its scripts stopped
              * (a loading screen). Signed: its stamp is odd (never 0), so it can be 1 ms ahead of
              * this clock, which unsigned read as stale and paused the drone for a moment. */
-            int paused = g_parked || alive == 0 || (int32_t)(now_ms - alive) > 300;
+            int paused = alive == 0 || (int32_t)(now_ms - alive) > 300;
             if (paused != fpv_is_paused()) {
                 fpv_set_paused(paused);
-                if (!g_parked) logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
+                logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
             }
         } else if (fpv_is_paused()) {
             fpv_set_paused(0);
         }
         if (g_drone) {
+            /* Parked: idle sticks, arm switch off, fresher than libfpv's 0.5 s, so the radio or
+             * pad cannot reach the drone. Count 0: every channel at its idle value. */
+            static const float idle[1] = {0.0f};
+            if (g_parked) fpv_input_set_channels(idle, 0);
             read_world();
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */

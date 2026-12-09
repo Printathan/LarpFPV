@@ -40,7 +40,7 @@ Start the game with Larp as usual. To uninstall, delete `Larp\mods\LarpFPV.dll` 
 
 | Key | Action |
 | --- | --- |
-| F2 (tap) | Start flying; while flying, park the drone where it is and go back to your character; tap again to fly on from there |
+| F2 (tap) | Start flying; while flying, park the drone and go back to your character; tap again to fly on from where it rests |
 | F2 (hold) | A fresh drone on the ground in front of your character |
 | F3 | Flip the drone upright |
 | F4 | Settings window (use the mouse; F4 or Esc closes it) |
@@ -72,6 +72,11 @@ switch, either way, flips the drone upright.
 
 While flying, the game's own HUD (minimap, markers, popups, subtitles) is hidden; it comes back when
 you park or pause.
+
+A parked drone disarms and goes quiet, and falls or settles until it comes to rest, like a real
+quad you stop flying. F2 flies on from where it rests: arm as usual, with the throttle down. If it
+lies upside down, flip it upright (F3) or use turtle mode; if it then does not arm, flip your arm
+switch off and on again.
 
 Parking, and a fresh drone on a held F2, were inspired by schuberty's fork
 (https://github.com/Printathan/LarpFPV/issues/3).

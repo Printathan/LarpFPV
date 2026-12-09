@@ -18,7 +18,8 @@ You should end up with:
 Then start the game with Larp as usual.
 
 CONTROLS
-  F2  tap: start flying; while flying, park the drone where it is (tap again to fly on)
+  F2  tap: start flying; while flying, park the drone: it disarms and comes to rest (tap again
+      to fly on from there; F3 flips it upright if it lies upside down)
       hold: a fresh drone in front of your character
   F3  flip the drone upright (can also go on a radio switch: F4 > Radio > Set up game controls)
   F4  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
