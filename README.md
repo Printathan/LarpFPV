@@ -8,7 +8,7 @@ rates, tuning, the OSD layout and Betaflight's CLI.
 
 No trainer, no patched game files: Larp loads the mod from its `mods` folder.
 
-**Tested with:** Larp v1.2.2, v1.2.3 and v1.2.4, and the latest CNF release (12/05/2026), the
+**Tested with:** Larp v1.2.2, v1.2.3, v1.2.4, and v1.3.0 and the latest CNF release (12/05/2026), the
 build Larp is forked from.
 
 ## Install
