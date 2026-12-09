@@ -26,7 +26,7 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 7u
+#define BRIDGE_VERSION 8u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -113,6 +113,18 @@ typedef struct FpvBridge {
     uint8_t video_lines[MAX_SIGNAL_LINES * SIGNAL_BYTES];
     /* host -> mod: libfpv's settings window is open (it has the mouse and keyboard). */
     volatile uint32_t overlay_open;
+    /* host -> mod, the drone's own props, motors and arms as the onboard camera sees them
+     * (publish_props); odd while written. Camera space: x right, y up, z forward, metres. */
+    volatile LONG props_seq;
+    uint32_t prop_count;      /* 4, or 0: nothing to draw */
+    float prop_tan;           /* tan of half the camera's vertical field of view */
+    float prop_radius;        /* the prop disc's radius */
+    uint32_t prop_blades;
+    uint32_t prop_ducted;     /* a whoop: ducts around the props, no arms */
+    float prop_axes[9];       /* the drone's right, forward and up axes */
+    float prop_center[3];     /* the frame's centre */
+    float prop_hubs[16];      /* per motor: hub x, y, z, and rpm (+ turns from right toward forward) */
+    uint32_t prop_broken;     /* a bit per motor whose prop is broken */
 } FpvBridge;
 
 _Static_assert(offsetof(FpvBridge, camera) == 40, "bridge layout");
@@ -131,7 +143,9 @@ _Static_assert(offsetof(FpvBridge, pilot) == 3480, "bridge layout");
 _Static_assert(offsetof(FpvBridge, video_seq) == 3504, "bridge layout");
 _Static_assert(offsetof(FpvBridge, video_lines) == 3520, "bridge layout");
 _Static_assert(offsetof(FpvBridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 8, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -1168,6 +1182,52 @@ static void publish_signal(const fpv_frame *f) {
     InterlockedIncrement(&g_bridge.video_seq);
 }
 
+/* The drone's own props, motors and arms in the onboard camera's space, for the overlay to draw
+ * where they really are: at a normal field of view only the tips of the front props reach into
+ * the lower corners, at a wide one the motors and arms come into view too. The frame is rigid, so
+ * only the rpm changes in flight; the overlay spins the blades itself every frame. */
+static void publish_props(const fpv_frame *f, const fpv_camera *c) {
+    int on = g_opt[O_PROPS] == 0 && f->struct_size >= offsetof(fpv_frame, prop_ducted) + sizeof f->prop_ducted &&
+             f->prop_radius > 0.0f && finite3(c->forward);
+    if (!on && g_bridge.prop_count == 0) return;
+    InterlockedIncrement(&g_bridge.props_seq);
+    MemoryBarrier();
+    if (on) {
+        static const float F0[3] = {0.0f, 1.0f, 0.0f}, U0[3] = {0.0f, 0.0f, 1.0f}, R0[3] = {1.0f, 0.0f, 0.0f};
+        float axis[3][3], off[3];
+        rotate(f->rotation, R0, axis[0]);
+        rotate(f->rotation, F0, axis[1]);
+        rotate(f->rotation, U0, axis[2]);
+        for (int k = 0; k < 3; k++) off[k] = f->position[k] - c->position[k];
+#define TO_CAM(v, out) ((out)[0] = dot3((v), c->right), (out)[1] = dot3((v), c->up), (out)[2] = dot3((v), c->forward))
+        for (int a = 0; a < 3; a++) TO_CAM(axis[a], g_bridge.prop_axes + a * 3);
+        TO_CAM(off, g_bridge.prop_center);
+        uint32_t broken = 0;
+        for (int m = 0; m < 4; m++) {
+            const fpv_motor_state *ms = &f->motors[m];
+            float hub[3];
+            for (int k = 0; k < 3; k++)
+                hub[k] = off[k] + axis[0][k] * ms->position[0] + axis[1][k] * ms->position[1] + axis[2][k] * ms->position[2];
+            TO_CAM(hub, g_bridge.prop_hubs + m * 4);
+            /* spin_direction: +1 clockwise seen from above, which turns from forward toward right */
+            g_bridge.prop_hubs[m * 4 + 3] = -ms->rpm * (ms->spin_direction < 0.0f ? -1.0f : 1.0f);
+            if (ms->flags & FPV_MOTOR_PROP_BROKEN) broken |= 1u << m;
+        }
+#undef TO_CAM
+        float fov = c->fov_y_degrees;
+        if (fov < 1.0f) fov = 1.0f;
+        if (fov > 150.0f) fov = 150.0f;
+        g_bridge.prop_tan = tanf(fov * 0.00872665f);
+        g_bridge.prop_radius = f->prop_radius;
+        g_bridge.prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
+        g_bridge.prop_ducted = f->prop_ducted;
+        g_bridge.prop_broken = broken;
+    }
+    g_bridge.prop_count = on ? 4 : 0;
+    MemoryBarrier();
+    InterlockedIncrement(&g_bridge.props_seq);
+}
+
 #include "ui.c"
 
 /* With libfpv's own window, it owns the settings it has itself (the quad, camera, rates, sound,
@@ -1422,6 +1482,7 @@ static DWORD WINAPI host_thread(void *arg) {
                 write_camera(&frame.camera, vtable);
                 publish_osd(&frame);
                 publish_signal(&frame);
+                publish_props(&frame, &frame.camera);
                 g_bridge.flags = frame.flags;
                 g_bridge.video_noise = g_opt[O_SIGNAL_LOSS] ? 0.0f : frame.video.noise;
                 if (g_bridge.pilot_valid && ticks % 25 == 0) {

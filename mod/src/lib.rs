@@ -495,7 +495,7 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>) {
             frame.signal = Some(overlay::Signal { seq, lines: &signal[..], count: n, picture: pic, roll });
         }
         if value(bridge::OPT_PROPS) == 0 {
-            frame.props = Some(b.throttle());
+            frame.props = b.props();
         }
     }
     overlay::update(game, frame);

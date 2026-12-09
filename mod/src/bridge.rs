@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 16;
@@ -92,6 +92,34 @@ pub struct Bridge {
     video_lines: [u8; MAX_SIGNAL_LINES * SIGNAL_BYTES],
     /// libfpv's settings window is open: it has the mouse and keyboard.
     overlay_open: u32,
+    /// The drone's props, motors and arms in camera space (fpvhost.c publish_props).
+    props_seq: AtomicI32,
+    prop_count: u32,
+    prop_tan: f32,
+    prop_radius: f32,
+    prop_blades: u32,
+    prop_ducted: u32,
+    prop_axes: [f32; 9],
+    prop_center: [f32; 3],
+    prop_hubs: [f32; 16],
+    prop_broken: u32,
+}
+
+/// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
+/// z forward, metres.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Props {
+    /// tan of half the vertical field of view.
+    pub tan: f32,
+    pub radius: f32,
+    pub blades: u32,
+    pub ducted: bool,
+    /// The drone's right, forward and up axes.
+    pub axes: [f32; 9],
+    pub center: [f32; 3],
+    /// Per motor: hub x, y, z and rpm (+ turns from right toward forward).
+    pub hubs: [f32; 16],
+    pub broken: u32,
 }
 
 /// The menu's rows as the host published them.
@@ -129,7 +157,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, video_seq) == 3504);
     assert!(core::mem::offset_of!(Bridge, video_lines) == 3520);
     assert!(core::mem::offset_of!(Bridge, overlay_open) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
-    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 8);
+    assert!(core::mem::offset_of!(Bridge, props_seq) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
+    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
+    assert!(core::mem::size_of::<Bridge>() == 3520 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
 };
 
 static mut BRIDGE: usize = 0;
@@ -270,6 +300,7 @@ impl Bridge {
         unsafe { read_volatile(addr_of!(self.cell_voltage)) }
     }
 
+    #[allow(dead_code)]
     pub fn throttle(&self) -> f32 {
         unsafe { read_volatile(addr_of!(self.throttle)) }
     }
@@ -380,6 +411,37 @@ impl Bridge {
                 continue;
             }
             return if n == 0 { None } else { Some((s1, n, pic.min(n), roll)) };
+        }
+        None
+    }
+
+    /// The props to draw, if the host has them (the option on and a drone flying).
+    pub fn props(&self) -> Option<Props> {
+        for _ in 0..8 {
+            let s1 = self.props_seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                continue;
+            }
+            // SAFETY: as in menu_rows.
+            let (count, p) = unsafe {
+                (
+                    read_volatile(addr_of!(self.prop_count)),
+                    Props {
+                        tan: read_volatile(addr_of!(self.prop_tan)),
+                        radius: read_volatile(addr_of!(self.prop_radius)),
+                        blades: read_volatile(addr_of!(self.prop_blades)),
+                        ducted: read_volatile(addr_of!(self.prop_ducted)) != 0,
+                        axes: read_volatile(addr_of!(self.prop_axes)),
+                        center: read_volatile(addr_of!(self.prop_center)),
+                        hubs: read_volatile(addr_of!(self.prop_hubs)),
+                        broken: read_volatile(addr_of!(self.prop_broken)),
+                    },
+                )
+            };
+            if self.props_seq.load(Ordering::Acquire) != s1 {
+                continue;
+            }
+            return if count == 4 { Some(p) } else { None };
         }
         None
     }

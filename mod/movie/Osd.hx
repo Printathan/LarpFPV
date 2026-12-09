@@ -51,10 +51,31 @@ class Overlay extends Sprite {
 	var rows = 16;
 	var gridOn = false;
 
-	// Props.
+	// Props: the drone's own props, motors, arms (or ducts) where the camera really sees them.
+	// Camera space: x right, y up, z forward, metres (fpvhost.c publish_props).
 	var props:Shape;
 	var propsOn = false;
-	var propsAmount = 0.0;
+	var pTan = 1.0;
+	var pR = 0.065;
+	var pBlades = 3;
+	var pDucted = false;
+	var pBroken = 0;
+	var pAx:Array<Float> = [1, 0, 0, 0, 0, 1, 0, 1, 0]; // the drone's right, forward, up
+	var pC:Array<Float> = [0, 0, 0];
+	var pHub:Array<Float> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+	var cFirst = true;
+	var cX = 0.0;
+	var cY = 0.0;
+	var pRpm:Array<Float> = [0, 0, 0, 0];
+	var pDir:Array<Float> = [1, -1, -1, 1];
+	var pPhase:Array<Float> = [0.0, 0.0, 0.0, 0.0];
+	// where the blades seem to be in the blur: a real camera's shutter catches them slowly creeping
+	var pGhost:Array<Float> = [0.0, 0.0, 0.0, 0.0];
+	var pPosed = false;
+	var propErr = "";
+	public var diag = "";
+	var pLast = -1;
+	var poly:Array<Float> = [];
 
 	// The analog video look: 4:3 picture, scan lines, snow.
 	var fx:Sprite;
@@ -266,22 +287,239 @@ class Overlay extends Sprite {
 
 	// ---- Props -----------------------------------------------------------------------------------
 
-	/** The two front props: spinning blurs reaching in from the lower left and right corners. */
+	static inline var NEAR = 0.004;
+	static inline var TWO_PI = 6.283185307179586;
+	// Below this rpm the blades show one by one; above BLUR_RPM only the spinning disc's blur.
+	static inline var BLADE_RPM = 300.0;
+	static inline var BLUR_RPM = 2400.0;
+
+	/** The drone's props, motors and arms (or ducts), in 3D where the onboard camera sees them,
+		redrawn every frame so the blades turn smoothly. At a normal field of view only the front
+		props' tips reach into the lower corners; at a wide one the motors and arms show too. */
 	function drawProps() {
 		var g = props.graphics;
 		g.clear();
-		var rx = h * 0.42, ry = h * 0.30;
-		for (cx in [-h * 0.06, w + h * 0.06]) {
-			var cy = h * 1.04;
-			var m = new Matrix();
-			m.createGradientBox(rx * 2, ry * 2, 0, cx - rx, cy - ry);
-			g.beginGradientFill(GradientType.RADIAL, [0x2A2A2A, 0x1A1A1A, 0x0E0E0E, 0x0E0E0E], [0.08, 0.22, 0.34, 0.0],
-				[0, 160, 238, 255], m);
-			g.drawEllipse(cx - rx, cy - ry, rx * 2, ry * 2);
+		if (!propsOn || w <= 0) return;
+		var now = flash.Lib.getTimer();
+		var dt = pLast < 0 ? 0.0 : Math.min(0.1, (now - pLast) / 1000);
+		pLast = now;
+		for (m in 0...4) {
+			if (Math.abs(pRpm[m]) > 10) pDir[m] = pRpm[m] > 0 ? 1 : -1;
+			pPhase[m] = (pPhase[m] + pRpm[m] / 60 * TWO_PI * dt) % TWO_PI;
+		}
+		if (!pDucted)
+			for (m in 0...4) drawArm(g, m);
+		// far to near, so nearer parts cover farther ones
+		var order = [0, 1, 2, 3];
+		for (i in 1...4) {
+			var j = i;
+			while (j > 0 && dist2(order[j - 1]) < dist2(order[j])) {
+				var s = order[j];
+				order[j] = order[j - 1];
+				order[j - 1] = s;
+				j--;
+			}
+		}
+		for (m in order) {
+			var hx = pHub[m * 3], hy = pHub[m * 3 + 1], hz = pHub[m * 3 + 2];
+			if (!inView(hx, hy, hz, pR * (pDucted ? 1.4 : 1.15))) continue;
+			drawMotor(g, m);
+			if (pDucted) drawDuct(g, m, false);
+			drawProp(g, m);
+			if (pDucted) drawDuct(g, m, true);
+		}
+	}
+
+	inline function dist2(m:Int):Float {
+		var x = pHub[m * 3], y = pHub[m * 3 + 1], z = pHub[m * 3 + 2];
+		return x * x + y * y + z * z;
+	}
+
+	/** Whether a sphere around a camera-space point can show on screen. */
+	function inView(x:Float, y:Float, z:Float, r:Float):Bool {
+		if (z + r < NEAR) return false;
+		var tw = pTan * w / h;
+		var nx = 1 / Math.sqrt(1 + tw * tw), ny = 1 / Math.sqrt(1 + pTan * pTan);
+		if ((x - z * tw) * nx > r || (-x - z * tw) * nx > r) return false;
+		if ((y - z * pTan) * ny > r || (-y - z * pTan) * ny > r) return false;
+		return true;
+	}
+
+	/** Adds a point to the polygon: base + u along the drone's right, v along its forward, o along
+		its up. */
+	inline function pt(bx:Float, by:Float, bz:Float, u:Float, v:Float, o:Float) {
+		poly.push(bx + u * pAx[0] + v * pAx[3] + o * pAx[6]);
+		poly.push(by + u * pAx[1] + v * pAx[4] + o * pAx[7]);
+		poly.push(bz + u * pAx[2] + v * pAx[5] + o * pAx[8]);
+	}
+
+	/** Draws the polygon as one contour of the current fill: cut at the near plane, projected
+		with the game camera's field of view; then empties it. */
+	function contour(g:Graphics) {
+		var n = Std.int(poly.length / 3);
+		var f = h * 0.5 / pTan, cx = w * 0.5, cy = h * 0.5;
+		cFirst = true;
+		for (i in 0...n) {
+			var a = i * 3, b = ((i + 1) % n) * 3;
+			var za = poly[a + 2], zb = poly[b + 2];
+			var ina = za >= NEAR, inb = zb >= NEAR;
+			if (ina) put(g, cx + poly[a] / za * f, cy - poly[a + 1] / za * f);
+			if (ina != inb) {
+				var t = (NEAR - za) / (zb - za);
+				put(g, cx + (poly[a] + t * (poly[b] - poly[a])) / NEAR * f, cy - (poly[a + 1] + t * (poly[b + 1] - poly[a + 1])) / NEAR * f);
+			}
+		}
+		if (!cFirst) g.lineTo(cX, cY);
+		poly = [];
+	}
+
+	function put(g:Graphics, sx:Float, sy:Float) {
+		if (cFirst) {
+			g.moveTo(sx, sy);
+			cX = sx;
+			cY = sy;
+			cFirst = false;
+		} else {
+			g.lineTo(sx, sy);
+		}
+	}
+
+	/** A circle (or arc) of radius r around the hub, at height o, as a contour. */
+	function circle(g:Graphics, m:Int, r:Float, o:Float, segs:Int, reverse = false) {
+		var hx = pHub[m * 3], hy = pHub[m * 3 + 1], hz = pHub[m * 3 + 2];
+		for (i in 0...segs) {
+			var t = (reverse ? segs - i : i) / segs * TWO_PI;
+			pt(hx, hy, hz, Math.cos(t) * r, Math.sin(t) * r, o);
+		}
+		contour(g);
+	}
+
+	/** Whether the outside of a cylinder's wall faces the camera at angle t. */
+	inline function facing(m:Int, t:Float, r:Float, o:Float):Bool {
+		var c = Math.cos(t), s = Math.sin(t);
+		var nx = c * pAx[0] + s * pAx[3], ny = c * pAx[1] + s * pAx[4], nz = c * pAx[2] + s * pAx[5];
+		var px = pHub[m * 3] + nx * r + o * pAx[6], py = pHub[m * 3 + 1] + ny * r + o * pAx[7],
+			pz = pHub[m * 3 + 2] + nz * r + o * pAx[8];
+		return nx * px + ny * py + nz * pz < 0;
+	}
+
+	/** A cylinder's wall around the hub from height o1 down to o2: the half facing the camera,
+		or the far half (seen from inside). */
+	function wall(g:Graphics, m:Int, r:Float, o1:Float, o2:Float, segs:Int, front:Bool) {
+		var hx = pHub[m * 3], hy = pHub[m * 3 + 1], hz = pHub[m * 3 + 2];
+		for (i in 0...segs) {
+			var t0 = i / segs * TWO_PI, t1 = (i + 1) / segs * TWO_PI;
+			if (facing(m, (t0 + t1) * 0.5, r, (o1 + o2) * 0.5) != front) continue;
+			var c0 = Math.cos(t0) * r, s0 = Math.sin(t0) * r, c1 = Math.cos(t1) * r, s1 = Math.sin(t1) * r;
+			pt(hx, hy, hz, c0, s0, o1);
+			pt(hx, hy, hz, c1, s1, o1);
+			pt(hx, hy, hz, c1, s1, o2);
+			pt(hx, hy, hz, c0, s0, o2);
+			contour(g);
+		}
+	}
+
+	/** The carbon arm from the frame's middle out under the motor, ending in the round motor mount. */
+	function drawArm(g:Graphics, m:Int) {
+		var dx = pHub[m * 3] - pC[0], dy = pHub[m * 3 + 1] - pC[1], dz = pHub[m * 3 + 2] - pC[2];
+		var du = dx * pAx[0] + dy * pAx[1] + dz * pAx[2];
+		var dv = dx * pAx[3] + dy * pAx[4] + dz * pAx[5];
+		var dh = dx * pAx[6] + dy * pAx[7] + dz * pAx[8];
+		var len = Math.sqrt(du * du + dv * dv);
+		if (len < 1e-4) return;
+		if (!inView(pC[0] + dx * 0.6, pC[1] + dy * 0.6, pC[2] + dz * 0.6, len * 0.5 + pR * 0.4)) return;
+		var eu = du / len, ev = dv / len;
+		var half = pR * 0.11, pad = pR * 0.25, o = dh - pR * 0.34;
+		aE = [eu, ev, o];
+		g.beginFill(0x17171A, 1.0);
+		at(len * 0.7, -half);
+		at(len - pad * 0.9, -half);
+		for (i in 0...13) {
+			var a = -Math.PI / 2 + i / 12 * Math.PI;
+			at(len + Math.sin(a) * pad, -Math.cos(a) * pad);
+		}
+		at(len - pad * 0.9, half);
+		at(len * 0.7, half);
+		contour(g);
+		g.endFill();
+	}
+
+	var aE:Array<Float> = [1, 0, 0];
+
+	/** A point of the arm: s out along it, q across it. */
+	function at(s:Float, q:Float) {
+		pt(pC[0], pC[1], pC[2], aE[0] * s - aE[1] * q, aE[1] * s + aE[0] * q, aE[2]);
+	}
+
+	/** The motor's bell under the prop: its wall facing the camera and its top. */
+	function drawMotor(g:Graphics, m:Int) {
+		var rb = pR * 0.22, top = -pR * 0.05, bottom = -pR * 0.34;
+		g.beginFill(0x1E1E22, 1.0);
+		wall(g, m, rb, top, bottom, 20, true);
+		g.endFill();
+		var tx = pHub[m * 3] + top * pAx[6], ty = pHub[m * 3 + 1] + top * pAx[7], tz = pHub[m * 3 + 2] + top * pAx[8];
+		if (tx * pAx[6] + ty * pAx[7] + tz * pAx[8] < 0) {
+			g.beginFill(0x34343A, 1.0);
+			circle(g, m, rb, top, 20);
 			g.endFill();
 		}
 	}
 
+	/** A whoop's duct around the prop: the far half (seen from inside) before the prop, the near
+		half after it. */
+	function drawDuct(g:Graphics, m:Int, front:Bool) {
+		g.beginFill(front ? 0x141417 : 0x26262B, 1.0);
+		wall(g, m, pR * 1.12, pR * 0.2, -pR * 0.45, 36, front);
+		g.endFill();
+	}
+
+	/** The prop, flat in its disc: its blades while it turns slowly, a see-through blur once it
+		spins (darkest near the hub, fading out at the rim), and the nut. */
+	function drawProp(g:Graphics, m:Int) {
+		if (pBroken & (1 << m) != 0) return;
+		var hx = pHub[m * 3], hy = pHub[m * 3 + 1], hz = pHub[m * 3 + 2];
+		var rpm = Math.abs(pRpm[m]);
+		var blur = rpm <= BLADE_RPM ? 0.0 : (rpm >= BLUR_RPM ? 1.0 : (rpm - BLADE_RPM) / (BLUR_RPM - BLADE_RPM));
+		blur = blur * blur * (3 - 2 * blur);
+		if (blur > 0) {
+			var n = 10;
+			for (k in 0...n) {
+				var r0 = 0.16 + (1 - 0.16) * k / n, r1 = 0.16 + (1 - 0.16) * (k + 1) / n;
+				var mid = (r0 + r1) * 0.5;
+				var a = (0.34 - 0.2 * mid) * (mid > 0.9 ? (1 - mid) / 0.1 * 0.7 + 0.3 : 1.0);
+				g.beginFill(0x0B0C0E, a * blur);
+				circle(g, m, pR * r1, 0, 48);
+				circle(g, m, pR * r0, 0, 48, true);
+				g.endFill();
+			}
+		}
+		if (blur < 1) {
+			// one blade: its half width in angle at each station from the root to the tip, curved
+			// back against the way it turns
+			var st = [0.16, 0.3, 0.45, 0.6, 0.75, 0.88, 0.96, 1.0];
+			var half = [0.30, 0.22, 0.17, 0.14, 0.12, 0.1, 0.07, 0.0];
+			var sweep = -pDir[m] * 0.4;
+			g.beginFill(0x0B0C0E, 0.94 * (1 - blur));
+			for (b in 0...pBlades) {
+				var base = pPhase[m] + b * TWO_PI / pBlades;
+				var n = st.length;
+				for (i in 0...n) {
+					var a = base + sweep * st[i] + half[i];
+					pt(hx, hy, hz, Math.cos(a) * pR * st[i], Math.sin(a) * pR * st[i], 0);
+				}
+				for (j in 1...n) {
+					var i = n - 1 - j;
+					var a = base + sweep * st[i] - half[i];
+					pt(hx, hy, hz, Math.cos(a) * pR * st[i], Math.sin(a) * pR * st[i], 0);
+				}
+				contour(g);
+			}
+			g.endFill();
+		}
+		g.beginFill(0x15161A, 1.0);
+		circle(g, m, pR * 0.17, 0, 20);
+		g.endFill();
+	}
 	// ---- Analog video ----------------------------------------------------------------------------
 
 	/** Black bars beside the 4:3 picture and the faint dark lines between an analog field's lines. */
@@ -320,6 +558,13 @@ class Overlay extends Sprite {
 
 	/** Snow and torn lines, more as the signal gets worse; redrawn every frame. */
 	function onFrame(_:Event) {
+		if (propsOn) {
+			try {
+				drawProps();
+			} catch (e:Dynamic) {
+				propErr = Std.string(e);
+			}
+		}
 		if (!videoOn || digital) return;
 		var g = snow.graphics;
 		g.clear();
@@ -554,7 +799,6 @@ class Overlay extends Sprite {
 		volts.visible = speed.visible = alt.visible = osdOn;
 		grid.visible = gridOn;
 		props.visible = propsOn;
-		props.alpha = 1.0 - 0.35 * Math.min(1.0, Math.max(0.0, propsAmount));
 		menu.visible = menuOn;
 		fx.visible = videoOn;
 		snow.visible = !digital;
@@ -582,33 +826,98 @@ class Overlay extends Sprite {
 		return w + "x" + h;
 	}
 
-	public function fpv_props(on:Bool, amount:Float):String {
-		propsOn = on;
-		propsAmount = amount;
+	/** The props' geometry (Rust overlay.rs props_text): tan, radius, blades, ducted, broken
+		bits, the drone's right, forward and up axes, the frame's centre, the four hubs. */
+	public function fpv_props(on:Bool, geometry:String):String {
+		// "rpm:a,b,c,d": only the props' rpm (the movie's root takes no more than its first
+		// functions: a further one is refused with a ReferenceError)
+		if (geometry.substr(0, 4) == "rpm:") {
+			var r = geometry.substr(4).split(",");
+			for (i in 0...4) pRpm[i] = i < r.length ? Std.parseFloat(r[i]) : 0.0;
+			return propErr == "" ? "ok" : "draw error: " + propErr;
+		}
+		var v:Array<Float> = [];
+		for (s in geometry.split(",")) v.push(Std.parseFloat(s));
+		if (on && v.length >= 29) {
+			pTan = v[0] > 0.01 ? v[0] : 1.0;
+			pR = v[1];
+			pBlades = Std.int(v[2]);
+			pDucted = v[3] != 0;
+			pBroken = Std.int(v[4]);
+			for (i in 0...9) pAx[i] = v[5 + i];
+			for (i in 0...3) pC[i] = v[14 + i];
+			for (i in 0...12) pHub[i] = v[17 + i];
+			if (!pPosed) {
+				// at rest the props stand as mirror images left and right, like on a real quad
+				pPosed = true;
+				for (m in 0...4) {
+					var right = pHub[m * 3] * pAx[0] + pHub[m * 3 + 1] * pAx[1] + pHub[m * 3 + 2] * pAx[2] > 0;
+					pDir[m] = right ? -1 : 1;
+					pPhase[m] = pGhost[m] = right ? 0.35 : Math.PI - 0.35;
+				}
+			}
+		}
+		propsOn = on && v.length >= 29;
+		try {
+			drawProps();
+		} catch (e:Dynamic) {
+			propErr = Std.string(e);
+			return "draw error: " + propErr;
+		}
 		apply();
-		return w + "x" + h;
+		return w + "x" + h + (diag != "" ? " registration: " + diag : "") + (propErr != "" ? " draw: " + propErr : "");
+	}
+
+	/** Each prop's rpm (+ turns from the drone's right toward its forward). */
+	public function fpv_prop_rpm(a:Float, b:Float, c:Float, d:Float):String {
+		pRpm[0] = a;
+		pRpm[1] = b;
+		pRpm[2] = c;
+		pRpm[3] = d;
+		return propErr == "" ? "ok" : "draw error: " + propErr;
 	}
 }
 
 class Osd {
+	static function failed(a:Bool, b:Bool):String {
+		var root:Dynamic = flash.Lib.current;
+		return root.fpv_error;
+	}
+
 	static function main() {
 		var st = flash.Lib.current.stage;
 		if (st != null) {
 			st.scaleMode = StageScaleMode.NO_SCALE;
 			st.align = StageAlign.TOP_LEFT;
 		}
-		var o = new Overlay();
 		var root:Dynamic = flash.Lib.current;
+		var o:Overlay = null;
+		try {
+			o = new Overlay();
+		} catch (e:Dynamic) {
+			// the mod logs what fpv_style answers: this says why the overlay is missing
+			root.fpv_error = "the overlay failed to start: " + Std.string(e);
+			root.fpv_style = Osd.failed;
+			return;
+		}
 		root.addChild(o);
-		root.fpv_osd = o.fpv_osd;
-		root.fpv_props = o.fpv_props;
-		root.fpv_grid = o.fpv_grid;
-		root.fpv_menu = o.fpv_menu;
-		root.fpv_style = o.fpv_style;
-		root.fpv_video = o.fpv_video;
-		root.fpv_signal = o.fpv_signal;
+		// each on its own, so one the player refuses can't take the others with it; what went
+		// wrong is in fpv_diag, which fpv_props' answer carries to the mod's log
+		var diag = "";
+		var names = ["fpv_style", "fpv_grid", "fpv_osd", "fpv_menu", "fpv_video", "fpv_signal", "fpv_props"];
+		var fns:Array<Dynamic> = [o.fpv_style, o.fpv_grid, o.fpv_osd, o.fpv_menu, o.fpv_video, o.fpv_signal, o.fpv_props];
+		for (i in 0...names.length) {
+			try {
+				Reflect.setField(root, names[i], fns[i]);
+			} catch (e:Dynamic) {
+				diag += names[i] + ": " + Std.string(e) + "; ";
+			}
+		}
+		o.diag = diag;
 		#if osd_preview
-		o.fpv_props(true, 0.4);
+		// the Freestyler 5" at a 100 degree vertical field of view, the camera tilted up 25 degrees
+		o.fpv_props(true, "1.1918,0.0648,3,0,0,1,0,0,0,-0.4226,0.9063,0,0.9063,0.4226,0,-0.0372,-0.0493,0.0795,-0.0282,0.0249,-0.0795,-0.0282,0.0249,0.0795,0.0390,-0.1192,-0.0795,0.0390,-0.1192");
+		o.fpv_prop_rpm(0, 0, 0, 0);
 		o.fpv_menu(true, "Drone\tFreestyler\nVideo\tAnalog\nOSD\tBetaflight", 1, "Help text here.");
 		#end
 	}
