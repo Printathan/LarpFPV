@@ -388,7 +388,8 @@ static DWORD WINAPI ui_thread(void *arg) {
     LARGE_INTEGER freq, last, now;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&last);
-    ULONGLONG next_find = 0;
+    ULONGLONG next_find = 0, game_since = 0;
+    int held_open = 0;
     int f8_was = 0, was_open = 0, shown = 0;
     logf_("settings window: libfpv's own (F8)");
     for (;;) {
@@ -408,9 +409,24 @@ static DWORD WINAPI ui_thread(void *arg) {
             }
             next_find = t + 1000;
         }
-        if (!g_game) {
+        /* Not before the game runs: libfpv opens the window by itself for a radio it has no setup
+         * for, and opened while the game was still loading it turned the game window white. Such
+         * an early open is held and done once the game has run for 10 s (its scripts start
+         * about 5 s before the loading screen ends). */
+        if (g_bridge.game_alive && !game_since) game_since = t;
+        int game_ready = game_since && t - game_since >= 10000;
+        if (!g_game || !game_ready) {
+            if (fpv_overlay_is_open()) {
+                fpv_overlay_set_open(0);
+                if (!held_open) logf_("settings window: held until the game is running");
+                held_open = 1;
+            }
             MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
             continue;
+        }
+        if (held_open) {
+            held_open = 0;
+            fpv_overlay_set_open(1);
         }
         if (!g_ui) {
             g_ui = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,

@@ -1358,7 +1358,10 @@ static DWORD WINAPI host_thread(void *arg) {
         if (g_drone) {
             uint32_t alive = g_bridge.game_alive;
             uint32_t now_ms = (uint32_t)(now.QuadPart * 1000 / freq.QuadPart);
-            int paused = alive == 0 || (uint32_t)(now_ms - alive) > 300;
+            /* The mod writes 0 itself for the pause menu; a stale value means its scripts stopped
+             * (a loading screen). Signed: its stamp is odd (never 0), so it can be 1 ms ahead of
+             * this clock, which unsigned read as stale and paused the drone for a moment. */
+            int paused = alive == 0 || (int32_t)(now_ms - alive) > 300;
             if (paused != fpv_is_paused()) {
                 fpv_set_paused(paused);
                 logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
