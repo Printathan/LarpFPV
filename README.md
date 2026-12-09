@@ -165,7 +165,7 @@ F4 opens libfpv's settings window over the game; the game is held still while it
 - **Fly:** the drone's status and why it won't arm, Repair, Respawn, wind, and LarpFPV's own
   settings as buttons: rate presets (Beginner, Betaflight default, Freestyle, Racing), analog or
   digital video, aspect ratio, OSD style (Betaflight / simple / off), props in view, analog signal
-  loss, sound tone (Soft takes the edge off the motors' whine) and the physics (below).
+  loss, sound tone (Soft takes the edge off the motors' whine), the physics and pilot gear (below).
 - **Radio:** radio and controller setup.
 - **Drone:** the quad (Freestyler 5" 6S, PropEater 5" racer, BetaFPV Air65 and the other libfpv
   presets, and LarpFPV's Meteor 75 Pro (Chonky AF Edition): BetaFPV's 75 mm 1S whoop with its stock
@@ -177,6 +177,10 @@ F4 opens libfpv's settings window over the game; the game is held still while it
   Options > manual connection mode). While it is connected the drone won't arm, like a real quad on USB.
 
 Each quad starts with a LarpFPV OSD layout the first time you fly it; after that the layout is yours.
+
+**Pilot gear** (default Off): while you fly, the character wears VR-style goggles (the game takes the cap off
+for them) and holds a game controller as a stand-in radio. Parking puts the clothes back exactly as they were.
+Switch it on in F4 > Fly > Pilot gear; a change applies from the next take-off or when the drone flies on.
 
 **Physics:** Classic (libfpv as before, the default) or V3, optionally with a gravity boost of x1.3, x1.5
 or x1.7. The gravity boost works on any quad: the drone falls faster, fading back to normal gravity
@@ -246,6 +250,9 @@ LarpFPV is built on:
 - [Larp](https://github.com/larpcity/larp): runs the game and loads the mod
 - Z-ROX: the mod runtime
 - DejaVu fonts and Betaflight's OSD font
+
+Command names and argument layouts were checked against VISE, Kerosene and the vicehook/scripthook-vi NativeDB
+(CC BY 4.0). Only facts were used; no code was taken.
 
 ## License
 
