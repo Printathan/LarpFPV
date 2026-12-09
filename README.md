@@ -8,7 +8,7 @@ rates, tuning, the OSD layout and Betaflight's CLI.
 
 No trainer, no patched game files: Larp loads the mod from its `mods` folder.
 
-**Tested with:** Larp v1.2.2, v1.2.3 and v1.2.4, and the latest CNF release (12/05/2026), the
+**Tested with:** Larp v1.2.2 to v1.2.4 and v1.3.0, and the latest CNF release (12/05/2026), the
 build Larp is forked from.
 
 ## Install
@@ -85,6 +85,10 @@ F5 to F10 belong to Larp (F5 on-foot keys, F6 mouse capture, F7 first-person vie
 auto-center, F9 performance panel, F10 Larp's settings) and are never used by the mod. If you pick another key for the
 settings window in its own options, avoid those.
 
+## Props in view
+
+The camera sees the drone's own props, as on a real quad: the preset's prop size and blade count (ducts on a whoop), each one spinning at its motor's speed. On by default; switch it in F4 > Fly > Props in view. A choice saved with an earlier version is kept, so if you turned props off before, turn them back on there.
+
 ## Pedestrians
 
 People notice the drone while it flies (not while it is parked or the game is paused):
@@ -103,12 +107,12 @@ People notice the drone while it flies (not while it is parked or the game is pa
 | --- | --- | --- | --- |
 | BetaFPV Air65 (26 g) | 0.3 J, nothing | 2.9 J, 0.2% | 11.7 J, 1.5% |
 | Fluid75 (33 g) | 0.4 J, nothing | 3.7 J, 0.3% | 15 J, 2% |
-| PropEater 5" (489 g) | 6 J, 0.6% | 55 J, 11%, knocked over | 220 J, 67%, knocked over |
-| Freestyler 5" (552 g) | 7 J, 0.7% | 62 J, 13%, knocked over | 249 J, 78%, knocked over |
+| PropEater 5" (489 g) | 6 J, 0.6% | 55 J, 11%, knock-over | 220 J, 67%, knock-over |
+| Freestyler 5" (552 g) | 7 J, 0.7% | 62 J, 13%, knock-over | 249 J, 78%, knock-over |
 
 (Percent of the person's health; every hit that does damage takes at least 1 point.)
 
-Knock-over is not finished: in the first in-game test the shove did not visibly make anyone fall. The damage, looking and stepping away work.
+Knock-over is not reliable yet and will be revisited: in testing, the shove did not visibly make anyone fall. Looking, stepping away and the damage work.
 
 Every hit is written to `Larp\mods\LarpFPV\zrox.log` ("ped hit": the drone, its weight, the impact
 speed, energy, damage, health before and after, knocked over or not), for tuning. The numbers are
@@ -185,7 +189,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.5`.
+5. Release zip: `tools\package.ps1 -Version 0.6`.
 
 ## License
 

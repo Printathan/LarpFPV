@@ -1,4 +1,4 @@
-LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.2.4
+LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.3.0
 
 INSTALL (close the game first; nothing in the game folder is changed)
 Any of these works:
@@ -13,6 +13,7 @@ You should end up with:
   Larp\mods\LarpFPV\fpvhost.dll
   Larp\mods\LarpFPV\libfpv.dll
   Larp\mods\LarpFPV\mods\larp_fpv.dll
+  Larp\mods\LarpFPV\mods\larp_fpv.toml   (settings for how people react to the drone)
 
 Then start the game with Larp as usual.
 
@@ -36,6 +37,17 @@ CONTROLS
 
   While flying, your controller, mouse and keyboard fly only the drone. Start or Esc pauses
   the game as usual: the drone pauses too and the controls go back to the game's menu.
+
+PROPS IN VIEW
+  The camera shows the drone's own props, spinning at each motor's speed. On by default;
+  F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that
+  choice is kept: turn them back on there.
+
+PEOPLE
+  People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
+  them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
+  drones of 250 g and up can knock someone over (not reliable yet). Every hit is logged in
+  Larp\mods\LarpFPV\zrox.log; the numbers are in larp_fpv.toml (restart the game after a change).
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.

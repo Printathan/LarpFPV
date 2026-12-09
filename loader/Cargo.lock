@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "larp-fpv-loader"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "windows-sys",
  "zrox-layout",
