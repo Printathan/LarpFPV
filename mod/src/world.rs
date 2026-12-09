@@ -4,9 +4,12 @@
 //! from those discs between our calls.
 
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use zrox::query::Hits;
 use zrox::{Entity, Game, Vec3};
+use zrox_rt::math::heading_of;
 
 use crate::bridge::{Plane, MAX_PLANES};
 
@@ -55,6 +58,8 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
     let fan = rays.len() - 43;
     rays.rotate_right(fan);
     let mut planes = Vec::with_capacity(rays.len());
+    let now = zrox_rt::sys::now_us();
+    let mut spins: Vec<(u32, [f32; 4], [f32; 3])> = Vec::new();
     for (d, len) in rays {
         if planes.len() >= MAX_PLANES {
             break;
@@ -65,16 +70,165 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
             n = n * -1.0;
         }
         let dist = (hit.position - at).length();
+        // The same pose for every ray that hits it: the game does not move it within our tick.
+        let moving = hit.entity.as_ref().and_then(|e| Some((id(e), e.position().ok()?, e.velocity().ok()?, e)));
+        let (object, o, v) = moving.as_ref().map_or((0, Vec3::ZERO, Vec3::ZERO), |m| (m.0, m.1, m.2));
+        // Rotation and turn rate once per thing per round: a second sample in the same round has no dt.
+        let (rotation, angular) = match moving {
+            None => (IDENTITY, [0.0; 3]),
+            Some((object, _, _, e)) => match spins.iter().find(|s| s.0 == object) {
+                Some(&(_, q, w)) => (q, w),
+                None => {
+                    let q = e.basis().ok().and_then(quat_of);
+                    let w = spin(object, q, now);
+                    spins.push((object, q.unwrap_or(IDENTITY), w));
+                    (q.unwrap_or(IDENTITY), w)
+                }
+            },
+        };
         planes.push(Plane {
             point: [hit.position.x, hit.position.y, hit.position.z],
             normal: [n.x, n.y, n.z],
             // About half the gap to the neighbouring rays (~32 degrees apart): wide enough to
             // join up a wall, narrow enough not to stick out past an edge.
             radius: 0.15 + 0.32 * dist,
-            object: hit.entity.is_some() as u32,
+            object,
+            origin: [o.x, o.y, o.z],
+            velocity: [v.x, v.y, v.z],
+            rotation,
+            angular,
         });
     }
     planes
+}
+
+/// A non-zero id for `e`, stable while it lives.
+fn id(e: &Entity<'_>) -> u32 {
+    // shortcut: address reuse after deletion; libfpv's 0.5 s gap / 1 m teleport rule restarts the path
+    let a = e.address() as u64;
+    ((a >> 4) as u32 ^ (a >> 36) as u32).max(1)
+}
+
+const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// A thing not sampled for this long turns at 0 until sampled twice again (the mod publishes
+/// every ~30 ms, ~53 ms in the slowest 5 s seen).
+const GAP_US: u64 = 100_000;
+const MAX_SPIN: f32 = 3.0;
+
+/// Per moving thing: when it was last sampled, its rotation then, its filtered turn rate (rad/s,
+/// world axes) and whether that rate comes from two samples within GAP_US.
+struct Track {
+    id: u32,
+    us: u64,
+    q: [f32; 4],
+    w: Vec3,
+    fresh: bool,
+}
+struct Tracks(UnsafeCell<Vec<Track>>);
+// SAFETY: only touched on Z-ROX's home thread, like lib.rs's FLIGHT.
+unsafe impl Sync for Tracks {}
+static TRACKS: Tracks = Tracks(UnsafeCell::new(Vec::new()));
+static BASIS_REJECTED: AtomicBool = AtomicBool::new(false);
+
+fn tracks() -> &'static mut Vec<Track> {
+    // SAFETY: home thread only; callers don't hold it across another call into here.
+    unsafe { &mut *TRACKS.0.get() }
+}
+
+/// The turn rate of `object` from its rotation now and at its last sample: rotvec(q * conj(prev)) / dt,
+/// low-passed (alpha 0.5) and capped at MAX_SPIN. Zero without a rotation, on first sight or after a gap.
+fn spin(object: u32, q: Option<[f32; 4]>, now: u64) -> [f32; 3] {
+    let tracks = tracks();
+    tracks.retain(|t| now.saturating_sub(t.us) <= GAP_US);
+    let Some(q) = q else {
+        tracks.retain(|t| t.id != object);
+        return [0.0; 3];
+    };
+    let Some(t) = tracks.iter_mut().find(|t| t.id == object) else {
+        tracks.push(Track { id: object, us: now, q, w: Vec3::ZERO, fresh: false });
+        return [0.0; 3];
+    };
+    let dt = (now - t.us) as f32 * 1e-6;
+    if dt > 0.005 {
+        let p = t.q;
+        // d = q * conj(p): the turn since the last sample, in world axes; the short way round.
+        let mut d = [
+            -q[3] * p[0] + q[0] * p[3] - q[1] * p[2] + q[2] * p[1],
+            -q[3] * p[1] + q[1] * p[3] - q[2] * p[0] + q[0] * p[2],
+            -q[3] * p[2] + q[2] * p[3] - q[0] * p[1] + q[1] * p[0],
+            q[3] * p[3] + q[0] * p[0] + q[1] * p[1] + q[2] * p[2],
+        ];
+        if d[3] < 0.0 {
+            d = d.map(|c| -c);
+        }
+        let s = Vec3::new(d[0], d[1], d[2]).length();
+        // heading_of(-s, w) is atan2(s, w): the mod has no libm of its own.
+        let k = if s > 1e-6 { 2.0 * heading_of(Vec3::new(-s, d[3], 0.0)) / s } else { 2.0 } / dt;
+        let raw = Vec3::new(d[0] * k, d[1] * k, d[2] * k);
+        // Seeded on the first fresh sample, so a turn starts at its full rate.
+        let mut w = if t.fresh { (t.w + raw) * 0.5 } else { raw };
+        let l = w.length();
+        if l > MAX_SPIN {
+            w = w * (MAX_SPIN / l);
+        }
+        *t = Track { id: object, us: now, q, w, fresh: true };
+    }
+    [t.w.x, t.w.y, t.w.z]
+}
+
+/// The rotation of matrix rows right, forward, up (Entity::basis, game world: X east, Y north, Z up,
+/// right-handed) as a unit quaternion x, y, z, w that maps local right/forward/up to world, as
+/// libfpv's object_rotation does with fpvhost's axes (right +X, forward +Y, up +Z). `basis(h)` gives
+/// (0, 0, sin h/2, cos h/2). None if the rows are not finite, nearly parallel or left-handed.
+fn quat_of([right, forward, up]: [Vec3; 3]) -> Option<[f32; 4]> {
+    let all = [right, forward, up];
+    if !all.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) || right.length() < BASIS_EPS {
+        return rejected(all);
+    }
+    // Gram-Schmidt: the game's matrix carries scale and shear on some things.
+    let r = unit(right);
+    let f0 = forward - r * r.dot(forward);
+    if f0.length() < BASIS_EPS {
+        return rejected(all);
+    }
+    let f = unit(f0);
+    let u = Vec3::new(r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x);
+    // Direction only: the rows carry the thing's scale.
+    if u.dot(up) < 0.5 * up.length() {
+        return rejected(all);
+    }
+    // Shepperd's method on the matrix whose columns are r, f, u, each branch scaled by its divisor
+    // (no square root needed until the normalising).
+    let (m00, m10, m20, m01, m11, m21, m02, m12, m22) = (r.x, r.y, r.z, f.x, f.y, f.z, u.x, u.y, u.z);
+    let tr = m00 + m11 + m22;
+    let q = if tr > 0.0 {
+        [m21 - m12, m02 - m20, m10 - m01, 1.0 + tr]
+    } else if m00 > m11 && m00 > m22 {
+        [1.0 + m00 - m11 - m22, m01 + m10, m02 + m20, m21 - m12]
+    } else if m11 > m22 {
+        [m01 + m10, 1.0 + m11 - m00 - m22, m12 + m21, m02 - m20]
+    } else {
+        [m02 + m20, m12 + m21, 1.0 + m22 - m00 - m11, m10 - m01]
+    };
+    let n = Vec3::new(Vec3::new(q[0], q[1], q[2]).length(), q[3], 0.0).length();
+    if !(n > 0.5) {
+        return rejected(all);
+    }
+    Some(q.map(|c| c / n))
+}
+
+const BASIS_EPS: f32 = 1e-3;
+
+/// None for quat_of, logged once: such a thing gets no rotation and the drone does not turn with it.
+fn rejected(rows: [Vec3; 3]) -> Option<[f32; 4]> {
+    if !BASIS_REJECTED.swap(true, Ordering::Relaxed) {
+        let [r, f, u] = rows;
+        zrox::log!(
+            "larp-fpv: basis rejected (degenerate or left-handed), no turn: right ({:.3}, {:.3}, {:.3}) forward ({:.3}, {:.3}, {:.3}) up ({:.3}, {:.3}, {:.3})",
+            r.x, r.y, r.z, f.x, f.y, f.z, u.x, u.y, u.z
+        );
+    }
+    None
 }
 
 /// 42 directions about 32 degrees apart: an icosahedron's 12 corners and 30 edge midpoints.

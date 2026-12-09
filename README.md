@@ -196,6 +196,15 @@ The drone takes no damage. The battery never runs out unless `battery_drain=1` i
 drains" checkbox in libfpv's Drone tab lasts only until the next start or the next change of the
 Physics option. Water only slows it down.
 
+**Moving vehicles and people** (default Off, no button): without it, cars, buses and people are solid to
+the drone but it treats them as standing still, so a car it lands on drives off from under it. With
+`moving_surfaces=1` under `[settings]` in `Larp\mods\LarpFPV\larpfpv.ini` (edit it with the game
+closed; LarpFPV writes that file while it runs) they knock the drone away when they run into it, and a
+drone that lands on a car or bus rides along and turns with it. To try it, land on the roof of a car
+waiting at a light and let it drive off. `Larp\mods\LarpFPV\fpvhost.log` says at the start whether it
+is on and that its self-check passed, and notes each time the drone lands on or leaves something moving
+and at what speeds; send that file along if riding goes wrong.
+
 ## How it works
 
 | Part | Folder | What it does |

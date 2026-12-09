@@ -23,7 +23,16 @@ pub struct Plane {
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub radius: f32,
+    /// 0: the map or something without physics; else an id for the moving thing that was hit.
     pub object: u32,
+    /// With `object`: where that thing is and how fast it moves (game world, m and m/s), for
+    /// fpvhost to move the disc along between our publishes.
+    pub origin: [f32; 3],
+    pub velocity: [f32; 3],
+    /// With `object`: its rotation, quaternion x, y, z, w (local right, forward, up to game world,
+    /// right-handed), and how fast it turns (rad/s, world axes). Identity and zero when unknown.
+    pub rotation: [f32; 4],
+    pub angular: [f32; 3],
 }
 
 pub const CMD_SPAWN: u32 = 1;
@@ -65,6 +74,8 @@ pub struct Bridge {
     /// The game runs (not paused): the mod's clock (ms, low 32 bits, never 0) at its last tick;
     /// 0 while the game is paused. The host pauses the drone when it is 0 or goes stale.
     game_alive: u32,
+    /// `now_us` when the planes were probed, for fpvhost to move them on from there.
+    world_us: u64,
     planes: [Plane; MAX_PLANES],
     cell_voltage: f32,
     throttle: f32,
@@ -142,25 +153,29 @@ pub const OPT_PILOT_GEAR: usize = 17;
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
 
 const _: () = {
+    assert!(core::mem::size_of::<Plane>() == 84);
+    assert!(core::mem::offset_of!(Plane, rotation) == 56);
+    assert!(core::mem::offset_of!(Plane, angular) == 72);
     assert!(core::mem::offset_of!(Bridge, camera) == 40);
     assert!(core::mem::offset_of!(Bridge, writing) == 48);
     assert!(core::mem::offset_of!(Bridge, message) == 80);
     assert!(core::mem::offset_of!(Bridge, world_seq) == 252);
-    assert!(core::mem::offset_of!(Bridge, planes) == 272);
-    assert!(core::mem::offset_of!(Bridge, opt_request) == 1816);
-    assert!(core::mem::offset_of!(Bridge, opt_values) == 1840);
-    assert!(core::mem::offset_of!(Bridge, opt_labels) == 1912);
-    assert!(core::mem::offset_of!(Bridge, opt_texts) == 2344);
-    assert!(core::mem::offset_of!(Bridge, configurator) == 3064);
-    assert!(core::mem::offset_of!(Bridge, osd_seq) == 3128);
-    assert!(core::mem::offset_of!(Bridge, osd) == 3136);
-    assert!(core::mem::offset_of!(Bridge, pilot) == 3616);
-    assert!(core::mem::offset_of!(Bridge, video_seq) == 3640);
-    assert!(core::mem::offset_of!(Bridge, video_lines) == 3656);
-    assert!(core::mem::offset_of!(Bridge, overlay_open) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
-    assert!(core::mem::offset_of!(Bridge, props_seq) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
-    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
-    assert!(core::mem::size_of::<Bridge>() == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, world_us) == 272);
+    assert!(core::mem::offset_of!(Bridge, planes) == 280);
+    assert!(core::mem::offset_of!(Bridge, opt_request) == 4320);
+    assert!(core::mem::offset_of!(Bridge, opt_values) == 4344);
+    assert!(core::mem::offset_of!(Bridge, opt_labels) == 4416);
+    assert!(core::mem::offset_of!(Bridge, opt_texts) == 4848);
+    assert!(core::mem::offset_of!(Bridge, configurator) == 5568);
+    assert!(core::mem::offset_of!(Bridge, osd_seq) == 5632);
+    assert!(core::mem::offset_of!(Bridge, osd) == 5640);
+    assert!(core::mem::offset_of!(Bridge, pilot) == 6120);
+    assert!(core::mem::offset_of!(Bridge, video_seq) == 6144);
+    assert!(core::mem::offset_of!(Bridge, video_lines) == 6160);
+    assert!(core::mem::offset_of!(Bridge, overlay_open) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
+    assert!(core::mem::offset_of!(Bridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
+    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
+    assert!(core::mem::size_of::<Bridge>() == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
 };
 
 static mut BRIDGE: usize = 0;
@@ -291,6 +306,7 @@ impl Bridge {
                 write_volatile(addr_of_mut!((*p).planes[i]), *plane);
             }
             write_volatile(addr_of_mut!((*p).plane_count), n as u32);
+            write_volatile(addr_of_mut!((*p).world_us), zrox_rt::sys::now_us());
             write_volatile(addr_of_mut!((*p).water), water.unwrap_or(0.0));
             write_volatile(addr_of_mut!((*p).has_water), water.is_some() as u32);
         }

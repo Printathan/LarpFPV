@@ -41,7 +41,11 @@ typedef struct WorldPlane {
     float point[3];
     float normal[3];   /* unit, facing where the probe came from */
     float radius;
-    uint32_t object;   /* 0 the map, else what was hit (for impacts later) */
+    uint32_t object;   /* 0 the map or nothing with physics, else an id of the moving thing hit */
+    float origin[3];   /* with object: where that thing is, game world, m */
+    float velocity[3]; /* with object: how fast it moves, m/s, game world axes */
+    float rotation[4]; /* with object: its rotation, quaternion x, y, z, w (identity when unknown) */
+    float angular[3];  /* with object: how fast it turns, rad/s, game world axes (0 when unknown) */
 } WorldPlane;
 
 enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3, CMD_PARK = 4, CMD_RESUME = 5 };
@@ -79,6 +83,7 @@ typedef struct FpvBridge {
     /* The game runs: the mod's clock (QPC ms, low 32 bits, never 0) at its last tick; 0 while
      * the game is paused. A stale value means the mod stopped running (paused scripts). */
     volatile uint32_t game_alive;
+    uint64_t world_us;        /* the mod's QPC clock (us) when it probed the planes */
     WorldPlane planes[MAX_PLANES];
     /* host -> mod, for the OSD */
     float cell_voltage;       /* average per cell, under load */
@@ -128,25 +133,29 @@ typedef struct FpvBridge {
     uint32_t prop_broken;     /* a bit per motor whose prop is broken */
 } FpvBridge;
 
+_Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
+_Static_assert(offsetof(WorldPlane, rotation) == 56, "bridge layout");
+_Static_assert(offsetof(WorldPlane, angular) == 72, "bridge layout");
 _Static_assert(offsetof(FpvBridge, camera) == 40, "bridge layout");
 _Static_assert(offsetof(FpvBridge, writing) == 48, "bridge layout");
 _Static_assert(offsetof(FpvBridge, message) == 80, "bridge layout");
 _Static_assert(offsetof(FpvBridge, world_seq) == 252, "bridge layout");
-_Static_assert(offsetof(FpvBridge, planes) == 272, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_request) == 1816, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_values) == 1840, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_labels) == 1912, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_texts) == 2344, "bridge layout");
-_Static_assert(offsetof(FpvBridge, configurator) == 3064, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd_seq) == 3128, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd) == 3136, "bridge layout");
-_Static_assert(offsetof(FpvBridge, pilot) == 3616, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_seq) == 3640, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_lines) == 3656, "bridge layout");
-_Static_assert(offsetof(FpvBridge, overlay_open) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(offsetof(FpvBridge, props_seq) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
-_Static_assert(offsetof(FpvBridge, prop_hubs) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 3656 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, world_us) == 272, "bridge layout");
+_Static_assert(offsetof(FpvBridge, planes) == 280, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_request) == 4320, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_values) == 4344, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 4416, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 4848, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 5568, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 5632, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 5640, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 6120, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 6144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 6160, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -157,6 +166,10 @@ static const float SECTOR = 32.0f;
 /* Per second: v' = -k v under water (the player asked for twice the first 0.6). */
 static const float WATER_DRAG = 1.2f;
 static const float SURFACE_MARGIN = 0.06f;
+/* libfpv material slot for moving things: a 49 g whoop on a car must grip and stay, not slide or
+ * hop off as on map surfaces (libfpv's default 0.55 friction, 0.2 restitution). */
+#define MOVING_MATERIAL 1
+static const float MOVING_FRICTION = 0.9f, MOVING_RESTITUTION = 0.0f;
 
 static FpvBridge g_bridge;
 static FILE *g_log;
@@ -191,13 +204,20 @@ static void on_libfpv_log(void *user, fpv_log_level level, const char *message) 
     logf_("libfpv[%d] %s", (int)level, message);
 }
 
-/* The host thread's copy of the world the mod last published. */
+/* The host thread's copy of the world the mod last published (g_base, probed at g_world_us), and
+ * the same moved on with each moving thing's velocity to now (g_planes: what the rays see). */
+static WorldPlane g_base[MAX_PLANES];
+static uint32_t g_base_count;
+static uint64_t g_world_us;
 static WorldPlane g_planes[MAX_PLANES];
 static uint32_t g_plane_count;
 static int g_have_world;   /* the mod has published at least one set since the spawn */
 static float g_water;
 static int g_has_water;
 static uint32_t g_world_sets;
+/* larpfpv.ini moving_surfaces = 1: moving things carry and knock the drone (no button); 0 keeps
+ * them solid but still, as before: their planes come in as object 0 (no pose, no grip material). */
+static int g_moving_surfaces;
 
 static float dot3(const float a[3], const float b[3]) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -214,24 +234,83 @@ static void read_world(void) {
     memcpy(copy, (const void *)g_bridge.planes, n * sizeof(WorldPlane));
     float water = g_bridge.water;
     int has_water = g_bridge.has_water != 0;
+    uint64_t world_us = g_bridge.world_us;
     MemoryBarrier();
     if (g_bridge.world_seq != s1 || s1 == 0) return;
     static LONG last;
     if (s1 == last && g_have_world) return;
     last = s1;
-    memcpy(g_planes, copy, n * sizeof(WorldPlane));
-    g_plane_count = n;
+    if (!g_moving_surfaces)
+        for (uint32_t i = 0; i < n; i++) copy[i].object = 0;
+    memcpy(g_base, copy, n * sizeof(WorldPlane));
+    g_base_count = n;
+    g_world_us = world_us;
     g_water = water;
     g_has_water = has_water;
     g_have_world = 1;
     g_world_sets++;
 }
 
+/* Rotates v by the unit quaternion q (x, y, z, w). */
+static void rotate(const float q[4], const float v[3], float out[3]) {
+    float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+    float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+    float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+    out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
+    out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
+    out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+}
+
+/* The mod probes once a game tick (about 33 ms); libfpv casts every 2 ms. Moving things' discs go on
+ * at their velocity, and turn about their origin at their turn rate, so libfpv sees them on a smooth
+ * path and fits their real speed and spin (and turns a drone riding them). Capped at 0.1 s so a
+ * paused or stalled game does not run them away. */
+static void advance_world(double now_us) {
+    double age = (now_us - (double)g_world_us) * 1e-6;
+    float a = (float)(age < 0.0 ? 0.0 : age > 0.1 ? 0.1 : age);
+    memcpy(g_planes, g_base, g_base_count * sizeof(WorldPlane));
+    g_plane_count = g_base_count;
+    for (uint32_t i = 0; i < g_plane_count; i++) {
+        WorldPlane *p = &g_planes[i];
+        if (!p->object) continue;
+        for (int k = 0; k < 3; k++) {
+            p->point[k] += p->velocity[k] * a;
+            p->origin[k] += p->velocity[k] * a;
+        }
+        float w = sqrtf(dot3(p->angular, p->angular));
+        if (w <= 0.0f) continue;
+        /* dq turns by angular * a; the disc turns about the origin, the pose becomes dq * rotation. */
+        float h = 0.5f * w * a, s = sinf(h) / w;
+        float dq[4] = {p->angular[0] * s, p->angular[1] * s, p->angular[2] * s, cosf(h)};
+        float rel[3] = {p->point[0] - p->origin[0], p->point[1] - p->origin[1], p->point[2] - p->origin[2]}, r[3], n[3];
+        rotate(dq, rel, r);
+        rotate(dq, p->normal, n);
+        for (int k = 0; k < 3; k++) p->point[k] = p->origin[k] + r[k];
+        memcpy(p->normal, n, sizeof n);
+        const float *q = p->rotation;
+        float m[4] = {dq[3] * q[0] + dq[0] * q[3] + dq[1] * q[2] - dq[2] * q[1],
+                      dq[3] * q[1] - dq[0] * q[2] + dq[1] * q[3] + dq[2] * q[0],
+                      dq[3] * q[2] + dq[0] * q[1] - dq[1] * q[0] + dq[2] * q[3],
+                      dq[3] * q[3] - dq[0] * q[0] - dq[1] * q[1] - dq[2] * q[2]};
+        float l = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[3] * m[3]);
+        if (l > 0.5f)
+            for (int k = 0; k < 4; k++) p->rotation[k] = m[k] / l;
+    }
+}
+
+static double qpc_us(void) {
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return (double)c.QuadPart * 1e6 / (double)f.QuadPart;
+}
+
 /* libfpv's rays, answered from the planes: the nearest disc the ray enters within max_distance.
- * Before the mod's first set arrives, a flat floor at the spawn ground keeps the drone up. */
-static int raycast(void *user, const float o[3], const float d[3], float max_distance, fpv_raycast_hit *hit) {
-    (void)user;
+ * Before the mod's first set arrives, a flat floor at the spawn ground keeps the drone up.
+ * Fills hit and returns the plane's index; -1 for the floor or no hit (a miss leaves hit untouched). */
+static int cast(const float o[3], const float d[3], float max_distance, fpv_raycast_hit *hit) {
     float best = max_distance;
+    int index = -1;
     const float *normal = NULL;
     static const float up[3] = {0.0f, 0.0f, 1.0f};
     uint32_t object = 0;
@@ -261,23 +340,31 @@ static int raycast(void *user, const float o[3], const float d[3], float max_dis
         best = t;
         normal = p->normal;
         object = p->object;
+        index = (int)i;
     }
-    if (!normal) return 0;
+    if (!normal) return -1;
     hit->distance = best;
     memcpy(hit->normal, normal, sizeof hit->normal);
-    hit->material = 0;
+    hit->material = object ? MOVING_MATERIAL : 0;
     hit->object_id = object;
-    return 1;
+    return index;
 }
 
-/* Rotates v by the unit quaternion q (x, y, z, w). */
-static void rotate(const float q[4], const float v[3], float out[3]) {
-    float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
-    float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
-    float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
-    out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
-    out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
-    out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+/* The same, with the pose of a moving thing hit, so libfpv rides its planes along with it. */
+static int raycast_ex(void *user, const float o[3], const float d[3], float max_distance, fpv_raycast_hit_ex *hx) {
+    (void)user;
+    hx->hit.distance = -1.0f;
+    int i = cast(o, d, max_distance, &hx->hit);
+    if (hx->hit.distance < 0.0f) return 0;
+    if (i >= 0 && g_planes[i].object && hx->struct_size >= offsetof(fpv_raycast_hit_ex, object_rotation) + 16) {
+        hx->flags = FPV_RAYCAST_HIT_POSE;
+        memcpy(hx->object_position, g_planes[i].origin, sizeof hx->object_position);
+        static const float identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const float *q = g_planes[i].rotation;
+        int known = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] >= 0.25f;
+        memcpy(hx->object_rotation, known ? q : identity, sizeof hx->object_rotation);
+    }
+    return 1;
 }
 
 /* Water is not solid: under the surface the drone is held back by a light drag (about 30 %
@@ -664,6 +751,7 @@ static void save_settings(void) {
         WritePrivateProfileStringW(L"settings", OPTS[i].key, text, g_ini);
     }
     WritePrivateProfileStringW(L"settings", L"battery_drain", g_battery_drain ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"settings", L"moving_surfaces", g_moving_surfaces ? L"1" : L"0", g_ini);
 }
 
 static void load_settings(void) {
@@ -673,6 +761,7 @@ static void load_settings(void) {
         g_opt[i] = v;
     }
     g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
+    g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 0, g_ini) != 0;
     wchar_t wide[128];
     char name[256];
     GetPrivateProfileStringW(L"settings", L"preset", L"", wide, 128, g_ini);
@@ -1297,6 +1386,48 @@ static int host_option(int i) {
            i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR;
 }
 
+/* A plane on a thing moving 10 m/s along x, probed 50 ms ago: its disc and pose must be 0.5 m on.
+ * Then one turning about Z at +1 and -1 rad/s: after 50 ms the disc at (1, 0, 0) is at
+ * (cos 0.05, +-sin 0.05, 0) and the pose's yaw has turned by 0.05 the same way. */
+static void moving_self_check(void) {
+    double now = qpc_us();
+    /* No rotation known (zero quaternion, no turn): the pose must come out as identity. */
+    WorldPlane p = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 0.2f, 7, {0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 0.0f},
+                    {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+    g_base[0] = p;
+    g_base_count = 1;
+    g_world_us = (uint64_t)(now - 50000.0);
+    g_have_world = 1;
+    advance_world(now);
+    float x = g_planes[0].point[0];
+    static const float o[3] = {0.5f, 0.0f, 1.0f}, down[3] = {0.0f, 0.0f, -1.0f};
+    fpv_raycast_hit_ex hx = {0};
+    hx.struct_size = sizeof hx;
+    int got = raycast_ex(NULL, o, down, 2.0f, &hx);
+    int ok = fabsf(x - 0.5f) < 0.01f && got && hx.flags == FPV_RAYCAST_HIT_POSE && fabsf(hx.object_position[0] - 0.5f) < 0.01f &&
+             hx.object_rotation[3] == 1.0f;
+    for (int c = 0; c < 2; c++) {
+        float spin = c ? -1.0f : 1.0f, yaw0 = c ? -0.5f : 0.0f;
+        WorldPlane t = {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 0.2f, 8, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f},
+                        {0.0f, 0.0f, sinf(0.5f * yaw0), cosf(0.5f * yaw0)}, {0.0f, 0.0f, spin}};
+        g_base[0] = t;
+        advance_world(now);
+        const float *pt = g_planes[0].point;
+        float ex = cosf(0.05f), ey = spin * sinf(0.05f);
+        float o2[3] = {ex, ey, 1.0f};
+        fpv_raycast_hit_ex h2 = {0};
+        h2.struct_size = sizeof h2;
+        int got2 = raycast_ex(NULL, o2, down, 2.0f, &h2);
+        float yaw = 2.0f * atan2f(h2.object_rotation[2], h2.object_rotation[3]);
+        ok = ok && fabsf(pt[0] - ex) < 1e-3f && fabsf(pt[1] - ey) < 1e-3f && fabsf(pt[2]) < 1e-3f && got2 &&
+             h2.flags == FPV_RAYCAST_HIT_POSE && fabsf(yaw - (yaw0 + 0.05f * spin)) < 1e-3f;
+    }
+    g_base_count = g_plane_count = 0;
+    g_world_us = 0;
+    g_have_world = 0;
+    logf_("moving surfaces %s, self-check %s", g_moving_surfaces ? "on" : "off", ok ? "ok" : "FAILED");
+}
+
 static int init_libfpv(void) {
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
@@ -1326,12 +1457,15 @@ static int init_libfpv(void) {
         set_message(text);
         return 0;
     }
-    fpv_world_set_raycast_callback(raycast, NULL);
+    fpv_world_set_raycast_callback_ex(raycast_ex, NULL);
+    fpv_material grip = {MOVING_RESTITUTION, MOVING_FRICTION, 0};
+    if (fpv_material_set(MOVING_MATERIAL, &grip) != FPV_OK) logf_("moving surface material: %s", fpv_last_error());
     /* The player's choice: nothing breaks and the battery never runs down (battery_drain = 1 in
      * larpfpv.ini lets it, applied with the physics option below). */
     fpv_sim_set_options(fpv_sim_get_options() | FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
     start_audio();
     load_settings();
+    moving_self_check();
     for (int i = 0; i < O_COUNT; i++)
         if (host_option(i)) apply_option(i, 0);
     if (LIBFPV_MENU && !GetPrivateProfileIntW(L"settings", L"libfpv_menu_volumes", 0, g_ini)) {
@@ -1372,8 +1506,9 @@ static void spawn(void) {
     memcpy(g_bridge.position, g_bridge.spawn, sizeof g_bridge.position);
     memset(g_bridge.velocity, 0, sizeof g_bridge.velocity);
     g_have_world = 0;
-    g_plane_count = 0;
+    g_base_count = 0;
     read_world(); /* the mod publishes the spawn's surroundings before it asks */
+    advance_world(qpc_us());
     fpv_drone_desc desc;
     fpv_drone_desc_defaults(&desc);
     memcpy(desc.position, g_bridge.spawn, sizeof desc.position);
@@ -1432,8 +1567,9 @@ static void resume(void) {
     g_parked = 0;
     fpv_input_clear_channels();
     g_have_world = 0;
-    g_plane_count = 0;
+    g_base_count = 0;
     read_world();
+    advance_world(qpc_us());
     logf_("drone flies on from (%.2f, %.2f, %.2f)", g_bridge.position[0], g_bridge.position[1], g_bridge.position[2]);
     set_message("flying");
     InterlockedExchange(&g_bridge.state, STATE_FLYING);
@@ -1449,6 +1585,28 @@ static void despawn(void) {
     }
     set_message("ready");
     InterlockedExchange(&g_bridge.state, STATE_READY);
+}
+
+/* The speed of the first plane of moving thing `object` (0 if none). */
+static float surface_speed(uint32_t object) {
+    for (uint32_t i = 0; object && i < g_plane_count; i++)
+        if (g_planes[i].object == object) return sqrtf(dot3(g_planes[i].velocity, g_planes[i].velocity));
+    return 0.0f;
+}
+
+/* Logs when the drone settles on or leaves a moving thing (0.25 m under it): to ride along, its
+ * speed must come to match the surface's. */
+static void log_riding(const fpv_frame *f) {
+    static uint32_t on;
+    static const float down[3] = {0.0f, 0.0f, -1.0f};
+    fpv_raycast_hit hit;
+    int i = cast(f->position, down, 0.25f, &hit);
+    uint32_t object = i >= 0 ? g_planes[i].object : 0;
+    float drone = sqrtf(dot3(f->velocity, f->velocity));
+    if (object != on && on) logf_("left moving surface object %u (drone %.1f m/s)", on, drone);
+    if (object && object != on)
+        logf_("on moving surface object %u at %.1f m/s (drone %.1f m/s)", object, surface_speed(object), drone);
+    on = object;
 }
 
 static DWORD WINAPI host_thread(void *arg) {
@@ -1531,6 +1689,7 @@ static DWORD WINAPI host_thread(void *arg) {
             static const float idle[1] = {0.0f};
             if (g_parked) fpv_input_set_channels(idle, 0);
             read_world();
+            advance_world((double)now.QuadPart * 1e6 / (double)freq.QuadPart);
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
             if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK &&
@@ -1563,15 +1722,21 @@ static DWORD WINAPI host_thread(void *arg) {
                                              frame.motors[2].command + frame.motors[3].command);
                 for (uint32_t i = 0; i < frame.impact_count && i < FPV_MAX_IMPACTS; i++)
                     if (frame.impacts[i].speed > 3.0f)
-                        logf_("impact %.1f m/s object %u", frame.impacts[i].speed, frame.impacts[i].object_id);
+                        logf_("impact %.1f m/s object %u surface %.1f m/s", frame.impacts[i].speed, frame.impacts[i].object_id,
+                              surface_speed(frame.impacts[i].object_id));
+                if (!g_parked) log_riding(&frame); /* frozen: a car leaving under it is not riding */
                 g_bridge.speed_kmh = frame.speed_kmh;
                 g_bridge.armed = (frame.flags & FPV_DRONE_ARMED) != 0;
                 log_switches(&frame);
-                if (++ticks % 2500 == 0)
-                    logf_("pos (%.1f, %.1f, %.1f) %.0f km/h armed %u, %ld writes, %u world sets, %u planes, water %d %.1f, "
-                          "disarm reason \"%s\"",
+                if (++ticks % 2500 == 0) {
+                    uint32_t moving = 0;
+                    for (uint32_t i = 0; i < g_plane_count; i++) moving += g_planes[i].object != 0;
+                    logf_("pos (%.1f, %.1f, %.1f) %.0f km/h armed %u, %ld writes, %u world sets, %u planes (%u moving), "
+                          "water %d %.1f, disarm reason \"%s\"",
                           frame.position[0], frame.position[1], frame.position[2], frame.speed_kmh, g_bridge.armed,
-                          g_bridge.writes, g_world_sets, g_plane_count, g_has_water, g_water, frame.arming_disable_text);
+                          g_bridge.writes, g_world_sets, g_plane_count, moving, g_has_water, g_water,
+                          frame.arming_disable_text);
+                }
             }
         }
 
