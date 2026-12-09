@@ -125,6 +125,10 @@ typedef struct FpvBridge {
     float prop_center[3];     /* the frame's centre */
     float prop_hubs[16];      /* per motor: hub x, y, z, and rpm (+ turns from right toward forward) */
     uint32_t prop_broken;     /* a bit per motor whose prop is broken */
+    /* mod -> host: a shot that hits shoves the drone by `kick` (m/s, game world). kick_seq goes up
+     * by 2 per hit and is odd while `kick` is written. */
+    volatile LONG kick_seq;
+    float kick[3];
 } FpvBridge;
 
 _Static_assert(offsetof(FpvBridge, camera) == 40, "bridge layout");
@@ -145,7 +149,9 @@ _Static_assert(offsetof(FpvBridge, video_lines) == 3588, "bridge layout");
 _Static_assert(offsetof(FpvBridge, overlay_open) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
 _Static_assert(offsetof(FpvBridge, props_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
 _Static_assert(offsetof(FpvBridge, prop_hubs) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148, "bridge layout");  /* 4 of them padding at the end */
+_Static_assert(offsetof(FpvBridge, kick_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, kick) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");  /* 4 of them padding at the end */
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -163,6 +169,8 @@ static char g_data_dir[MAX_PATH * 3];
 static fpv_drone *g_drone;
 static int g_parked; /* the drone is parked (STATE_PARKED): frozen, not drawn into any camera */
 static float g_ground;
+static LONG g_kick_seen; /* kick_seq of the last kick taken */
+static LONG g_kick_hits; /* shot hits on this drone since it spawned (the downing counter) */
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
 static void logf_(const char *fmt, ...) {
@@ -1310,6 +1318,8 @@ static int init_libfpv(void) {
 
 static void spawn(void) {
     g_parked = 0;
+    g_kick_seen = (g_bridge.kick_seq + 1) & ~1; /* an old kick, even one being written, never reaches the fresh drone */
+    g_kick_hits = 0;
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
@@ -1350,6 +1360,29 @@ static void spawn(void) {
           g_bridge.spawn[2], g_bridge.heading, g_ground);
     set_message("flying");
     InterlockedExchange(&g_bridge.state, STATE_FLYING);
+}
+
+/* The mod's latest shot kick, once it is whole: applies the newest vector and counts every hit
+ * since the last look. Mid-write or torn: the next tick tries again. */
+static void shot_kick(void) {
+    LONG s1 = g_bridge.kick_seq;
+    if (s1 == g_kick_seen || (s1 & 1)) return;
+    MemoryBarrier();
+    float k[3] = {g_bridge.kick[0], g_bridge.kick[1], g_bridge.kick[2]};
+    MemoryBarrier();
+    if (g_bridge.kick_seq != s1) return;
+    LONG n = (s1 - g_kick_seen) / 2;
+    g_kick_seen = s1;
+    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : !finite3(k) || dot3(k, k) > 100.0f ? "not a kick" : NULL;
+    if (why) {
+        logf_("shot: kick seq %ld ignored (%s)", s1 / 2, why);
+        return;
+    }
+    if (n > 1) logf_("shot: %ld hits since the last look, only the latest kick applied", n);
+    g_kick_hits += n;
+    fpv_drone_push(g_drone, k, 0);
+    logf_("shot: kick (%.2f, %.2f, %.2f) seq %ld, drone %.1f m/s, hits %ld", k[0], k[1], k[2], s1 / 2,
+          sqrtf(dot3(g_bridge.velocity, g_bridge.velocity)), g_kick_hits);
 }
 
 /* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
@@ -1431,6 +1464,7 @@ static DWORD WINAPI host_thread(void *arg) {
             else if (g_bridge.command == CMD_RESUME) resume();
             InterlockedExchange(&g_bridge.done, req);
         }
+        shot_kick();
         uint32_t flips = 0;
         fpv_control_poll(CONTROL_FLIP, &flips);
         if (flips && g_drone && !g_parked) flip();

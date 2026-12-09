@@ -103,6 +103,10 @@ pub struct Bridge {
     prop_center: [f32; 3],
     prop_hubs: [f32; 16],
     prop_broken: u32,
+    /// Up by 2 per shot that hits, odd while `kick` is written.
+    kick_seq: AtomicI32,
+    /// The latest hit's shove, m/s in game world axes.
+    kick: [f32; 3],
 }
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
@@ -160,7 +164,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, overlay_open) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
     assert!(core::mem::offset_of!(Bridge, props_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
     assert!(core::mem::offset_of!(Bridge, prop_hubs) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
-    assert!(core::mem::size_of::<Bridge>() == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148); // 4 of them padding at the end
+    assert!(core::mem::offset_of!(Bridge, kick_seq) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, kick) == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 148);
+    assert!(core::mem::size_of::<Bridge>() == 3588 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164); // 4 of them padding at the end
 };
 
 static mut BRIDGE: usize = 0;
@@ -295,6 +301,15 @@ impl Bridge {
             write_volatile(addr_of_mut!((*p).has_water), water.is_some() as u32);
         }
         self.world_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Shoves the drone by `dv` (a shot that hits); returns the hit's number. The host counts
+    /// every hit, and applies the latest kick only when `kick_seq` is even and unchanged across its copy.
+    pub fn kick(&self, dv: Vec3) -> i32 {
+        self.kick_seq.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the host ignores `kick` while kick_seq is odd.
+        unsafe { write_volatile(addr_of_mut!((*self.raw()).kick), [dv.x, dv.y, dv.z]) };
+        (self.kick_seq.fetch_add(1, Ordering::SeqCst) + 1) / 2
     }
 
     pub fn cell_voltage(&self) -> f32 {

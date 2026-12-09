@@ -1,9 +1,9 @@
 //! People react by who they are: while People extras is on, an invisible,
 //! frozen, invincible ped without collision stands in for the drone, in its own relationship group,
 //! which police, gangs and civilians dislike (People extras On) or hate (On, police), so the game's own AI can
-//! target the drone. For now it only watches: armed people near the drone, whether they are in
-//! combat with the stand-in, facing it, shooting, with a clear line; a hit is only logged ("would
-//! hit"), nothing is pushed. Home thread only.
+//! target the drone. It watches armed people near the drone: whether they are in combat with the
+//! stand-in, facing it, shooting, with a clear line; a decided hit shoves the drone (fpvhost applies
+//! the kick). Home thread only.
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -52,6 +52,10 @@ const OWN_GROUP: &str = "LARPFPV_DRONE";
 /// The chest, not the pelvis, at the drone.
 const CHEST: f32 = 0.35;
 const RANGE: f32 = 60.0;
+/// A hit's shove (m/s): away from the shooter, up to SCATTER sideways, and DOWN downwards.
+const KICK: f32 = 2.5;
+const SCATTER: f32 = 0.8;
+const DOWN: f32 = 0.5;
 
 struct Track {
     addr: usize,
@@ -358,7 +362,7 @@ fn create(game: &Game<'_>, s: &mut State, mode: i32, drone: Vec3, now: u64) {
     });
 }
 
-/// Every 100 ms: who would shoot the drone down. Dry: nothing is pushed.
+/// Every 100 ms: who shoots the drone; a hit kicks it through the bridge.
 fn sample(game: &Game<'_>, l: &mut Live, hits_on: bool, drone: Vec3, speed: f32, now: u64) {
     let Ok(me) = game.player() else { return };
     let mut casts = 0u32;
@@ -412,7 +416,17 @@ fn sample(game: &Game<'_>, l: &mut Live, hits_on: bool, drone: Vec3, speed: f32,
         l.rng ^= l.rng << 17;
         if ((l.rng >> 40) as f32 / (1u64 << 24) as f32) < p && now - l.last_hit >= 400 {
             l.last_hit = now;
-            zrox::log!("larp-fpv: npc: would hit from {addr:#x} at {d:.1} m, track {:.1} s, lambda {lambda:.2}, drone {speed:.1} m/s (dry: nothing pushed)", t.track);
+            // Away from the shooter, scattered sideways by up to SCATTER, and a little down.
+            let dir = if d > 1e-3 { (drone - at) * (1.0 / d) } else { Vec3::UP };
+            let side = Vec3::new(dir.y, -dir.x, 0.0);
+            let side = if side.length() > 1e-3 { side * (1.0 / side.length()) } else { Vec3::new(1.0, 0.0, 0.0) };
+            let r = (l.rng & 0xff_ffff) as f32 / (1u32 << 23) as f32 - 1.0;
+            let dv = dir * KICK + side * (r * SCATTER) - Vec3::UP * DOWN;
+            let n = crate::bridge::get().ok().map(|b| b.kick(dv));
+            zrox::log!(
+                "larp-fpv: npc: hit from {addr:#x} at {d:.1} m, track {:.1} s, lambda {lambda:.2}, drone {speed:.1} m/s, wanted {:?}: kick ({:.2}, {:.2}, {:.2}) seq {n:?}",
+                t.track, me.wanted_level().ok(), dv.x, dv.y, dv.z
+            );
         }
     }
     for t in l.tracks.iter_mut().filter(|t| !engaged.contains(&t.addr)) {
