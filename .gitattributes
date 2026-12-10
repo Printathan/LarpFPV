@@ -1,5 +1,8 @@
 * text=auto eol=lf
 *.ps1 text eol=crlf
+# Patches keep their exact bytes: SimITL has CRLF files, and a patch for one
+# needs CRLF lines to apply with plain `git apply` on every OS.
+*.patch -text
 *.dll binary
 *.gfx binary
 *.swf binary

@@ -1,0 +1,107 @@
+diff --git a/patches/simitl/0034-larpfpv-ws-whole-replies.patch b/patches/simitl/0034-larpfpv-ws-whole-replies.patch
+new file mode 100644
+index 0000000..c132e97
+--- /dev/null
++++ b/patches/simitl/0034-larpfpv-ws-whole-replies.patch
+@@ -0,0 +1,101 @@
++diff --git a/extern/betaflightext/src/main/drivers/serial_ws.c b/extern/betaflightext/src/main/drivers/serial_ws.c
++index ed01c55..aad65df 100644
++--- a/extern/betaflightext/src/main/drivers/serial_ws.c
+++++ b/extern/betaflightext/src/main/drivers/serial_ws.c
++@@ -133,35 +133,28 @@ static int callback_minimal(struct lws *wsi, enum lws_callback_reasons reason,vo
++       break; // different client than last connected?
++     }
++ 
++-    if (wsPort->port.txBufferHead < wsPort->port.txBufferTail) {
++-        // send data till end of buffer
++-        int chunk = wsPort->port.txBufferSize - wsPort->port.txBufferTail;
++-        
++-        //debugBuffer((unsigned char *)&wsPort->port.txBuffer[wsPort->port.txBufferTail], chunk);
++-        m = lws_write(wsi, (unsigned char *)&wsPort->port.txBuffer[wsPort->port.txBufferTail], chunk, LWS_WRITE_BINARY);
++-        if (m < 0) {
++-          lwsl_err("ERROR %d writing to ws\n", m);
++-          break;
++-        }
++-        
++-        //advance tail by written bytes
++-        wsPort->port.txBufferTail += m;
++-        if(chunk == m){
++-          // if remainder of buffer got written reset tail to start of ring buffer
++-          wsPort->port.txBufferTail = 0;
++-        }
++-        //fprintf(stderr, "Written %d bytes\n", m);
+++    if (wsPort->txHolding) {
+++      break; // wsEndWrite() wakes us when the reply is whole
++     }
++-    int chunk = wsPort->port.txBufferHead - wsPort->port.txBufferTail;
++-    if (chunk){
++-      //debugBuffer((unsigned char *)&wsPort->port.txBuffer[wsPort->port.txBufferTail], chunk);
++-      m = lws_write(wsi, (unsigned char  *)&wsPort->port.txBuffer[wsPort->port.txBufferTail], chunk, LWS_WRITE_BINARY);
+++
+++    {
+++      // everything queued, also across the ring's end, as one message
+++      static unsigned char out[LWS_PRE + TX_BUFFER_SIZE];
+++      uint32_t head = wsPort->port.txBufferHead, tail = wsPort->port.txBufferTail, size = wsPort->port.txBufferSize;
+++      int n = 0;
+++      while (tail != head && n < TX_BUFFER_SIZE) {
+++        out[LWS_PRE + n++] = wsPort->port.txBuffer[tail];
+++        tail = tail + 1 >= size ? 0 : tail + 1;
+++      }
+++      if (n == 0) {
+++        break;
+++      }
+++      m = lws_write(wsi, out + LWS_PRE, n, LWS_WRITE_BINARY);
++       if (m < 0) {
++         lwsl_err("ERROR %d writing to ws\n", m);
++         break;
++       }
++-      wsPort->port.txBufferTail += m;
++-      //fprintf(stderr, "Written %d bytes\n", m);
+++      wsPort->port.txBufferTail = tail;
++     }
++ 		break;
++ 
++@@ -407,6 +400,19 @@ void wsWrite(serialPort_t *instance, uint8_t ch) {
++   // Wake the websocket thread once per reply: it sleeps in lws_service()
++   // until something happens, and the Configurator waits for each reply
++   // before it sends the next request.
+++  if (!s->txHolding && !s->txWakePending && wsPortInitialized[s->id] && s->context && s->wsi) {
+++    s->txWakePending = true;
+++    lws_cancel_service(s->context);
+++  }
+++}
+++
+++static void wsBeginWrite(serialPort_t *instance) {
+++  ((wsPort_t *)instance)->txHolding = true;
+++}
+++
+++static void wsEndWrite(serialPort_t *instance) {
+++  wsPort_t *s = (wsPort_t *)instance;
+++  s->txHolding = false;
++   if (!s->txWakePending && wsPortInitialized[s->id] && s->context && s->wsi) {
++     s->txWakePending = true;
++     lws_cancel_service(s->context);
++@@ -523,6 +529,6 @@ static const struct serialPortVTable wsVTable = {
++   .setCtrlLineStateCb = NULL,
++   .setBaudRateCb = NULL,
++   .writeBuf = NULL,
++-  .beginWrite = NULL,
++-  .endWrite = NULL,
+++  .beginWrite = wsBeginWrite,
+++  .endWrite = wsEndWrite,
++ };
++diff --git a/extern/betaflightext/src/main/drivers/serial_ws.h b/extern/betaflightext/src/main/drivers/serial_ws.h
++index e79926e..66c65d6 100644
++--- a/extern/betaflightext/src/main/drivers/serial_ws.h
+++++ b/extern/betaflightext/src/main/drivers/serial_ws.h
++@@ -47,6 +47,10 @@ typedef struct {
++     uint16_t clientCount;
++     // Betaflight wrote a reply the websocket thread has not been woken for
++     volatile bool txWakePending;
+++    // Betaflight is writing one reply (beginWrite .. endWrite): hold it back,
+++    // so it goes out as one websocket message (the Configurator drops MSP
+++    // replies that arrive in pieces)
+++    volatile bool txHolding;
++     uint8_t id;
++ } wsPort_t;
++ 

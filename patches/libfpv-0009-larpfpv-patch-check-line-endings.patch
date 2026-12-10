@@ -1,0 +1,19 @@
+diff --git a/cmake/SimITLCore.cmake b/cmake/SimITLCore.cmake
+index 732b317..3b0c9bb 100644
+--- a/cmake/SimITLCore.cmake
++++ b/cmake/SimITLCore.cmake
+@@ -40,8 +40,13 @@ function(libfpv_apply_patches source_dir patch_dir)
+     set(_reversed ${_patches})
+     list(REVERSE _reversed)
+     set(_missing)
++    # --ignore-whitespace: with core.autocrlf=true (the Git for Windows
++    # default) the working tree has CRLF where SimITL's files have LF, and
++    # SimITL has files with mixed line endings that `git add` keeps as CRLF,
++    # so an applied patch would not come off byte for byte. This only decides
++    # whether a patch is in the tree; a missing one is still applied strictly.
+     foreach(_patch IN LISTS _reversed)
+-      execute_process(COMMAND ${_git} apply --cached -R --whitespace=nowarn "${_patch}"
++      execute_process(COMMAND ${_git} apply --cached -R --ignore-whitespace --whitespace=nowarn "${_patch}"
+         WORKING_DIRECTORY "${source_dir}" RESULT_VARIABLE _rev OUTPUT_QUIET ERROR_QUIET)
+       if(NOT _rev EQUAL 0)
+         list(PREPEND _missing "${_patch}")
