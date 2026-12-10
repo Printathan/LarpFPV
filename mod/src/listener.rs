@@ -2,13 +2,14 @@
 //! microphone code asks for the listener matrix through one call of the final-frame getter; while a
 //! flight is on, that call gets the player character's head and facing instead, so music, cars and
 //! ambience stay where the pilot stands. Rendering and every other user of the frame are untouched.
-//! Only with `hear_game_from_character = true` in larp_fpv.toml; without it the game is heard from the drone.
+//! Only while libfpv hears the drone from the pilot (its "Hear the drone from" setting: the pilot,
+//! nowhere, or Auto on the F1 outside view); otherwise the game is heard from the drone.
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use zrox::hooks;
-use zrox::{Mod, Vec3};
+use zrox::Vec3;
 use zrox_rt::hooks::CallSite;
 use zrox_rt::layout::game::SUPPORTED;
 
@@ -18,20 +19,11 @@ const FRAME_MATRIX_RVA: u32 = 0x0520_BD90;
 /// to the script-set microphone matrices only after this call.
 const LISTENER_CALL_RVA: u32 = 0x00B4_344B;
 
-/// larp_fpv.toml `hear_game_from_character`.
-static ENABLED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Player head x, y, z and facing x, y (f32 bits).
 static PLAYER: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
 
-pub fn configure(module: &mut Mod) {
-    ENABLED.store(module.setting_bool("hear_game_from_character").unwrap_or(false), Ordering::Relaxed);
-}
-
 pub fn install() {
-    if !ENABLED.load(Ordering::Relaxed) {
-        return;
-    }
     let site = CallSite { call_rva: LISTENER_CALL_RVA, original_rva: FRAME_MATRIX_RVA, replacement: listener_matrix as *const c_void };
     // SAFETY: game build 1.0.2.1 (the loader links only into it); the SDK checks that the site is
     // still a call of the stock getter, and the replacement has the getter's signature.
@@ -43,9 +35,6 @@ pub fn install() {
 
 /// The player's head and facing while a flight is on; `None` gives the listener back to the camera.
 pub fn set_player(head: Option<(Vec3, Vec3)>) {
-    if !ENABLED.load(Ordering::Relaxed) {
-        return;
-    }
     if let Some((p, f)) = head {
         for (slot, v) in PLAYER.iter().zip([p.x, p.y, p.z, f.x, f.y]) {
             slot.store(v.to_bits(), Ordering::Relaxed);

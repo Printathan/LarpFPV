@@ -26,7 +26,7 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 10u
+#define BRIDGE_VERSION 11u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -134,6 +134,7 @@ typedef struct FpvBridge {
     uint32_t prop_broken;     /* a bit per motor whose prop is broken */
     float rotation[4];        /* host -> mod: the drone's attitude, quaternion x, y, z, w (with `position`) */
     uint32_t drone_model;     /* host -> mod: larpfpv.ini drone_model: 0 none, 1 the game's drone prop */
+    uint32_t view;            /* mod -> host: 0 the drone's camera, 1 the game's own camera (F1 outside view) */
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -159,6 +160,7 @@ _Static_assert(offsetof(FpvBridge, overlay_open) == 6160 + MAX_SIGNAL_LINES * SI
 _Static_assert(offsetof(FpvBridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
 _Static_assert(offsetof(FpvBridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
 _Static_assert(offsetof(FpvBridge, rotation) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, view) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
 _Static_assert(sizeof(FpvBridge) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
@@ -219,7 +221,7 @@ static int g_have_world;   /* the mod has published at least one set since the s
 static float g_water;
 static int g_has_water;
 static uint32_t g_world_sets;
-/* larpfpv.ini moving_surfaces = 1: moving things carry and knock the drone (no button); 0 keeps
+/* larpfpv.ini moving_surfaces = 1 (the default): moving things carry and knock the drone (no button); 0 keeps
  * them solid but still, as before: their planes come in as object 0 (no pose, no grip material). */
 static int g_moving_surfaces;
 
@@ -768,7 +770,7 @@ static void load_settings(void) {
         g_opt[i] = v;
     }
     g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
-    g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 0, g_ini) != 0;
+    g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 1, g_ini) != 0;
     /* drone_model = 0: no drone drawn where it flies; 1: the game's prop */
     g_bridge.drone_model = GetPrivateProfileIntW(L"settings", L"drone_model", 1, g_ini);
     if (g_bridge.drone_model > 1) g_bridge.drone_model = 1;
@@ -1701,6 +1703,17 @@ static DWORD WINAPI host_thread(void *arg) {
             if (g_parked) fpv_input_set_channels(idle, 0);
             read_world();
             advance_world((double)now.QuadPart * 1e6 / (double)freq.QuadPart);
+            if (LIBFPV_MENU) {
+                /* The mod's view: libfpv's "Hear the drone from: Auto" hears the drone onboard on
+                 * the drone's camera and from the pilot on the game's own camera (F1). */
+                static uint32_t view_set;
+                uint32_t view = g_bridge.view ? 1u : 0u;
+                if (view != view_set) {
+                    view_set = view;
+                    fpv_set_view(view ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
+                    logf_("view: %s", view ? "outside (pilot)" : "FPV");
+                }
+            }
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
             if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK &&

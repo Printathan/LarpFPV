@@ -106,26 +106,16 @@ fn run() -> Result<(), String> {
     // shared block whose address goes into the mod's config.
     let bridge = start_fpvhost(&ours)?;
     log!("fpvhost started, bridge at {bridge:#x}");
-    // Every mod writes its log, settings and files in our folder, never in the game's.
-    let dir_line = format!("dir = \"{}\"", ours.display().to_string().replace('\\', "\\\\"));
-    let bridge_line = format!("bridge = {bridge:#x}");
+    // Every mod writes its log, settings and files in our folder, never in the game's. Z-ROX hands
+    // over each mod's config already flattened to `section.key = value` lines with no section
+    // headers, so ours go in the same form: a `[zrox]` header here would file every later line,
+    // the mod's own `mod.*` settings too, under `zrox.` (and the mod would never see them).
+    let dir_line = format!("zrox.dir = \"{}\"", ours.display().to_string().replace('\\', "\\\\"));
+    let bridge_line = format!("mod.bridge = {bridge:#x}");
     let mods: Vec<_> = mods
         .into_iter()
         .map(|mut m| {
-            m.config = match m.config.find("[zrox]") {
-                Some(i) => {
-                    let at = i + "[zrox]".len();
-                    format!("{}\n{dir_line}{}", &m.config[..at], &m.config[at..])
-                }
-                None => format!("[zrox]\n{dir_line}\n{}", m.config),
-            };
-            m.config = match m.config.find("[mod]\n").or_else(|| m.config.find("[mod]\r\n")) {
-                Some(i) => {
-                    let at = i + "[mod]".len();
-                    format!("{}\n{bridge_line}{}", &m.config[..at], &m.config[at..])
-                }
-                None => format!("{}\n[mod]\n{bridge_line}\n", m.config),
-            };
+            m.config = format!("{dir_line}\n{bridge_line}\n{}", m.config);
             m
         })
         .collect();

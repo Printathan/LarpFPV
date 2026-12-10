@@ -182,7 +182,6 @@ fn register(module: &mut Mod) {
         gear::unload();
         Ok(())
     });
-    listener::configure(module);
     module.on_start(|game| {
         camera_guard::install();
         listener::install();
@@ -513,9 +512,12 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     }
     // The drone is heard from the character's feet when the player chose so.
     b.set_pilot(player.as_ref().and_then(|p| p.position().ok()));
-    // The game's own sound is heard from the character's head, facing the character's way.
-    // A failed read keeps the last head for this tick; only end_flight() gives the listener back.
-    if let Some(head) = player.as_ref().and_then(|p| {
+    // When libfpv hears the drone from the pilot ("Hear the drone from": the pilot, nowhere, or
+    // Auto on the outside view), the game's own sound is heard from the character's head too,
+    // facing the character's way. A failed read keeps the last head for this tick.
+    if b.flags() & bridge::FLAG_HEARD_FROM_PILOT == 0 {
+        listener::set_player(None);
+    } else if let Some(head) = player.as_ref().and_then(|p| {
         let facing = look_direction(Rotation { yaw: p.heading().ok()?, ..Rotation::default() });
         Some((p.position().ok()? + Vec3::UP * 0.7, facing))
     }) {
@@ -585,6 +587,9 @@ fn keep_parked(game: &Game<'_>) {
 /// view changes: the drone flies on and the controls stay kept from the character.
 fn toggle_view(game: &Game<'_>, f: &mut Flight) {
     f.outside = !f.outside;
+    if let Ok(b) = bridge::get() {
+        b.set_view(f.outside);
+    }
     if f.outside {
         camera_guard::release();
         let _ = game.stop_rendering_cameras(0);
@@ -656,6 +661,7 @@ fn end_flight(game: &Game<'_>, reason: &str) -> bool {
     if let Ok(b) = bridge::get() {
         b.detach_camera();
         b.set_pilot(None);
+        b.set_view(false);
     }
     listener::set_player(None);
     let blocked = camera_guard::release();

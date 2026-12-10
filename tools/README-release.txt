@@ -78,10 +78,12 @@ OUTSIDE VIEW
   make F1 the settings window's key in F4, F1 opens that window instead. To fly without the
   prop, set drone_model=0 under [settings] in Larp\mods\LarpFPV\larpfpv.ini.
 
-GAME SOUND WHILE FLYING
-  The game's own sound (traffic, people, music) is heard from the drone's camera. To hear it
-  from where your character stands instead, set hear_game_from_character = true in
-  Larp\mods\LarpFPV\mods\larp_fpv.toml and restart the game.
+SOUND
+  F4 > Camera & sound > "Hear the drone from":
+  - The drone: the motors and the game (traffic, people, music) heard from the drone.
+  - The pilot: the motors and the game heard from where your character stands.
+  - Nowhere: drone sound off: no drone sound, only the game around your character.
+  - Auto: from the drone on the drone's camera, from the pilot on the outside view (F1).
 
 PEOPLE
   People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
@@ -92,9 +94,9 @@ PEOPLE
   are left alone.
 
 MOVING VEHICLES AND PEOPLE
-  Off by default. With the game closed, add moving_surfaces=1 under [settings] in
-  Larp\mods\LarpFPV\larpfpv.ini. Then cars and people that move knock the drone away when
-  they run into it, and a drone that lands on a car or bus rides along and turns with it.
+  On by default: cars and people that move knock the drone away when they run into it, and a
+  drone that lands on a car or bus rides along and turns with it. To turn it off, close the
+  game and set moving_surfaces=0 under [settings] in Larp\mods\LarpFPV\larpfpv.ini.
   Larp\mods\LarpFPV\fpvhost.log says at the start whether it is on; send that file if
   riding goes wrong.
 

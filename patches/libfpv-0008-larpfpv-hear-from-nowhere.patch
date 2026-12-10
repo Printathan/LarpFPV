@@ -1,0 +1,113 @@
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+index 79f43dd..99fe1dc 100644
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -68,7 +68,10 @@ void loadSettings() {
+         s.beepVolume = std::clamp(j.value("beepVolume", s.beepVolume), 0.0f, 2.0f);
+         s.windNoiseVolume = std::clamp(j.value("windNoiseVolume", s.windNoiseVolume), 0.0f, 2.0f);
+         std::string hear = j.value("hearFrom", std::string("auto"));
+-        s.hearFrom = hear == "drone" ? HearFrom::Drone : hear == "pilot" ? HearFrom::Pilot : HearFrom::Auto;
++        s.hearFrom = hear == "drone"   ? HearFrom::Drone
++                     : hear == "pilot" ? HearFrom::Pilot
++                     : hear == "off"   ? HearFrom::Off
++                                       : HearFrom::Auto;
+         s.osdStyle = j.value("osdStyle", s.osdStyle);
+         s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
+         s.cameraFov = j.value("cameraFov", s.cameraFov);
+@@ -153,6 +156,7 @@ void saveSettings() {
+               {"windNoiseVolume", s.windNoiseVolume},
+               {"hearFrom", s.hearFrom == HearFrom::Drone   ? "drone"
+                            : s.hearFrom == HearFrom::Pilot ? "pilot"
++                           : s.hearFrom == HearFrom::Off   ? "off"
+                                                            : "auto"},
+               {"osdStyle", s.osdStyle},
+               {"cameraUptilt", s.cameraUptilt},
+diff --git a/src/client/api_present.cpp b/src/client/api_present.cpp
+index ef4517a..06c14f8 100644
+--- a/src/client/api_present.cpp
++++ b/src/client/api_present.cpp
+@@ -83,11 +83,18 @@ OsdRenderer &osdRenderer() {
+     return *L.osd;
+ }
+ 
++// The player's volumes, all silent while the drone is not to be heard at all (HearFrom::Off).
++static void applyVolumes(Lib &L) {
++    const float k = L.settings.hearFrom == HearFrom::Off ? 0.0f : 1.0f;
++    audioSynth().setVolume(k * L.settings.audioVolume, k * L.settings.beepVolume, k * L.settings.windNoiseVolume);
++}
++
+ bool hearsFromPilot() {
+     Lib &L = lib();
+     switch (L.settings.hearFrom) {
+     case HearFrom::Drone: return false;
+     case HearFrom::Pilot: return true;
++    case HearFrom::Off: return true;
+     default: return L.view == FPV_VIEW_LOS || L.view == FPV_VIEW_PILOT;
+     }
+ }
+@@ -192,7 +199,7 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
+     ap.windNoise = {p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb};
+     ap.hearing = hearing(dronePos, droneVel, frameDt);
+     audioSynth().setParams(ap);
+-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
++    applyVolumes(L);
+ }
+ 
+ }  // namespace fpv
+@@ -276,21 +283,21 @@ FPV_API void fpv_audio_set_volume(float v) {
+     Lib &L = lib();
+     std::lock_guard<std::recursive_mutex> lock(L.mutex);
+     L.settings.audioVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
+-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
++    applyVolumes(L);
+ }
+ 
+ FPV_API void fpv_audio_set_beep_volume(float v) {
+     Lib &L = lib();
+     std::lock_guard<std::recursive_mutex> lock(L.mutex);
+     L.settings.beepVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
+-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
++    applyVolumes(L);
+ }
+ 
+ FPV_API void fpv_audio_set_wind_noise_volume(float v) {
+     Lib &L = lib();
+     std::lock_guard<std::recursive_mutex> lock(L.mutex);
+     L.settings.windNoiseVolume = std::clamp(std::isfinite(v) ? v : 0.1f, 0.0f, 2.0f);
+-    audioSynth().setVolume(L.settings.audioVolume, L.settings.beepVolume, L.settings.windNoiseVolume);
++    applyVolumes(L);
+ }
+ 
+ FPV_API void fpv_audio_set_listener(const float position[3], const float rotation[4]) {
+diff --git a/src/client/lib.h b/src/client/lib.h
+index dcbb106..8c67d3d 100644
+--- a/src/client/lib.h
++++ b/src/client/lib.h
+@@ -33,7 +33,8 @@ class AudioSynth;
+ 
+ // Where the drone is heard from (F8 > Camera & sound). Auto: onboard in the
+ // FPV and chase views, from the pilot in the LOS and pilot views.
+-enum class HearFrom { Auto = 0, Drone = 1, Pilot = 2 };
++// Off (LarpFPV): no drone sound at all, and the game hears its own sounds from the pilot.
++enum class HearFrom { Auto = 0, Drone = 1, Pilot = 2, Off = 3 };
+ 
+ struct Settings {
+     std::string preset;          // file name of the selected preset
+diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
+index b1edec2..ae3c2b8 100644
+--- a/src/client/overlay/overlay.cpp
++++ b/src/client/overlay/overlay.cpp
+@@ -1727,10 +1727,11 @@ void Overlay::tabCamera() {
+         fpv_audio_set_wind_noise_volume(L.settings.windNoiseVolume);
+     if (ImGui::IsItemDeactivatedAfterEdit()) saveSettings();
+     ImGui::TextDisabled("The air over the camera's microphone, heard onboard: louder with airspeed and throttle.");
+-    const char *hearModes[] = {"Auto", "The drone", "The pilot"};
++    const char *hearModes[] = {"Auto", "The drone", "The pilot", "Nowhere: drone sound off"};
+     int hear = (int)L.settings.hearFrom;
+-    if (ui::combo("Hear the drone from", &hear, hearModes, 3)) {
++    if (ui::combo("Hear the drone from", &hear, hearModes, 4)) {
+         L.settings.hearFrom = (HearFrom)hear;
++        fpv_audio_set_volume(L.settings.audioVolume);  // applies the volumes, silent for Off
+         saveSettings();
+     }
+     if (L.settings.hearFrom == HearFrom::Auto)

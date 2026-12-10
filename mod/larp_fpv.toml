@@ -4,10 +4,6 @@
 
 [mod]
 
-# true: while you fly, the game's own sound (traffic, people, music) is heard from where your
-# character stands instead of from the drone's camera.
-hear_game_from_character = false
-
 # --- Pedestrians and the drone -------------------------------------------------------------
 # People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
 # them. false switches all of it off.

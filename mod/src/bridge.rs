@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 18;
@@ -116,6 +116,8 @@ pub struct Bridge {
     prop_broken: u32,
     rotation: [f32; 4],
     drone_model: u32,
+    /// mod -> host: 0 the drone's camera, 1 the game's own camera (F1), for libfpv's Auto hearing.
+    view: u32,
 }
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
@@ -153,6 +155,9 @@ pub const OPT_CONFIGURATOR: usize = 15;
 pub const OPT_PILOT_GEAR: usize = 17;
 /// fpv_drone_flags: the pilot's OSD disable switch is on.
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
+/// fpv_drone_flags: libfpv hears the drone from the pilot (its "Hear the drone from" setting and
+/// the view): the game's own sound is then heard from the character too.
+pub const FLAG_HEARD_FROM_PILOT: u32 = 1 << 12;
 
 const _: () = {
     assert!(core::mem::size_of::<Plane>() == 84);
@@ -178,6 +183,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
     assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
     assert!(core::mem::offset_of!(Bridge, rotation) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, view) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
     assert!(core::mem::size_of::<Bridge>() == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
 };
 
@@ -488,6 +494,12 @@ impl Bridge {
     /// Whether the player picked F1 as libfpv's settings key: it then opens the window, not the outside view.
     pub fn f1_is_settings_key(&self) -> bool {
         unsafe { read_volatile(addr_of!(self.overlay_open)) & 2 != 0 }
+    }
+
+    /// Tells fpvhost which view shows: the game's own camera (F1) or the drone's.
+    pub fn set_view(&self, outside: bool) {
+        // SAFETY: a plain u32 the host only reads.
+        unsafe { write_volatile(addr_of_mut!((*self.raw()).view), outside as u32) }
     }
 
     pub fn flags(&self) -> u32 {
