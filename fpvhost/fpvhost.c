@@ -281,6 +281,112 @@ static void check_prediction(const WorldPlane *next, uint32_t n, uint64_t next_u
     }
 }
 
+/* Moving things' jumps, smoothed out: each new set puts a moving thing a few centimetres from
+ * where the last set, carried on at its speed, had it (up to 15 cm on a bus at 43 km/h), and the
+ * drone riding it felt every jump as a knock backwards. The difference is kept as an offset that
+ * fades over SMOOTH_S, so the roof moves on without a step. A jump over SMOOTH_MAX is a real one
+ * (a crash, a teleport) and is taken at once. */
+#define MAX_TRACKED 16
+static const float SMOOTH_S = 0.12f, SMOOTH_MAX = 0.4f;
+typedef struct Smooth {
+    uint32_t object;
+    float offset[3];   /* added to the thing's planes, fading from g_world_us */
+} Smooth;
+static Smooth g_smooth[MAX_TRACKED];
+static uint32_t g_smooth_count;
+
+static const float *smooth_offset(uint32_t object) {
+    for (uint32_t i = 0; i < g_smooth_count; i++)
+        if (g_smooth[i].object == object) return g_smooth[i].offset;
+    return NULL;
+}
+
+static void smooth_jumps(const WorldPlane *next, uint32_t n, uint64_t next_us) {
+    float dt = (float)(next_us - g_world_us) * 1e-6f;
+    float fade = expf(-dt / SMOOTH_S);
+    Smooth out[MAX_TRACKED];
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n && count < MAX_TRACKED; i++) {
+        uint32_t id = next[i].object;
+        if (!id) continue;
+        int seen = 0;
+        for (uint32_t k = 0; k < count; k++) seen |= out[k].object == id;
+        if (seen) continue;
+        for (uint32_t j = 0; j < g_base_count; j++) {
+            const WorldPlane *o = &g_base[j];
+            if (o->object != id) continue;
+            const float *was = smooth_offset(id);
+            float c[3], len2 = 0.0f;
+            for (int k = 0; k < 3; k++) {
+                /* where the drone saw it (old prediction plus its fading offset) less where the new set puts it */
+                float shown = o->origin[k] + o->velocity[k] * dt + (was ? was[k] * fade : 0.0f);
+                c[k] = shown - next[i].origin[k];
+                len2 += c[k] * c[k];
+            }
+            if (len2 < SMOOTH_MAX * SMOOTH_MAX) {
+                out[count].object = id;
+                memcpy(out[count].offset, c, sizeof c);
+                count++;
+            }
+            break;
+        }
+    }
+    memcpy(g_smooth, out, count * sizeof(Smooth));
+    g_smooth_count = count;
+}
+
+/* A moving thing right by the drone that a new set leaves out (a probe the game refused, or the
+ * drone's centre inside its shell, where line probes cannot see it) keeps its last planes, carried
+ * on at its speed, for up to HOLD_S: a car the drone sits on does not vanish from under it for a
+ * tick. Returns the new count. */
+static const float HOLD_NEAR = 1.0f;
+static const double HOLD_S = 0.2;
+static uint32_t hold_missing(WorldPlane *next, uint32_t n, uint64_t next_us) {
+    static struct { uint32_t object; uint64_t since; } held[MAX_TRACKED];
+    static uint32_t held_count, logged;
+    float drone[3];
+    memcpy(drone, (const void *)g_bridge.position, sizeof drone);
+    float dt = (float)(next_us - g_world_us) * 1e-6f;
+    uint32_t keep = 0;
+    for (uint32_t h = 0; h < held_count; h++) {
+        int back = 0;
+        for (uint32_t i = 0; i < n; i++) back |= next[i].object == held[h].object;
+        if (!back) held[keep++] = held[h];
+    }
+    held_count = keep;
+    for (uint32_t j = 0; j < g_base_count && n < MAX_PLANES; j++) {
+        const WorldPlane *o = &g_base[j];
+        if (!o->object) continue;
+        int present = 0;
+        for (uint32_t i = 0; i < n; i++) present |= next[i].object == o->object;
+        if (present) continue;
+        float d[3] = {o->point[0] + o->velocity[0] * dt - drone[0], o->point[1] + o->velocity[1] * dt - drone[1],
+                      o->point[2] + o->velocity[2] * dt - drone[2]};
+        uint32_t h = 0;
+        while (h < held_count && held[h].object != o->object) h++;
+        if (h == held_count) {
+            /* only a thing that was right by the drone starts a hold */
+            if (dot3(d, d) > HOLD_NEAR * HOLD_NEAR || held_count >= MAX_TRACKED) continue;
+            held[held_count].object = o->object;
+            held[held_count].since = g_world_us;
+            held_count++;
+            if (logged++ < 50) logf_("moving object %u left out by the probes next to the drone: kept for up to %.0f ms", o->object, HOLD_S * 1e3);
+        }
+        if ((double)(next_us - held[h].since) * 1e-6 > HOLD_S) continue;
+        /* every plane of it the last set had, moved on to the new set's time */
+        for (uint32_t k = j; k < g_base_count && n < MAX_PLANES; k++) {
+            if (g_base[k].object != o->object) continue;
+            WorldPlane p = g_base[k];
+            for (int c = 0; c < 3; c++) {
+                p.point[c] += p.velocity[c] * dt;
+                p.origin[c] += p.velocity[c] * dt;
+            }
+            next[n++] = p;
+        }
+    }
+    return n;
+}
+
 /* Copies the mod's latest set of planes if it is whole (not mid-write). */
 static void read_world(void) {
     LONG s1 = g_bridge.world_seq;
@@ -301,6 +407,10 @@ static void read_world(void) {
     if (!g_moving_surfaces)
         for (uint32_t i = 0; i < n; i++) copy[i].object = 0;
     check_prediction(copy, n, world_us);
+    if (g_have_world && world_us > g_world_us) {
+        n = hold_missing(copy, n, world_us);
+        smooth_jumps(copy, n, world_us);
+    }
     memcpy(g_base, copy, n * sizeof(WorldPlane));
     g_base_count = n;
     g_world_us = world_us;
@@ -329,12 +439,15 @@ static void advance_world(double now_us) {
     float a = (float)(age < 0.0 ? 0.0 : age > 0.1 ? 0.1 : age);
     memcpy(g_planes, g_base, g_base_count * sizeof(WorldPlane));
     g_plane_count = g_base_count;
+    float fade = expf(-(float)(age < 0.0 ? 0.0 : age) / SMOOTH_S);
     for (uint32_t i = 0; i < g_plane_count; i++) {
         WorldPlane *p = &g_planes[i];
         if (!p->object) continue;
+        const float *off = smooth_offset(p->object);
         for (int k = 0; k < 3; k++) {
-            p->point[k] += p->velocity[k] * a;
-            p->origin[k] += p->velocity[k] * a;
+            float o = off ? off[k] * fade : 0.0f;
+            p->point[k] += p->velocity[k] * a + o;
+            p->origin[k] += p->velocity[k] * a + o;
         }
         float w = sqrtf(dot3(p->angular, p->angular));
         if (w <= 0.0f) continue;

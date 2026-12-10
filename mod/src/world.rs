@@ -159,7 +159,16 @@ fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&E
     let to = from + d * len;
     let mut start = from;
     for _ in 0..4 {
-        let Ok(Some(hit)) = game.raycast(start, to, HITS, None) else { return None };
+        // A probe the game refuses (no free shape test) is tried once more, and counted: read as
+        // "nothing there", it took a car out from under the drone for a tick.
+        let result = match game.raycast(start, to, HITS, None) {
+            Err(_) => {
+                note_refused();
+                game.raycast(start, to, HITS, None)
+            }
+            ok => ok,
+        };
+        let Ok(Some(hit)) = result else { return None };
         let skip = hit.entity.as_ref().is_some_and(|e| {
             let a = e.address();
             (own != 0 && a == own) || (player != 0 && a == player)
@@ -174,6 +183,15 @@ fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&E
         }
     }
     None
+}
+
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+fn note_refused() {
+    let n = REFUSED.fetch_add(1, Ordering::Relaxed);
+    if n < 10 || n.is_multiple_of(500) {
+        zrox::log!("larp-fpv: the game refused a probe; tried again ({} so far)", n + 1);
+    }
 }
 
 /// The disc for `hit`, found by a ray along `d` from near `at`.
