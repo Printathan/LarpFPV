@@ -264,6 +264,9 @@ contributed:
 - The Physics V3 option ([#6](https://github.com/Printathan/LarpFPV/pull/6))
 - Parking that disarms the drone and lets it come to rest ([#7](https://github.com/Printathan/LarpFPV/pull/7))
 - Pedestrians that really fall when knocked over, and mission characters left alone ([#8](https://github.com/Printathan/LarpFPV/pull/8))
+- The F1 outside view with the game's drone prop, and hearing the game from the character ([#9](https://github.com/Printathan/LarpFPV/pull/9))
+- Vehicles and people as moving surfaces the drone bumps into and rides on ([#10](https://github.com/Printathan/LarpFPV/pull/10))
+- Pilot gear: goggles and a stand-in radio while flying ([#11](https://github.com/Printathan/LarpFPV/pull/11))
 
 LarpFPV is built on:
 
