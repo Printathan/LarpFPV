@@ -133,7 +133,7 @@ can't break a mission. The drone still bounces off them.
 
 (Percent of the person's health; every hit that does damage takes at least 1 point.)
 
-Knock-over first asks the game to make the person fall, and gives the shove once they are down: in testing, the shove alone did not visibly make anyone fall. This way worked in an earlier test build but has not been flown in this version yet. Looking, stepping away and the damage work.
+Knock-over first asks the game to make the person fall, and gives the shove once they are down: in testing, the shove alone did not visibly make anyone fall. This way works in the game. Looking, stepping away and the damage work.
 
 Every hit is written to `Larp\mods\LarpFPV\zrox.log` ("ped hit": the drone, its weight, the impact
 speed, energy, damage, health before and after, knocked over or not), for tuning. The numbers are
@@ -250,7 +250,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.6`.
+5. Release zip: `tools\package.ps1 -Version 0.7`.
 
 ## Credits
 

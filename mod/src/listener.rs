@@ -43,11 +43,13 @@ pub fn set_player(head: Option<(Vec3, Vec3)>) {
     ACTIVE.store(head.is_some(), Ordering::Release);
 }
 
-unsafe extern "system" fn listener_matrix(out: *mut f32) {
-    let original: unsafe extern "system" fn(*mut f32) = core::mem::transmute(hooks::game_base() + FRAME_MATRIX_RVA as usize);
-    original(out);
+/// Returns what the getter returned (RAX), in case the caller reads the matrix pointer from it.
+unsafe extern "system" fn listener_matrix(out: *mut f32) -> *mut f32 {
+    let original: unsafe extern "system" fn(*mut f32) -> *mut f32 =
+        core::mem::transmute(hooks::game_base() + FRAME_MATRIX_RVA as usize);
+    let ret = original(out);
     if !ACTIVE.load(Ordering::Acquire) {
-        return;
+        return ret;
     }
     let p = |i: usize| f32::from_bits(PLAYER[i].load(Ordering::Relaxed));
     let (fx, fy) = (p(3), p(4));
@@ -58,4 +60,5 @@ unsafe extern "system" fn listener_matrix(out: *mut f32) {
             *out.add(r * 4 + c) = *v;
         }
     }
+    ret
 }

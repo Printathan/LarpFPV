@@ -1,6 +1,6 @@
 # Builds the release zip (dist\LarpFPV-v<version>.zip) from the last builds of the four DLLs.
 # Run after building libfpv, fpvhost, the loader and the mod (see README.md, "Building").
-param([string]$Version = '0.6')
+param([string]$Version = '0.7')
 $ErrorActionPreference = 'Stop'
 $top = Split-Path $PSScriptRoot
 Set-Location $top

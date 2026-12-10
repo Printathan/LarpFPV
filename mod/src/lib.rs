@@ -180,6 +180,14 @@ fn register(module: &mut Mod) {
     peds::configure(module);
     module.on_unload(|_| {
         gear::unload();
+        // Nothing of ours outlives the mod: the game's sound back to the camera, the drone props gone.
+        listener::set_player(None);
+        if let Some(m) = flight().as_mut().and_then(|f| f.model.take()) {
+            m.remove();
+        }
+        if let Some(m) = parked_model().take() {
+            m.remove();
+        }
         Ok(())
     });
     module.on_start(|game| {
