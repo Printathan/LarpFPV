@@ -107,7 +107,10 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
                 }
             }
             LAST_FLOOR.store(0.0f32.to_bits(), Ordering::Relaxed);
-            note_sunk(at, hit.position.z);
+            // Found below the centre: the straight-down ray only missed it (a seam); not sunk.
+            if hit.position.z > at.z {
+                note_sunk(at, hit.position.z);
+            }
         }
     }
 
@@ -136,17 +139,28 @@ fn note_sunk(at: Vec3, surface: f32) {
     }
 }
 
-/// The game's line probe from `from` along `d` for `len` m, past the drone's own prop.
+/// The game's line probe from `from` along `d` for `len` m, past the drone's own prop and the
+/// player's character. The character is skipped here, not handed to the game as the one entity to
+/// ignore: with the character sitting in a car, the game ignored the car too, and the drone fell
+/// through it.
 fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&Entity<'_>>, own: usize) -> Option<RayHit<'g>> {
-    // The game takes one entity to ignore (the player): past the prop, cast again from beyond it.
+    let player = ignore.map_or(0, |e| e.address());
     let to = from + d * len;
     let mut start = from;
-    for _ in 0..3 {
-        let Ok(Some(hit)) = game.raycast(start, to, HITS, ignore) else { return None };
-        if own == 0 || hit.entity.is_none_or(|e| e.address() != own) {
+    for _ in 0..4 {
+        let Ok(Some(hit)) = game.raycast(start, to, HITS, None) else { return None };
+        let skip = hit.entity.as_ref().is_some_and(|e| {
+            let a = e.address();
+            (own != 0 && a == own) || (player != 0 && a == player)
+        });
+        if !skip {
             return Some(hit);
         }
+        // Cast again from just beyond it.
         start = hit.position + d * 0.01;
+        if (to - start).dot(d) <= 0.0 {
+            return None;
+        }
     }
     None
 }

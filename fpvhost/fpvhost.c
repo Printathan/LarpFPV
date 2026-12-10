@@ -1679,6 +1679,27 @@ static void log_riding(const fpv_frame *f) {
     if (object && object != on)
         logf_("on moving surface object %u at %.1f m/s (drone %.1f m/s)", object, surface_speed(object), drone);
     on = object;
+    /* While riding, 4 times a second: where the drone sits on the thing and how it moves against
+     * it, in the thing's own axes (x right, y forward, z up), to tell a slide from a hop. */
+    static double next_us;
+    double now = qpc_us();
+    if (!object || now < next_us) return;
+    next_us = now + 250000.0;
+    const WorldPlane *p = &g_planes[i];
+    const float *q = p->rotation;
+    int known = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] >= 0.25f;
+    float inv[4] = {-q[0], -q[1], -q[2], q[3]};
+    static const float identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float rel[3] = {f->position[0] - p->origin[0], f->position[1] - p->origin[1], f->position[2] - p->origin[2]};
+    float dv[3] = {f->velocity[0] - p->velocity[0], f->velocity[1] - p->velocity[1], f->velocity[2] - p->velocity[2]};
+    float lp[3], lv[3];
+    rotate(known ? inv : identity, rel, lp);
+    rotate(known ? inv : identity, dv, lv);
+    float thr = 0.25f * (f->motors[0].command + f->motors[1].command + f->motors[2].command + f->motors[3].command);
+    logf_("riding %u: at (%.2f, %.2f, %.2f) on it, slip (%.2f, %.2f, %.2f) m/s, gap %.3f m, its speed %.1f m/s turn %.2f rad/s, "
+          "armed %u throttle %.2f",
+          object, lp[0], lp[1], lp[2], lv[0], lv[1], lv[2], hit.distance, sqrtf(dot3(p->velocity, p->velocity)),
+          sqrtf(dot3(p->angular, p->angular)), (f->flags & FPV_DRONE_ARMED) ? 1u : 0u, thr);
 }
 
 static DWORD WINAPI host_thread(void *arg) {
