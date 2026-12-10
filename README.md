@@ -239,10 +239,10 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
 
 1. libfpv v1.5.4 with submodules into `refs/libfpv`, then apply the patches:
    `patches/libfpv-*.patch` in `refs/libfpv`, `patches/sdl-*.patch` in `refs/libfpv/third_party/SDL`, and
-   `patches/betaflight-0001-*.patch` in `refs/libfpv/third_party/betaflight`, and, once libfpv has
-   applied its own SimITL patches, `patches/simitl-0001-*.patch` in `refs/libfpv/third_party/SimITL`
-   (plain `git apply`, on Windows and Linux alike: `.gitattributes` keeps the patches' exact bytes,
-   including the CRLF lines SimITL's files need).
+   `patches/betaflight-0001-*.patch` in `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL change
+   comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure applies it
+   with the rest of its series. `.gitattributes` keeps the patches' exact bytes (SimITL has CRLF files),
+   so plain `git apply` works on Windows and Linux alike.
    Build: `cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release` then
    `cmake --build build/libfpv --parallel`.
 2. fpvhost:
