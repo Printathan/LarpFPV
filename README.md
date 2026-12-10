@@ -206,8 +206,8 @@ waiting at a light and let it drive off. `Larp\mods\LarpFPV\fpvhost.log` says at
 is on and that its self-check passed, and notes each time the drone lands on or leaves something moving
 and at what speeds; send that file along if riding goes wrong.
 
-Larger quads grip moving things harder than whoops (5" props about 1.5 times the whoop's grip, 7" 1.8
-times), so they hold on a roof against the wind; `riding_grip` under `[settings]` scales that extra
+Larger quads grip moving things harder than whoops (friction 0.9 for a whoop, 1.5 with 5" props, 1.8
+with 7"), so they hold on a roof against the wind; `riding_grip` under `[settings]` scales that extra
 grip in percent (default 100, 0 gives every quad the whoop's grip, up to 300).
 
 **Gaps and walls:** the drone collides with surfaces 2 cm proud of where the game's line probes find
