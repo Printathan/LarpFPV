@@ -240,6 +240,47 @@ static float dot3(const float a[3], const float b[3]) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+static double qpc_us(void);
+
+/* How far each moving thing turned up from where the last set, moved on at its speed, put it:
+ * the jump a drone riding it feels at each new set. Logged once a second while something moves. */
+static void check_prediction(const WorldPlane *next, uint32_t n, uint64_t next_us) {
+    static double next_log;
+    static float worst, sum;
+    static uint32_t count;
+    static uint64_t min_gap = UINT64_MAX, max_gap;
+    if (g_have_world && next_us > g_world_us) {
+        uint64_t gap = next_us - g_world_us;
+        float dt = (float)gap * 1e-6f;
+        for (uint32_t i = 0; i < n; i++) {
+            if (!next[i].object) continue;
+            for (uint32_t j = 0; j < g_base_count; j++) {
+                const WorldPlane *o = &g_base[j];
+                if (o->object != next[i].object) continue;
+                float e[3];
+                for (int k = 0; k < 3; k++) e[k] = next[i].origin[k] - (o->origin[k] + o->velocity[k] * dt);
+                float err = sqrtf(dot3(e, e));
+                if (err > worst) worst = err;
+                sum += err;
+                count++;
+                if (gap < min_gap) min_gap = gap;
+                if (gap > max_gap) max_gap = gap;
+                break;
+            }
+        }
+    }
+    double now = qpc_us();
+    if (count && now >= next_log) {
+        logf_("moving prediction: %u samples, error mean %.1f cm max %.1f cm, sets %.0f-%.0f ms apart", count,
+              100.0f * sum / (float)count, 100.0f * worst, min_gap * 1e-3, max_gap * 1e-3);
+        next_log = now + 1e6;
+        worst = sum = 0.0f;
+        count = 0;
+        min_gap = UINT64_MAX;
+        max_gap = 0;
+    }
+}
+
 /* Copies the mod's latest set of planes if it is whole (not mid-write). */
 static void read_world(void) {
     LONG s1 = g_bridge.world_seq;
@@ -259,6 +300,7 @@ static void read_world(void) {
     last = s1;
     if (!g_moving_surfaces)
         for (uint32_t i = 0; i < n; i++) copy[i].object = 0;
+    check_prediction(copy, n, world_us);
     memcpy(g_base, copy, n * sizeof(WorldPlane));
     g_base_count = n;
     g_world_us = world_us;

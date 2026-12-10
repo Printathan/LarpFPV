@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use zrox::query::{Hits, RayHit};
 use zrox::{Entity, Game, Vec3};
@@ -31,6 +31,9 @@ pub fn surroundings(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&E
 
 /// Probes around `at` (the drone's centre) for a drone moving at `velocity`.
 pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize) -> Vec<Plane> {
+    // The moment the moving things' poses are for: the game does not move them while we probe,
+    // so this, not the end of the ~45 probes, is when they were where the planes say.
+    PROBED_US.store(zrox_rt::sys::now_us(), Ordering::Relaxed);
     let speed = velocity.length();
     let reach = (4.0 + speed * 0.3).min(20.0);
     let mut rays: Vec<(Vec3, f32)> = Vec::with_capacity(48);
@@ -116,6 +119,14 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
 
     cut(&mut planes, at, &free);
     planes
+}
+
+/// When the last probe round started (QPC us), for the published set's time stamp.
+static PROBED_US: AtomicU64 = AtomicU64::new(0);
+
+/// When the last probe round started (0: none yet).
+pub fn probed_us() -> u64 {
+    PROBED_US.load(Ordering::Relaxed)
 }
 
 /// Last round's distance from the drone's centre to the surface straight under it (f32 bits;
