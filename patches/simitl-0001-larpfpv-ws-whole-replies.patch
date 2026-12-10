@@ -1,22 +1,22 @@
 diff --git a/extern/betaflightext/src/main/drivers/serial_ws.c b/extern/betaflightext/src/main/drivers/serial_ws.c
-index afccaa4..abca980 100644
+index ed01c55..aad65df 100644
 --- a/extern/betaflightext/src/main/drivers/serial_ws.c
 +++ b/extern/betaflightext/src/main/drivers/serial_ws.c
-@@ -132,35 +132,28 @@ static int callback_minimal(struct lws *wsi, enum lws_callback_reasons reason,vo
-       fprintf(stderr, "wsPort->wsi != wsi\n");
+@@ -133,35 +133,28 @@ static int callback_minimal(struct lws *wsi, enum lws_callback_reasons reason,vo
        break; // different client than last connected?
      }
+ 
 -    if (wsPort->port.txBufferHead < wsPort->port.txBufferTail) {
 -        // send data till end of buffer
 -        int chunk = wsPort->port.txBufferSize - wsPort->port.txBufferTail;
--
+-        
 -        //debugBuffer((unsigned char *)&wsPort->port.txBuffer[wsPort->port.txBufferTail], chunk);
 -        m = lws_write(wsi, (unsigned char *)&wsPort->port.txBuffer[wsPort->port.txBufferTail], chunk, LWS_WRITE_BINARY);
 -        if (m < 0) {
 -          lwsl_err("ERROR %d writing to ws\n", m);
 -          break;
 -        }
--
+-        
 -        //advance tail by written bytes
 -        wsPort->port.txBufferTail += m;
 -        if(chunk == m){
@@ -55,7 +55,7 @@ index afccaa4..abca980 100644
      }
  		break;
  
-@@ -406,6 +399,19 @@ void wsWrite(serialPort_t *instance, uint8_t ch) {
+@@ -407,6 +400,19 @@ void wsWrite(serialPort_t *instance, uint8_t ch) {
    // Wake the websocket thread once per reply: it sleeps in lws_service()
    // until something happens, and the Configurator waits for each reply
    // before it sends the next request.
@@ -75,7 +75,7 @@ index afccaa4..abca980 100644
    if (!s->txWakePending && wsPortInitialized[s->id] && s->context && s->wsi) {
      s->txWakePending = true;
      lws_cancel_service(s->context);
-@@ -522,6 +528,6 @@ static const struct serialPortVTable wsVTable = {
+@@ -523,6 +529,6 @@ static const struct serialPortVTable wsVTable = {
    .setCtrlLineStateCb = NULL,
    .setBaudRateCb = NULL,
    .writeBuf = NULL,
@@ -85,7 +85,7 @@ index afccaa4..abca980 100644
 +  .endWrite = wsEndWrite,
  };
 diff --git a/extern/betaflightext/src/main/drivers/serial_ws.h b/extern/betaflightext/src/main/drivers/serial_ws.h
-index 4cba9b6..5ea4d59 100644
+index e79926e..66c65d6 100644
 --- a/extern/betaflightext/src/main/drivers/serial_ws.h
 +++ b/extern/betaflightext/src/main/drivers/serial_ws.h
 @@ -47,6 +47,10 @@ typedef struct {
