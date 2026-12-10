@@ -171,11 +171,22 @@ enum { CAM_RIGHT = 0x20, CAM_FORWARD = 0x30, CAM_UP = 0x40, CAM_POS = 0x50, CAM_
 static const float SECTOR = 32.0f;
 /* Per second: v' = -k v under water (the player asked for twice the first 0.6). */
 static const float WATER_DRAG = 1.2f;
-static const float SURFACE_MARGIN = 0.06f;
+/* Surfaces count as this much proud of where the probe found them, for the drone's collision
+ * (larpfpv.ini surface_margin_mm, 0 to 100). It was 60 mm, there to keep the camera out of walls,
+ * and it made every gap 12 cm narrower than it is: the drone could not get through windows and
+ * doors it fits through. The camera is now kept out of walls on its own (CAMERA_CLEARANCE). */
+static float g_surface_margin = 0.02f;
+/* The camera drawn on screen stays at least this far in front of any surface near it: the game's
+ * collision mesh sits a little inside what it draws, and the lens sits at the drone's front. Only
+ * the view moves, a few centimetres; the drone's collision does not. */
+static const float CAMERA_CLEARANCE = 0.07f;
 /* libfpv material slot for moving things: a 49 g whoop on a car must grip and stay, not slide or
- * hop off as on map surfaces (libfpv's default 0.55 friction, 0.2 restitution). */
+ * hop off as on map surfaces (libfpv's default 0.55 friction, 0.2 restitution). Larger quads catch
+ * more of the wind over a moving car on their props and frame and slid back off the roof, so they
+ * grip harder (riding_grip(), larpfpv.ini riding_grip in percent of that extra, default 100). */
 #define MOVING_MATERIAL 1
 static const float MOVING_FRICTION = 0.9f, MOVING_RESTITUTION = 0.0f;
+static int g_riding_grip = 100;
 
 static FpvBridge g_bridge;
 static FILE *g_log;
@@ -335,9 +346,9 @@ static int cast(const float o[3], const float d[3], float max_distance, fpv_rayc
         float facing = dot3(d, p->normal);
         if (facing > -1e-4f) continue; /* the ray runs along it or away from it */
         float rel[3] = {o[0] - p->point[0], o[1] - p->point[1], o[2] - p->point[2]};
-        /* Surfaces count as a few centimetres proud of where the probe found them: the game's
-         * collision mesh sits a little inside what it draws, and the camera is at the front. */
-        float height = dot3(rel, p->normal) - SURFACE_MARGIN;
+        /* Surfaces count as a little proud of where the probe found them: the game's collision
+         * mesh sits a little inside what it draws (g_surface_margin). */
+        float height = dot3(rel, p->normal) - g_surface_margin;
         if (height < -0.5f) continue; /* well behind it: the other side of that surface */
         float t = height > 0.0f ? height / -facing : 0.0f;
         if (t > best) continue;
@@ -371,6 +382,48 @@ static int raycast_ex(void *user, const float o[3], const float d[3], float max_
         memcpy(hx->object_rotation, known ? q : identity, sizeof hx->object_rotation);
     }
     return 1;
+}
+
+/* Moves the camera position `pos` out in front of any disc it is closer to than CAMERA_CLEARANCE
+ * (or a little behind), along that disc's normal. The drone itself may touch the surface now (the
+ * collision margin is small); its lens must not show what lies behind it. */
+static void clear_camera(float pos[3]) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < g_plane_count; i++) {
+            const WorldPlane *p = &g_planes[i];
+            float rel[3] = {pos[0] - p->point[0], pos[1] - p->point[1], pos[2] - p->point[2]};
+            float h = dot3(rel, p->normal);
+            if (h >= CAMERA_CLEARANCE || h < -0.15f) continue;
+            float onp[3] = {rel[0] - p->normal[0] * h, rel[1] - p->normal[1] * h, rel[2] - p->normal[2] * h};
+            if (dot3(onp, onp) > p->radius * p->radius) continue;
+            float push = CAMERA_CLEARANCE - h;
+            for (int k = 0; k < 3; k++) pos[k] += p->normal[k] * push;
+        }
+    }
+}
+
+/* Friction on moving things for a quad with props of `prop_radius` m: 0.9 for whoops (props up to
+ * 50 mm across), rising to 1.5 for 5" props and 1.8 for 7" and up. */
+static float riding_grip(float prop_radius) {
+    const float small = 0.025f, five = 0.0635f, seven = 0.0889f;
+    float extra;
+    if (!(prop_radius > small)) extra = 0.0f;
+    else if (prop_radius < five) extra = 0.6f * (prop_radius - small) / (five - small);
+    else if (prop_radius < seven) extra = 0.6f + 0.3f * (prop_radius - five) / (seven - five);
+    else extra = 0.9f;
+    return MOVING_FRICTION + extra * (float)g_riding_grip * 0.01f;
+}
+
+/* Sets the moving things' material for the quad flying now, when its props' size changes. */
+static void update_riding_grip(const fpv_frame *f) {
+    static float set_for = -1.0f;
+    if (f->struct_size < offsetof(fpv_frame, prop_radius) + sizeof f->prop_radius) return;
+    float r = f->prop_radius;
+    if (!(r > 0.0f) || fabsf(r - set_for) < 0.001f) return;
+    set_for = r;
+    fpv_material grip = {MOVING_RESTITUTION, riding_grip(r), 0};
+    fpv_result res = fpv_material_set(MOVING_MATERIAL, &grip);
+    logf_("riding grip %.2f for %.0f mm props: %s", grip.friction, r * 2000.0f, res == FPV_OK ? "ok" : fpv_last_error());
 }
 
 /* Water is not solid: under the surface the drone is held back by a light drag (about 30 %
@@ -771,6 +824,12 @@ static void load_settings(void) {
     }
     g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
     g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 1, g_ini) != 0;
+    int margin = (int)GetPrivateProfileIntW(L"settings", L"surface_margin_mm", 20, g_ini);
+    g_surface_margin = (margin < 0 ? 0 : margin > 100 ? 100 : margin) * 0.001f;
+    g_riding_grip = (int)GetPrivateProfileIntW(L"settings", L"riding_grip", 100, g_ini);
+    if (g_riding_grip < 0) g_riding_grip = 0;
+    if (g_riding_grip > 300) g_riding_grip = 300;
+    logf_("surface margin %.0f mm, riding grip %d%%", g_surface_margin * 1000.0f, g_riding_grip);
     /* drone_model = 0: no drone drawn where it flies; 1: the game's prop */
     g_bridge.drone_model = GetPrivateProfileIntW(L"settings", L"drone_model", 1, g_ini);
     if (g_bridge.drone_model > 1) g_bridge.drone_model = 1;
@@ -1727,7 +1786,9 @@ static DWORD WINAPI host_thread(void *arg) {
                     vtable = cam ? *(volatile uintptr_t *)(uintptr_t)cam : 0;
                     logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
                 }
+                update_riding_grip(&frame);
                 tilt_camera(&frame, &frame.camera);
+                clear_camera(frame.camera.position);
                 write_camera(&frame.camera, vtable);
                 publish_osd(&frame);
                 publish_signal(&frame);
