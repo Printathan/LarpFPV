@@ -2,14 +2,15 @@
 
 Fly an FPV drone through the game's city with your own radio or a gamepad.
 
-LarpFPV is a mod that runs through [Larp](https://github.com/larpcity/larp) or Vodka. Under the hood it
+LarpFPV is a mod that runs through CNF/Larp and its forks, such as [Larp](https://github.com/larpcity/larp)
+and [Vodka](https://github.com/skuza-oss/vodka). Under the hood it
 is a real FPV sim: a real Betaflight flight controller (through
 [libfpv](https://github.com/hammerill/libfpv)), Betaflight's OSD, analog or digital video, prop and
 motor sound, and the drone's props in view like on a real quad. People on the street notice the drone,
 step out of its way, and get hurt if you hit them. Cars and buses knock it around, and you can land on
 one and ride along.
 
-**Works with:** Larp 1.3.0 (and 1.2.2 to 1.2.4) and Vodka 0.5.4.
+**Tested with:** Larp 1.2.4 + 1.3.0 and Vodka 0.5.4.
 
 ## Install
 
@@ -31,7 +32,7 @@ To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 | **F2** | Start flying. Tap again to park the drone and go back to your character, and again to fly on. |
 | **F2 (hold)** | A fresh drone on the ground in front of you |
 | **F3** | Flip the drone upright |
-| **F1** | Watch the drone from outside; F1 again for the FPV camera |
+| **F1** | Switch to the standard game camera while the drone is active; F1 again for the FPV camera |
 | **F4** | Settings (radio setup, rates, tuning, OSD, quad choice, camera, sound) |
 
 ### Fly with a radio
@@ -60,9 +61,11 @@ since a gamepad's throttle stick springs back to the middle.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
-- **Crashed upside down?** Press F3, or use turtle mode. If it then won't arm, flip your arm switch off
+- **Crashed upside down?** Press F3, use turtle mode, or hit B or Circle on a gamepad. If it then won't arm, flip your arm switch off
   and on.
 - **Parking** disarms the drone and leaves it where it lands. Throttle down and arm to fly on.
+- **Pilot gear** (off by default): your character wears goggles and holds a radio while you fly. Turn
+  it on in F4 > Fly > Pilot gear.
 - **While flying,** your controls fly only the drone. Esc or Start pauses the game as usual.
 - **Betaflight Configurator** can connect to the sim drone: in Configurator, use manual connection
   mode with `ws://localhost:5761`.
