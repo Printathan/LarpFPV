@@ -1,0 +1,11 @@
+# Move the player to the front door of Jason's house (z = ped origin, 1 m over the floor, as `where` logs it), place
+# a gate at a fixed world point facing north (heading in degrees), then drop a second, unfrozen gate from 2 m.
+# `at x y z heading ground` would put z on the first surface below the point instead.
+tp -2351.6 -5522.8 8.4 0
+where
+at -2352.7 -5517.9 6.0 0
+fpv_gate_square
+freeze 0
+fpv_gate_arch 0 0 2
+wait 3
+where

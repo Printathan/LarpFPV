@@ -1,0 +1,4 @@
+# Plain spawn list: side by side 1.5 m in front of the player, 1.5 m apart, frozen, facing the player.
+fpv_gate_square
+fpv_gate_arch
+fpv_gate_cube
