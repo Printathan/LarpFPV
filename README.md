@@ -216,6 +216,10 @@ clear of walls, so it never shows what is behind them. `surface_margin_mm` under
 the 2 cm (0 to 100; it used to be 60). A drone that sinks into a floor or a car roof it was resting on is
 pushed back up; `Larp\mods\LarpFPV\zrox.log` notes each time ("drone sank ... pushed back up").
 
+Once the drone is 15 m from your character, the game loads the world around the drone instead of
+around the character: the game keeps vehicles solid only near where it loads, and with the old 60 m
+handover the drone flew through cars and buses 30 to 68 m out.
+
 **Sound:** F4 > Camera & sound > "Hear the drone from" decides where both the drone and the game are
 heard while you fly:
 
