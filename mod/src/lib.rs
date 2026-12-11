@@ -460,6 +460,14 @@ fn camera_object(camera: Camera) -> usize {
     zrox_rt::engine::script_locked(|| lookup(camera.id()))
 }
 
+/// The world streams around the drone, not the character, once the drone is this far from him
+/// sideways (checked every FOCUS_EVERY_MS). The game keeps vehicles solid only within about 30 m of
+/// its focus: with the handover at 60 m, the drone flew through cars and buses between about 30
+/// and 68 m from the character and landed on them closer in or farther out.
+const FOCUS_FROM_M: f32 = 15.0;
+/// Often enough that a fast drone (36 m/s at 130 km/h) does not outrun its own solid zone.
+const FOCUS_EVERY_MS: u64 = 300;
+
 /// Keeps the flight going; returns the drone's height above the take-off point.
 fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     let now = game.now_ms();
@@ -533,12 +541,12 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     }
     // Let the world (and its collision) stream around the drone once it is away from the player.
     if now >= f.next_focus {
-        f.next_focus = now + 1000;
+        f.next_focus = now + FOCUS_EVERY_MS;
         // Sideways only: a drone that dived far below the map must not pull the world away
         // from the player.
         let far = player.as_ref().and_then(|p| p.position().ok()).is_some_and(|p| {
             let (dx, dy) = (p.x - drone.x, p.y - drone.y);
-            dx * dx + dy * dy > 60.0 * 60.0 && drone.z > p.z - 30.0
+            dx * dx + dy * dy > FOCUS_FROM_M * FOCUS_FROM_M && drone.z > p.z - 30.0
         });
         if far {
             let _ = game.set_streaming_focus(Some(drone), 2500);
@@ -549,9 +557,10 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         f.next_report = now + 5000;
         zrox::log!("larp-fpv: drone flags {:#x}", b.flags());
         zrox::log!(
-            "larp-fpv: {}s: drone at ({:.1}, {:.1}, {:.1}) {:.0} km/h armed {} camera writes {}; {} surfaces, water {:?}, {:.0} probe rounds/s",
+            "larp-fpv: {}s: drone at ({:.1}, {:.1}, {:.1}) {:.0} km/h armed {} camera writes {}; {} surfaces, water {:?}, {:.0} probe rounds/s; character {:.0} m away",
             (now - f.started) / 1000, drone.x, drone.y, drone.z, b.speed_kmh(), b.armed(), b.writes(),
-            planes.len(), water, f.probes as f32 / secs.max(1.0)
+            planes.len(), water, f.probes as f32 / secs.max(1.0),
+            player.as_ref().and_then(|p| p.position().ok()).map_or(-1.0, |p| p.distance(drone))
         );
         f.probes = 0;
     }

@@ -206,6 +206,20 @@ waiting at a light and let it drive off. `Larp\mods\LarpFPV\fpvhost.log` says at
 is on and that its self-check passed, and notes each time the drone lands on or leaves something moving
 and at what speeds; send that file along if riding goes wrong.
 
+Larger quads grip moving things harder than whoops (friction 0.9 for a whoop, 1.5 with 5" props, 1.8
+with 7"), so they hold on a roof against the wind; `riding_grip` under `[settings]` scales that extra
+grip in percent (default 100, 0 gives every quad the whoop's grip, up to 300).
+
+**Gaps and walls:** the drone collides with surfaces 2 cm proud of where the game's line probes find
+them, and fits through windows, doors and gaps it is narrower than; the camera alone is kept 7 cm
+clear of walls, so it never shows what is behind them. `surface_margin_mm` under `[settings]` changes
+the 2 cm (0 to 100; it used to be 60). A drone that sinks into a floor or a car roof it was resting on is
+pushed back up; `Larp\mods\LarpFPV\zrox.log` notes each time ("drone sank ... pushed back up").
+
+Once the drone is 15 m from your character, the game loads the world around the drone instead of
+around the character: the game keeps vehicles solid only near where it loads, and with the old 60 m
+handover the drone flew through cars and buses 30 to 68 m out.
+
 **Sound:** F4 > Camera & sound > "Hear the drone from" decides where both the drone and the game are
 heard while you fly:
 

@@ -325,7 +325,13 @@ impl Bridge {
                 write_volatile(addr_of_mut!((*p).planes[i]), *plane);
             }
             write_volatile(addr_of_mut!((*p).plane_count), n as u32);
-            write_volatile(addr_of_mut!((*p).world_us), zrox_rt::sys::now_us());
+            // Stamped with when the probes started (the poses' moment), not now: the probes take a
+            // few milliseconds, and a late stamp put moving things behind where they were, by
+            // more the faster they went (a drone on a bus that pulls away hops back).
+            let now = zrox_rt::sys::now_us();
+            let probed = crate::world::probed_us();
+            let stamp = if probed != 0 && probed <= now && now - probed < 100_000 { probed } else { now };
+            write_volatile(addr_of_mut!((*p).world_us), stamp);
             write_volatile(addr_of_mut!((*p).water), water.unwrap_or(0.0));
             write_volatile(addr_of_mut!((*p).has_water), water.is_some() as u32);
         }

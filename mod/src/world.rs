@@ -5,9 +5,9 @@
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use zrox::query::Hits;
+use zrox::query::{Hits, RayHit};
 use zrox::{Entity, Game, Vec3};
 use zrox_rt::math::heading_of;
 
@@ -31,6 +31,9 @@ pub fn surroundings(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&E
 
 /// Probes around `at` (the drone's centre) for a drone moving at `velocity`.
 pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize) -> Vec<Plane> {
+    // The moment the moving things' poses are for: the game does not move them while we probe,
+    // so this, not the end of the ~45 probes, is when they were where the planes say.
+    PROBED_US.store(zrox_rt::sys::now_us(), Ordering::Relaxed);
     let speed = velocity.length();
     let reach = (4.0 + speed * 0.3).min(20.0);
     let mut rays: Vec<(Vec3, f32)> = Vec::with_capacity(48);
@@ -58,60 +61,247 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
     // The fan along the velocity matters most: cast it first.
     let fan = rays.len() - 43;
     rays.rotate_right(fan);
+    let down_ray = fan;
     let mut planes = Vec::with_capacity(rays.len());
-    let now = zrox_rt::sys::now_us();
+    // Every ray's free stretch (from the centre to its hit, or its whole length), for the cuts below.
+    let mut free: Vec<(Vec3, f32)> = Vec::with_capacity(rays.len() + 1);
+    let mut down_plane = None;
+    let mut down_gap = None;
     let mut spins: Vec<(u32, [f32; 4], [f32; 3])> = Vec::new();
-    for (d, len) in rays {
-        if planes.len() >= MAX_PLANES {
-            break;
-        }
-        // The game takes one entity to ignore (the player): past the prop, cast again from beyond it.
-        let mut from = at;
-        let mut found = None;
-        for _ in 0..3 {
-            let Ok(Some(hit)) = game.raycast(from, at + d * len, HITS, ignore) else { break };
-            if own == 0 || hit.entity.is_none_or(|e| e.address() != own) {
-                found = Some(hit);
-                break;
-            }
-            from = hit.position + d * 0.01;
-        }
-        let Some(hit) = found else { continue };
-        let mut n = hit.normal;
-        if n.x * d.x + n.y * d.y + n.z * d.z > 0.0 {
-            n = n * -1.0;
-        }
-        let dist = (hit.position - at).length();
-        // The same pose for every ray that hits it: the game does not move it within our tick.
-        let moving = hit.entity.as_ref().and_then(|e| Some((id(e), e.position().ok()?, e.velocity().ok()?, e)));
-        let (object, o, v) = moving.as_ref().map_or((0, Vec3::ZERO, Vec3::ZERO), |m| (m.0, m.1, m.2));
-        // Rotation and turn rate once per thing per round: a second sample in the same round has no dt.
-        let (rotation, angular) = match moving {
-            None => (IDENTITY, [0.0; 3]),
-            Some((object, _, _, e)) => match spins.iter().find(|s| s.0 == object) {
-                Some(&(_, q, w)) => (q, w),
-                None => {
-                    let q = e.basis().ok().and_then(quat_of);
-                    let w = spin(object, q, now);
-                    spins.push((object, q.unwrap_or(IDENTITY), w));
-                    (q.unwrap_or(IDENTITY), w)
-                }
-            },
+    let now = zrox_rt::sys::now_us();
+    for (k, (d, len)) in rays.into_iter().enumerate() {
+        let Some(hit) = cast(game, at, d, len, ignore, own) else {
+            free.push((d, len));
+            continue;
         };
-        planes.push(Plane {
-            point: [hit.position.x, hit.position.y, hit.position.z],
-            normal: [n.x, n.y, n.z],
-            // About half the gap to the neighbouring rays (~32 degrees apart): wide enough to
-            // join up a wall, narrow enough not to stick out past an edge.
-            radius: 0.15 + 0.32 * dist,
-            object,
-            origin: [o.x, o.y, o.z],
-            velocity: [v.x, v.y, v.z],
-            rotation,
-            angular,
-        });
+        let dist = (hit.position - at).length();
+        free.push((d, dist));
+        if k == down_ray {
+            down_gap = Some(dist);
+        }
+        if planes.len() >= MAX_PLANES {
+            continue;
+        }
+        if k == down_ray {
+            down_plane = Some(planes.len());
+        }
+        planes.push(plane_of(&hit, d, at, now, &mut spins));
     }
+
+    // Sunk in: the drone's centre went into the floor or a car roof it was resting on, and every
+    // ray from the centre starts inside it and misses (the game's line probes do not see a surface
+    // from behind). The drone then falls through. When the floor was close under it last round and
+    // the straight-down ray now finds nothing near, look down from a little above the centre: a
+    // surface there is the one it sank into, and libfpv pushes the drone back up onto it.
+    let last_gap = LAST_FLOOR.swap(down_gap.map_or(f32::INFINITY, |g| g).to_bits(), Ordering::Relaxed);
+    let last_gap = f32::from_bits(last_gap);
+    if last_gap < SUNK_LAST_GAP && down_gap.is_none_or(|g| g > SUNK_DOWN_GAP) {
+        let from = at + Vec3::UP * SUNK_LOOK_FROM;
+        let down = Vec3::new(0.0, 0.0, -1.0);
+        if let Some(hit) = cast(game, from, down, SUNK_LOOK_FROM + SUNK_DOWN_GAP, ignore, own) {
+            let mut p = plane_of(&hit, down, at, now, &mut spins);
+            p.radius = SUNK_RADIUS;
+            match down_plane {
+                Some(i) => planes[i] = p,
+                None if planes.len() < MAX_PLANES => planes.push(p),
+                None => {
+                    let last = planes.len() - 1;
+                    planes[last] = p;
+                }
+            }
+            LAST_FLOOR.store(0.0f32.to_bits(), Ordering::Relaxed);
+            // Found below the centre: the straight-down ray only missed it (a seam); not sunk.
+            if hit.position.z > at.z {
+                note_sunk(at, hit.position.z);
+            }
+        }
+    }
+
+    cut(&mut planes, at, &free);
     planes
+}
+
+/// When the last probe round started (QPC us), for the published set's time stamp.
+static PROBED_US: AtomicU64 = AtomicU64::new(0);
+
+/// When the last probe round started (0: none yet).
+pub fn probed_us() -> u64 {
+    PROBED_US.load(Ordering::Relaxed)
+}
+
+/// Last round's distance from the drone's centre to the surface straight under it (f32 bits;
+/// infinity: none). Home thread only, like TRACKS.
+static LAST_FLOOR: AtomicU32 = AtomicU32::new(0x7f80_0000);
+/// The floor was within this of the centre last round...
+const SUNK_LAST_GAP: f32 = 0.4;
+/// ...and now nothing is within this under it: look again from SUNK_LOOK_FROM above the centre.
+const SUNK_DOWN_GAP: f32 = 0.5;
+const SUNK_LOOK_FROM: f32 = 0.35;
+const SUNK_RADIUS: f32 = 0.35;
+static SUNK_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+fn note_sunk(at: Vec3, surface: f32) {
+    let n = SUNK_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if n < 20 || n.is_multiple_of(100) {
+        zrox::log!(
+            "larp-fpv: drone sank {:.2} m into the surface under it at ({:.1}, {:.1}, {:.1}); pushed back up ({} times)",
+            surface - at.z, at.x, at.y, at.z, n + 1
+        );
+    }
+}
+
+/// The game's line probe from `from` along `d` for `len` m, past the drone's own prop and the
+/// player's character. The character is skipped here, not handed to the game as the one entity to
+/// ignore: with the character sitting in a car, the game ignored the car too, and the drone fell
+/// through it.
+fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&Entity<'_>>, own: usize) -> Option<RayHit<'g>> {
+    let player = ignore.map_or(0, |e| e.address());
+    let to = from + d * len;
+    let mut start = from;
+    for _ in 0..4 {
+        // A probe the game refuses (no free shape test) is tried once more, and counted: read as
+        // "nothing there", it took a car out from under the drone for a tick.
+        let result = match game.raycast(start, to, HITS, None) {
+            Err(_) => {
+                note_refused();
+                game.raycast(start, to, HITS, None)
+            }
+            ok => ok,
+        };
+        let Ok(Some(hit)) = result else { return None };
+        let skip = hit.entity.as_ref().is_some_and(|e| {
+            let a = e.address();
+            (own != 0 && a == own) || (player != 0 && a == player)
+        });
+        if !skip {
+            return Some(hit);
+        }
+        // Cast again from just beyond it.
+        start = hit.position + d * 0.01;
+        if (to - start).dot(d) <= 0.0 {
+            return None;
+        }
+    }
+    None
+}
+
+static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+fn note_refused() {
+    let n = REFUSED.fetch_add(1, Ordering::Relaxed);
+    if n < 10 || n.is_multiple_of(500) {
+        zrox::log!("larp-fpv: the game refused a probe; tried again ({} so far)", n + 1);
+    }
+}
+
+/// The disc for `hit`, found by a ray along `d` from near `at`.
+fn plane_of(hit: &RayHit<'_>, d: Vec3, at: Vec3, now: u64, spins: &mut Vec<(u32, [f32; 4], [f32; 3])>) -> Plane {
+    let mut n = hit.normal;
+    if n.x * d.x + n.y * d.y + n.z * d.z > 0.0 {
+        n = n * -1.0;
+    }
+    let dist = (hit.position - at).length();
+    // The same pose for every ray that hits it: the game does not move it within our tick.
+    let moving = hit.entity.as_ref().and_then(|e| Some((id(e), e.position().ok()?, e.velocity().ok()?, e)));
+    let (object, o, v) = moving.as_ref().map_or((0, Vec3::ZERO, Vec3::ZERO), |m| (m.0, m.1, m.2));
+    // Rotation and turn rate once per thing per round: a second sample in the same round has no dt.
+    let (rotation, angular) = match moving {
+        None => (IDENTITY, [0.0; 3]),
+        Some((object, _, _, e)) => match spins.iter().find(|s| s.0 == object) {
+            Some(&(_, q, w)) => (q, w),
+            None => {
+                let q = e.basis().ok().and_then(quat_of);
+                let w = spin(object, q, now);
+                spins.push((object, q.unwrap_or(IDENTITY), w));
+                (q.unwrap_or(IDENTITY), w)
+            }
+        },
+    };
+    Plane {
+        point: [hit.position.x, hit.position.y, hit.position.z],
+        normal: [n.x, n.y, n.z],
+        // About half the gap to the neighbouring rays (~32 degrees apart): wide enough to
+        // join up a wall. cut() trims it back where another ray found open space.
+        radius: 0.15 + 0.32 * dist,
+        object,
+        origin: [o.x, o.y, o.z],
+        velocity: [v.x, v.y, v.z],
+        rotation,
+        angular,
+    }
+}
+
+/// The smallest a disc is cut back to.
+const MIN_RADIUS: f32 = 0.05;
+/// How far past a disc's plane a ray must have gone to cut it.
+const CUT_DEPTH: f32 = 0.08;
+
+/// Where between a disc's own hit and a ray's crossing of its plane the open space is taken to
+/// start (0.5: halfway). A little past halfway: closer in, it opens holes between the discs of a
+/// solid wall beside a gap.
+const CUT_AT: f32 = 0.6;
+
+/// Trims each disc back from open space. A disc stands for the surface around one ray's hit, out
+/// to about half the way to the neighbouring rays' hits; at a gap's edge (a door frame, a window,
+/// the space between two cars) it reached across the gap, and the drone could not fly through
+/// what it plainly fits through (a 60 cm doorway 80 cm ahead left 8 cm open). A ray that went
+/// through a disc's plane, well into its solid side, before reaching anything shows the disc is
+/// wrong there (as libfpv's own planes' cuts do, D41). The disc's edge comes back to CUT_AT of the
+/// way to that crossing: the disc first slides away from the gap, over the surface it does stand
+/// for, as far as it can while still covering its own hit, and only then shrinks.
+fn cut(planes: &mut [Plane], at: Vec3, free: &[(Vec3, f32)]) {
+    let mut crossings: Vec<(f32, Vec3)> = Vec::new();
+    for p in planes.iter_mut() {
+        let hit = Vec3::new(p.point[0], p.point[1], p.point[2]);
+        let n = Vec3::new(p.normal[0], p.normal[1], p.normal[2]);
+        let above = (at - hit).dot(n);
+        // The centre behind the plane (sunk in, or a disc seen from behind): nothing to tell.
+        if above <= 0.01 {
+            continue;
+        }
+        let mut r = p.radius;
+        crossings.clear();
+        for &(d, len) in free {
+            let into = d.dot(n);
+            if into > -1e-3 {
+                continue;
+            }
+            let t = above / -into;
+            // Only a ray that went well past the plane proves it: one that stopped at it, or a
+            // little behind it (a bumpy floor, a curved car roof under its tangent), does not,
+            // and trimming there would leave holes between the discs.
+            if (len - t) * -into < CUT_DEPTH {
+                continue;
+            }
+            let crossing = at + d * t;
+            let off = (crossing - hit).length();
+            if off > 1e-4 && off * CUT_AT < r {
+                crossings.push((off, crossing));
+            }
+        }
+        if crossings.is_empty() {
+            continue;
+        }
+        // Nearest first: it decides which way the disc slides.
+        crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        let mut centre = hit;
+        for &(off, crossing) in crossings.iter() {
+            let u = (crossing - hit) * (1.0 / off);
+            let edge = hit + u * (off * CUT_AT);
+            let room = (edge - centre).dot(u);
+            if room >= r {
+                continue;
+            }
+            let slide = (r - room).min((r - (centre - hit).length() - 0.02).max(0.0));
+            centre = centre - u * slide;
+            let room = (edge - centre).dot(u);
+            if room < r {
+                r = room.max(MIN_RADIUS);
+            }
+        }
+        p.point = [centre.x, centre.y, centre.z];
+        p.radius = r;
+    }
 }
 
 /// A non-zero id for `e`, stable while it lives.
