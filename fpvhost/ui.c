@@ -14,6 +14,8 @@
 /* Host buttons in the window's Fly tab: the options only this mod has (the look of the video,
  * the OSD style, ...). Their ids are UI_ACTION_BASE + the option (O_*). */
 #define UI_ACTION_BASE 0x100u
+/* The radio-only switch (g_radio_only), which is not one of the O_* options. */
+#define UI_ACTION_RADIO_ONLY 0x200u
 
 typedef struct UiTexture {
     uint64_t id;
@@ -322,11 +324,31 @@ typedef struct UiFind {
     LONG area;
 } UiFind;
 
+/* A window the game could draw into: a visible, unowned top-level window of this process that
+ * takes input (not ours, not a click-through overlay or tool window, such as a translator's own
+ * overlay). */
+static int ui_game_candidate(HWND h) {
+    DWORD pid = 0;
+    if (!h) return 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || h == g_ui || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return 0;
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    return !(ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+}
+
+static void ui_log_window(const char *what, HWND h) {
+    wchar_t cls[64] = L"", title[64] = L"";
+    RECT r = {0, 0, 0, 0};
+    GetClassNameW(h, cls, 64);
+    GetWindowTextW(h, title, 64);
+    GetClientRect(h, &r);
+    logf_("settings window: %s %p, class \"%ls\", title \"%ls\", %ldx%ld, ex style %#lx", what, (void *)h, cls, title,
+          (long)(r.right - r.left), (long)(r.bottom - r.top), (unsigned long)GetWindowLongPtrW(h, GWL_EXSTYLE));
+}
+
 static BOOL CALLBACK ui_find_game(HWND h, LPARAM lp) {
     UiFind *f = (UiFind *)lp;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(h, &pid);
-    if (pid != GetCurrentProcessId() || h == g_ui || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
+    if (!ui_game_candidate(h)) return TRUE;
     RECT r;
     if (!GetClientRect(h, &r)) return TRUE;
     LONG area = (r.right - r.left) * (r.bottom - r.top);
@@ -356,12 +378,21 @@ static void ui_publish_actions(void) {
         snprintf(label, sizeof label, "%s: %s", OPTS[i].label, text);
         fpv_overlay_set_action(UI_ACTION_BASE + (uint32_t)i, label);
     }
+    fpv_overlay_set_action(UI_ACTION_RADIO_ONLY, g_radio_only ? "Gamepad while flying: Ignored (radio only)"
+                                                              : "Gamepad while flying: Flies if no radio is set up");
 }
 
 /* Host thread: the clicks on our buttons. */
 static void ui_poll_actions(void) {
     uint32_t id;
     while ((id = fpv_overlay_poll_action()) != 0) {
+        if (id == UI_ACTION_RADIO_ONLY) {
+            g_radio_only = !g_radio_only;
+            apply_radio_only();
+            save_settings();
+            ui_publish_actions();
+            continue;
+        }
         if (id < UI_ACTION_BASE || id >= UI_ACTION_BASE + O_COUNT) continue;
         int i = (int)(id - UI_ACTION_BASE);
         change_option(i, 1);
@@ -420,13 +451,20 @@ static DWORD WINAPI ui_thread(void *arg) {
         ULONGLONG t = GetTickCount64();
         if (t >= next_find || !IsWindow(g_game)) {
             UiFind f = {NULL, 0};
-            EnumWindows(ui_find_game, (LPARAM)&f);
-            if (f.best != g_game) {
+            /* The game's window is the one in front, when that is one of ours: Vodka 0.5.5 has a
+             * second big window, and taking the largest picked that one, so F4 never counted as
+             * pressed in the game. Otherwise the largest. */
+            HWND front = GetForegroundWindow();
+            if (ui_game_candidate(front)) f.best = front;
+            else EnumWindows(ui_find_game, (LPARAM)&f);
+            if (f.best && f.best != g_game) {
                 g_game = f.best;
-                if (g_game) logf_("settings window: over the game window %p", (void *)g_game);
-                if (g_ui && g_game) SetWindowLongPtrW(g_ui, GWLP_HWNDPARENT, (LONG_PTR)g_game);
+                ui_log_window("over the game window", g_game);
+                if (g_ui) SetWindowLongPtrW(g_ui, GWLP_HWNDPARENT, (LONG_PTR)g_game);
+            } else if (!f.best && g_game && !IsWindow(g_game)) {
+                g_game = NULL;
             }
-            next_find = t + 1000;
+            next_find = t + (ui_game_candidate(front) && front == g_game ? 1000 : 250);
         }
         /* Not before the game runs: libfpv opens the window by itself for a radio it has no setup
          * for, and opened while the game was still loading it turned the game window white. Such

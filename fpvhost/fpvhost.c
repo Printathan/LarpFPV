@@ -809,6 +809,12 @@ static const char *const EXPO_NAMES[5] = {"Keep (Configurator)", "0", "0.20", "0
 static const int EXPO_SET[5] = {0, 0, 20, 40, 60};
 static const char *const PHYSICS_NAMES[5] = {"Classic", "V3", "V3, gravity x1.3", "V3, gravity x1.5", "V3, gravity x1.7"};
 static int g_battery_drain; /* larpfpv.ini battery_drain = 1: the pack empties, across restarts */
+/* larpfpv.ini radio_only_flying (default 1): while a radio is connected, the drone listens to it
+ * alone. The gamepad stays the character's: it neither flies nor flips the drone. A radio that
+ * drops out failsafes; once the drone has disarmed, the gamepad flies it (from disarmed). Without a
+ * radio the gamepad flies as before. (The character never gets the gamepad during a flight:
+ * pad_block.rs in the mod.) */
+static int g_radio_only = 1;
 static const char *const DEFAULT_PRESET = "Freestyler (5\" 6S)";
 
 static int opt_count(int i) {
@@ -965,6 +971,7 @@ static void save_settings(void) {
         WritePrivateProfileStringW(L"settings", OPTS[i].key, text, g_ini);
     }
     WritePrivateProfileStringW(L"settings", L"battery_drain", g_battery_drain ? L"1" : L"0", g_ini);
+    WritePrivateProfileStringW(L"settings", L"radio_only_flying", g_radio_only ? L"1" : L"0", g_ini);
     WritePrivateProfileStringW(L"settings", L"moving_surfaces", g_moving_surfaces ? L"1" : L"0", g_ini);
     wchar_t model[4];
     _snwprintf(model, 4, L"%u", g_bridge.drone_model);
@@ -978,6 +985,7 @@ static void load_settings(void) {
         g_opt[i] = v;
     }
     g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
+    g_radio_only = GetPrivateProfileIntW(L"settings", L"radio_only_flying", 1, g_ini) != 0;
     g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 1, g_ini) != 0;
     int margin = (int)GetPrivateProfileIntW(L"settings", L"surface_margin_mm", 20, g_ini);
     g_surface_margin = (margin < 0 ? 0 : margin > 100 ? 100 : margin) * 0.001f;
@@ -1428,6 +1436,12 @@ static void hold_disarmed(void) {
     }
 }
 
+/* Tells libfpv whether the gamepad may fly (g_radio_only). */
+static void apply_radio_only(void) {
+    fpv_input_set_radio_only(g_radio_only);
+    logf_("gamepad while flying: %s", g_radio_only ? "ignored while a radio is connected" : "flies when no radio is set up");
+}
+
 /* Logs which device flies whenever it changes (libfpv logs each device it finds, with its guid). */
 static void log_input(void) {
     static fpv_input_status last;
@@ -1439,7 +1453,7 @@ static void log_input(void) {
         strcmp(in.device_name, last.device_name) == 0)
         return;
     last = in;
-    logf_("input: source %d (1 radio, 2 gamepad, 3 keyboard), device \"%s\", %d device(s), needs setup %d", (int)in.source,
+    logf_("input: source %d (0 none, 1 radio, 2 gamepad, 3 keyboard), device \"%s\", %d device(s), needs setup %d", (int)in.source,
           in.device_name, in.device_count, in.needs_setup);
 }
 
@@ -1694,6 +1708,7 @@ static int init_libfpv(void) {
     moving_self_check();
     for (int i = 0; i < O_COUNT; i++)
         if (host_option(i)) apply_option(i, 0);
+    apply_radio_only();
     if (LIBFPV_MENU && !GetPrivateProfileIntW(L"settings", L"libfpv_menu_volumes", 0, g_ini)) {
         /* Once: the calmer volumes from our menu, which libfpv's sliders then show and change. */
         apply_option(O_MOTOR_VOL, 0);

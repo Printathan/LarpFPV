@@ -41,6 +41,12 @@ Plug in an EdgeTX radio by USB in joystick mode (an ExpressLRS Bluetooth joystic
 **F4 > Radio** and move your sticks and switches when asked: that's the whole setup. Arm, flight modes
 and turtle mode go on switches like on a real quad.
 
+**Radio plus gamepad:** play the game with the gamepad and fly with the radio. While the radio is
+connected, the drone listens only to it: the gamepad drives your character on foot and is ignored by the
+drone (sticks and buttons) while you fly. If the radio drops out mid-flight, the drone failsafes; once
+it has disarmed, the gamepad can fly it (press A to arm). Turn this off in F4 > Fly > "Gamepad while
+flying" (or `radio_only_flying=0` in `larpfpv.ini`) to let the gamepad fly whenever no radio is set up.
+
 ### Fly with a gamepad
 
 Any Xbox or PlayStation controller works with no setup. A radio feels much more like the real thing,
@@ -102,6 +108,7 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `radio_only_flying` | `1` | `1`: while a radio is connected, the gamepad never flies the drone (also a button in F4 > Fly). `0`: a gamepad flies when no radio is set up |
 | `battery_drain` | `0` | `1` makes the battery drain, and keeps that across restarts |
 | `moving_surfaces` | `1` | `0`: cars and people still block the drone but no longer push or carry it |
 | `riding_grip` | `100` | How hard bigger quads grip moving roofs, in percent (0 to 300) |
