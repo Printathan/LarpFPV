@@ -4,6 +4,23 @@
 
 [mod]
 
+# --- FPV spots on the map -----------------------------------------------------------------
+# Good places to fly, as named markers on the game's map. They are kept in spots.txt in the
+# LarpFPV folder (one per line: x y z name). Hold F3 when no drone is flying to save a spot where
+# you stand (or, on the pause map, at your map waypoint); hold F3 near a spot to remove it.
+# false hides them all.
+spots = true
+# The marker's look: a BLIP_STYLE_... name from the game's data or a type hash ("0x..."), and a
+# style layered over it ("none" for no style). 0xBC12FBED is the game's drone race marker type, with
+# the drone race icon. The spots show on the map but aren't listed in its legend. Tip: pick Drone
+# Races in the legend to hide most other markers, which makes the spots easy to see. Some looks don't show on the map at all (a plain
+# BLIP_STYLE_LOCATION doesn't); BLIP_STYLE_FRIENDLY as the style is known to show.
+spots_blip = "0xBC12FBED"
+spots_style = "none"
+# The marker's icon: "auto" copies it from one of the game's own markers of the spots_blip type
+# once the map is up (zrox.log names it), a hash ("0x...") pins one, "none" leaves a plain dot.
+spots_sprite = "auto"
+
 # --- Pedestrians and the drone -------------------------------------------------------------
 # People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
 # them. false switches all of it off.

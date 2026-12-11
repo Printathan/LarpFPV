@@ -21,6 +21,7 @@ mod overlay;
 mod pad_block;
 mod peds;
 mod preset;
+mod spots;
 mod world;
 
 use core::cell::UnsafeCell;
@@ -45,6 +46,8 @@ const FRESH_HOLD_MS: u64 = 600;
 const SETTLE_MS: u64 = 3000;
 /// VK_F3: flip the drone upright.
 const FLIP_KEY: i32 = 0x72;
+/// Holding F3 this long while no drone flies saves a map spot (or removes the one nearby).
+const SPOT_HOLD_MS: u64 = 600;
 /// VK_F1: during a flight, the game's own camera (to see the drone from outside) or the FPV view.
 const VIEW_KEY: i32 = 0x70;
 /// The game counts as paused once its timer has stood still this long.
@@ -172,14 +175,16 @@ fn option(i: usize) -> i32 {
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
-    module.description("LarpFPV: fly an FPV drone with your radio (F2 flies or parks, hold F2 for a fresh drone, F3 flips it upright, F1 outside view, F4 settings)");
+    module.description("LarpFPV: fly an FPV drone with your radio (F2 flies or parks, hold F2 for a fresh drone, F3 flips it upright (hold F3 on foot to save a map spot), F1 outside view, F4 settings)");
     match module.setting_u64("bridge") {
         Some(at) => bridge::set(at),
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
     peds::configure(module);
-    module.on_unload(|_| {
+    spots::configure(module);
+    module.on_unload(|game| {
         gear::unload();
+        spots::unload(game);
         // Nothing of ours outlives the mod: the game's sound back to the camera, the drone props gone.
         listener::set_player(None);
         if let Some(m) = flight().as_mut().and_then(|f| f.model.take()) {
@@ -202,6 +207,8 @@ fn register(module: &mut Mod) {
         // there), so read the key from Windows, only while the game window has the focus.
         let (mut was_down, mut pressed_at, mut held) = (false, 0u64, false);
         let mut flip_was_down = false;
+        // F3 held while no drone flies: save or remove a map spot (spots.rs).
+        let (mut spot_pressed_at, mut spot_done) = (0u64, false);
         let mut view_was_down = false;
         let (mut last_timer, mut timer_moved, mut was_paused) = (0u32, 0u64, false);
         game.every(1, move |game| {
@@ -218,6 +225,14 @@ fn register(module: &mut Mod) {
                         zrox::log!("larp-fpv: F3: flip upright");
                     }
                 }
+            }
+            if flip_down && !flip_was_down {
+                spot_pressed_at = game.now_ms();
+                spot_done = false;
+            }
+            if flip_down && !spot_done && flight().is_none() && game.now_ms().saturating_sub(spot_pressed_at) >= SPOT_HOLD_MS {
+                spot_done = true;
+                spots::toggle(game, was_paused);
             }
             flip_was_down = flip_down;
             let view_down = focused && !f1_settings && zrox_rt::win32::async_key_down(VIEW_KEY);
@@ -294,6 +309,7 @@ fn register(module: &mut Mod) {
                 }
             }
             show_overlay(game, focused, altitude);
+            spots::tick(game);
             Ok(Flow::Continue)
         });
         Ok(())
