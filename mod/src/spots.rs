@@ -111,7 +111,7 @@ pub fn configure(module: &mut Mod) {
 }
 
 /// The game's drone race marker type (read from a live one on the map, game build 1.0.2.1): spots
-/// with it go under Workout in the map's legend. The type is shared with other activities; the
+/// with it show on the map (not listed in its legend). The type is shared with other activities; the
 /// drone icon comes from the sprite (see `adopt_sprite`).
 const DRONE_RACE: BlipType = BlipType(0xBC12_FBED);
 

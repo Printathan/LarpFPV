@@ -11,9 +11,9 @@
 # false hides them all.
 spots = true
 # The marker's look: a BLIP_STYLE_... name from the game's data or a type hash ("0x..."), and a
-# style layered over it ("none" for no style). 0xBC12FBED is the game's drone race marker type, so the
-# spots show under Workout in the map's legend (not in its Drone Races list, which only holds the
-# game's own races). Some looks don't show on the map at all (a plain
+# style layered over it ("none" for no style). 0xBC12FBED is the game's drone race marker type, with
+# the drone race icon. The spots show on the map but aren't listed in its legend. Tip: pick Drone
+# Races in the legend to hide most other markers, which makes the spots easy to see. Some looks don't show on the map at all (a plain
 # BLIP_STYLE_LOCATION doesn't); BLIP_STYLE_FRIENDLY as the style is known to show.
 spots_blip = "0xBC12FBED"
 spots_style = "none"
