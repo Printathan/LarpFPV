@@ -6,6 +6,7 @@
 //! Larp's own and then, during a flight, hands the game a controller at rest (only Menu, the pause
 //! button, gets through). The drone is not affected: libfpv reads the radio and the gamepad itself.
 //! Found at run time from the game's own import of `GameInputCreate`, so it follows Larp updates.
+//! Vodka, a relative of Larp, provides GameInput the same way from `vodka.exe`.
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -15,6 +16,8 @@ const GAMEPAD_STATE_SLOT: usize = 22;
 /// `GameInputGamepadMenu`: the pause button (Start, Esc).
 const MENU: u32 = 0x1;
 const VK_ESCAPE: i32 = 0x1B;
+/// The programs that run the game and hold its GameInput. Larp is looked for first.
+const TRANSLATORS: [&str; 2] = ["larp.exe", "vodka.exe"];
 
 static BLOCKING: AtomicBool = AtomicBool::new(false);
 /// libfpv's settings window is open: Esc and Start are its too (Esc closes it).
@@ -76,7 +79,7 @@ pub fn install() {
     if tries == 300 || tries == 3000 {
         // SAFETY: as in try_install.
         let base = zrox::hooks::game_base();
-        zrox::log!("larp-fpv: controller block: still waiting (stage {}, game at {base:#x}, larp.exe found {})", STAGE.load(Ordering::Relaxed), unsafe { zrox_rt::win32::find_module("larp.exe") }.is_some());
+        zrox::log!("larp-fpv: controller block: still waiting (stage {}, game at {base:#x}, translator {})", STAGE.load(Ordering::Relaxed), unsafe { translator() }.map_or("not found", |(name, _)| name));
     }
     if tries > 6000 {
         STATE.store(2, Ordering::Relaxed);
@@ -89,7 +92,9 @@ pub fn install() {
     match unsafe { try_install() } {
         Ok(()) => {
             STATE.store(1, Ordering::Relaxed);
-            zrox::log!("larp-fpv: controller block ready (GameInput GetGamepadState)");
+            // SAFETY: only looks the module up.
+            let name = unsafe { translator() }.map_or("?", |(name, _)| name);
+            zrox::log!("larp-fpv: controller block ready (GameInput GetGamepadState) in {name}");
         }
         Err(Some(e)) => {
             STATE.store(2, Ordering::Relaxed);
@@ -110,7 +115,7 @@ unsafe fn try_install() -> Result<(), Option<&'static str>> {
         return Err(Some("GameInputCreate failed"));
     }
     let table = *input;
-    if !in_larp(*table.add(4)) {
+    if !in_translator(*table.add(4)) {
         return Err(Some("GameInput's table is not code"));
     }
     // IGameInput::GetCurrentReading(kind, device, reading): slot 4; any kind.
@@ -161,11 +166,18 @@ unsafe fn game_import(_name: &str) -> Option<usize> {
     }
     let bound = (zrox_rt::link::game_addr(GAMEINPUT_CREATE_IAT_RVA) as *const usize).read_volatile();
     // Only once bound to Larp's code (before binding it still holds the import's thunk).
-    in_larp(bound).then_some(bound)
+    in_translator(bound).then_some(bound)
 }
-/// Whether `addr` lies in larp.exe's image, where Larp's GameInput code and tables are.
-unsafe fn in_larp(addr: usize) -> bool {
-    let Some(base) = zrox_rt::win32::find_module("larp.exe") else { return false };
+
+/// The program running the game: its name and where its image is.
+unsafe fn translator() -> Option<(&'static str, *const u8)> {
+    TRANSLATORS.iter().find_map(|&name| zrox_rt::win32::find_module(name).map(|base| (name, base)))
+}
+
+/// Whether `addr` lies in the translator's image (larp.exe or vodka.exe), where its GameInput code
+/// and tables are.
+unsafe fn in_translator(addr: usize) -> bool {
+    let Some((_, base)) = translator() else { return false };
     let base = base as usize;
     let nt = base + (base as *const u8).add(0x3C).cast::<u32>().read_unaligned() as usize;
     let size = ((nt + 24 + 56) as *const u32).read_unaligned() as usize; // SizeOfImage
