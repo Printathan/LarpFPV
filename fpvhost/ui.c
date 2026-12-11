@@ -14,6 +14,8 @@
 /* Host buttons in the window's Fly tab: the options only this mod has (the look of the video,
  * the OSD style, ...). Their ids are UI_ACTION_BASE + the option (O_*). */
 #define UI_ACTION_BASE 0x100u
+/* The radio-only switch (g_radio_only), which is not one of the O_* options. */
+#define UI_ACTION_RADIO_ONLY 0x200u
 
 typedef struct UiTexture {
     uint64_t id;
@@ -356,12 +358,21 @@ static void ui_publish_actions(void) {
         snprintf(label, sizeof label, "%s: %s", OPTS[i].label, text);
         fpv_overlay_set_action(UI_ACTION_BASE + (uint32_t)i, label);
     }
+    fpv_overlay_set_action(UI_ACTION_RADIO_ONLY, g_radio_only ? "Gamepad while flying: Ignored (radio only)"
+                                                              : "Gamepad while flying: Flies if no radio is set up");
 }
 
 /* Host thread: the clicks on our buttons. */
 static void ui_poll_actions(void) {
     uint32_t id;
     while ((id = fpv_overlay_poll_action()) != 0) {
+        if (id == UI_ACTION_RADIO_ONLY) {
+            g_radio_only = !g_radio_only;
+            apply_radio_only();
+            save_settings();
+            ui_publish_actions();
+            continue;
+        }
         if (id < UI_ACTION_BASE || id >= UI_ACTION_BASE + O_COUNT) continue;
         int i = (int)(id - UI_ACTION_BASE);
         change_option(i, 1);

@@ -1,0 +1,200 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index 5045a6b..abe0471 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -1310,6 +1310,13 @@ FPV_API fpv_result fpv_input_get_status(fpv_input_status *status);
+ FPV_API void fpv_input_set_channels(const float *channels, uint32_t count);
+ FPV_API void fpv_input_clear_channels(void);
+ 
++/* LarpFPV: radio only. On: once a radio (mapped or not) has been connected,
++ * gamepads neither fly nor press game controls, a gamepad chosen to fly with
++ * is passed over, and while the radio is away the sticks rest (disarmed)
++ * instead of the keyboard taking over. Before any radio is seen, gamepads
++ * work as usual. Off by default. */
++FPV_API void fpv_input_set_radio_only(int on);
++
+ /* Keys, as forwarded by the host. Letters/digits use their ASCII uppercase
+  * code ('A', '0'); the rest use these values. Letters and digits name a
+  * physical key position on a US QWERTY keyboard, not the label on the key:
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+index 99fe1dc..9567f51 100644
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -1441,6 +1441,8 @@ FPV_API void fpv_input_set_channels(const float *ch, uint32_t count) {
+ 
+ FPV_API void fpv_input_clear_channels(void) { lib().input.clearHostChannels(); }
+ 
++FPV_API void fpv_input_set_radio_only(int on) { lib().input.setRadioOnly(on != 0); }
++
+ // --- configuration -------------------------------------------------------------
+ 
+ FPV_API fpv_result fpv_cli_exec(const char *commands, char **outOutput) {
+diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
+index 48acbf2..a363527 100644
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -259,11 +259,11 @@ bool InputManager::controlOn(uint32_t id) {
+ // Called with m_mutex held, at the simulation rate, so a short tap of a
+ // button is never missed between two host frames. Every source counts at
+ // once: the radio's binding, the key and the gamepad button.
+-void InputManager::updateControls(const RawDevice *radio, const DeviceMapping *map, float dt) {
++void InputManager::updateControls(const RawDevice *radio, const DeviceMapping *map, float dt, bool padsIgnored) {
+     uint32_t padButtons = 0;
+     float padLT = 0, padRT = 0;
+     for (const RawDevice &d : m_devices) {
+-        if (!d.isGamepad || &d == radio) continue;
++        if (!d.isGamepad || &d == radio || padsIgnored) continue;
+         padButtons |= d.padButtons;
+         padLT = std::max(padLT, d.pad[4]);
+         padRT = std::max(padRT, d.pad[5]);
+@@ -543,7 +543,18 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+         };
+         // The chosen device back under a new GUID (a Bluetooth radio after reconnecting): the one
+         // connected device of its name with a mapping that fits stands in for it.
++        // LarpFPV radio-only (setRadioOnly): from the first radio on, gamepads are out.
++        for (const RawDevice &d : m_devices)
++            if (d.looksLikeRadio || mappingOf(d)) m_radioSeen = true;
++        const bool padsOut = m_radioOnly && m_radioSeen;
++        if (padsOut != m_padsWereIgnored)
++            FPV_LOGI("input: radio only %s", padsOut ? "on: gamepads are ignored" : "off: gamepads fly again");
++        m_padsWereIgnored = padsOut;
+         std::string preferred = m_preferredGuid;
++        // A gamepad chosen to fly with is passed over while gamepads are out.
++        if (padsOut && !preferred.empty())
++            for (const RawDevice &d : m_devices)
++                if (d.guid == preferred && d.isGamepad && !d.looksLikeRadio && !mappingOf(d)) preferred.clear();
+         if (!preferred.empty() && !m_preferredName.empty() &&
+             std::none_of(m_devices.begin(), m_devices.end(), [&](const RawDevice &d) { return d.guid == preferred; })) {
+             const RawDevice *only = nullptr;
+@@ -562,11 +573,11 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+                 radioMap = m;
+             } else if (!m && d.looksLikeRadio && !unmapped) {
+                 unmapped = &d;
+-            } else if (!m && d.isGamepad && !pad) {
++            } else if (!m && d.isGamepad && !pad && !padsOut) {
+                 pad = &d;
+             }
+         }
+-        if (!m_preferredGuid.empty()) {
++        if (!m_preferredGuid.empty() && !(padsOut && preferred.empty())) {
+             st.preferredName = m_preferredName;
+             st.preferredMissing = !preferredFound;
+             if (st.preferredMissing && !m_preferredWasMissing)
+@@ -595,6 +606,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+                 mapGamepad(*pad, dt, ch);
+                 st.source = InputSource::Gamepad;
+                 st.deviceName = pad->name;
++            } else if (padsOut) {
++                // radio only, and the radio is away (or not set up): resting sticks, disarmed
++                st.source = InputSource::None;
++                st.deviceName = "radio not connected";
+             } else if (m_keyboardEnabled) {
+                 mapKeyboard(dt, st.radioDetected, ch);
+                 st.source = InputSource::Keyboard;
+@@ -615,7 +630,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+         m_toggleGuid.clear();
+     }
+     // the wizard's presses are not the game's
+-    if (!m_wizardActive) updateControls(controlRadio, controlMap, dt);
++    if (!m_wizardActive) updateControls(controlRadio, controlMap, dt, m_radioOnly && m_radioSeen);
+     std::copy(ch, ch + kChannelCount, out);
+     if (!radioLost) std::copy(ch, ch + kChannelCount, m_lastOut);
+     m_status = st;
+diff --git a/src/client/input/input.h b/src/client/input/input.h
+index 715199a..e4fb0e3 100644
+--- a/src/client/input/input.h
++++ b/src/client/input/input.h
+@@ -275,6 +275,13 @@ public:
+     std::string preferredGuid();
+     // While the wizard is reading raw sticks, flight input is held at idle.
+     void setWizardActive(bool active) { m_wizardActive = active; }
++    // LarpFPV: the drone listens to the radio only. Once a radio has been
++    // seen (mapped or not), gamepads neither fly nor press game controls, a
++    // gamepad chosen as the device to fly with is passed over, and the
++    // keyboard does not take over while the radio is away: the sticks rest
++    // until it is back. Before any radio is seen, everything works as usual,
++    // so a pilot without a radio still flies with the gamepad.
++    void setRadioOnly(bool on) { m_radioOnly = on; }
+ 
+     // Game controls (any thread). The key of each is the game's default
+     // unless setControlKey overrides it (the player's choice).
+@@ -291,7 +298,7 @@ private:
+     bool mapRadio(const RawDevice &d, const DeviceMapping &m, float out[kChannelCount]);
+     void mapGamepad(const RawDevice &d, float dt, float out[kChannelCount]);
+     void mapKeyboard(float dt, bool radioDetected, float out[kChannelCount]);
+-    void updateControls(const RawDevice *radio, const DeviceMapping *map, float dt);
++    void updateControls(const RawDevice *radio, const DeviceMapping *map, float dt, bool padsIgnored = false);
+ 
+     std::mutex m_mutex;
+     std::string m_dataDir;
+@@ -304,6 +311,9 @@ private:
+     std::array<bool, 512> m_keys{};
+     std::atomic<bool> m_keyboardEnabled{true};
+     std::atomic<bool> m_wizardActive{false};
++    std::atomic<bool> m_radioOnly{false};  // LarpFPV, see setRadioOnly
++    bool m_radioSeen = false;              // a radio was connected at some point
++    bool m_padsWereIgnored = false;        // for the log
+     std::atomic<KeyboardHover> m_kbHover{KeyboardHover::Auto};
+     std::atomic<float> m_kbThrottleExpo{kDefaultKeyboardThrottleExpo};
+     std::atomic<float> m_kbYawExpo{kDefaultKeyboardYawExpo};
+diff --git a/tests/test_input.cpp b/tests/test_input.cpp
+index d714c0e..ff9a10f 100644
+--- a/tests/test_input.cpp
++++ b/tests/test_input.cpp
+@@ -148,6 +148,56 @@ int main() {
+         st = none.status();
+         CHECK(st.source != InputSource::Radio, "nameless device: no mapping by name (source %d)", (int)st.source);
+     }
++    {
++        // LarpFPV radio only: once a radio was seen, the gamepad never flies or presses controls.
++        InputManager im;
++        im.setDataDir((dir / "radio-only").string());
++        im.setBackend(std::make_unique<FakeBackend>(&devices));
++        im.setControls({ControlDesc{1, "flip", "Flip", ControlKind::Instant, 0, 1}});
++        im.setRadioOnly(true);
++        RawDevice padB = pad;
++        padB.padButtons = 1u << 1;  // EAST (B): the flip button
++        devices = {padB};
++        im.update(4.0, 0.01f, out, lost);
++        InputStatus st = im.status();
++        CHECK(st.source == InputSource::Gamepad, "no radio yet: the gamepad flies (source %d)", (int)st.source);
++        uint32_t presses = 0;
++        im.pollControl(1, presses);
++        CHECK(presses == 1, "no radio yet: the gamepad flips (%u)", presses);
++
++        DeviceMapping m;
++        m.guid = radio.guid;
++        m.name = radio.name;
++        m.complete = true;
++        for (int c = 0; c < 4; c++) m.channels[c].axis = c;
++        im.setMapping(m);
++        im.setPreferred(pad.guid, pad.name);  // the pilot once chose the gamepad
++        devices = {radio, pad};
++        im.update(4.1, 0.01f, out, lost);
++        st = im.status();
++        CHECK(st.source == InputSource::Radio, "radio connected: it flies over a chosen gamepad (source %d)", (int)st.source);
++        devices = {radio, padB};
++        im.update(4.2, 0.01f, out, lost);
++        presses = 0;
++        im.pollControl(1, presses);
++        CHECK(presses == 0, "radio connected: the gamepad's flip is ignored (%u)", presses);
++
++        devices = {padB};  // the radio drops out
++        im.update(4.3, 0.01f, out, lost);
++        CHECK(lost, "radio gone: failsafe as before");
++        im.resetRadioLatch();
++        devices = {pad};
++        im.update(4.4, 0.01f, out, lost);
++        st = im.status();
++        CHECK(st.source == InputSource::None && out[kThrottle] == -1.0f && out[kAux1] == -1.0f,
++              "radio gone: resting sticks, not the gamepad (source %d)", (int)st.source);
++
++        im.setRadioOnly(false);
++        im.setPreferred("", "");
++        im.update(4.5, 0.01f, out, lost);
++        CHECK(im.status().source == InputSource::Gamepad, "option off: the gamepad flies again (source %d)",
++              (int)im.status().source);
++    }
+     fs::remove_all(dir);
+     std::printf("%d checks, %d failures\n", g_checks, g_failures);
+     return g_failures ? 1 : 0;
