@@ -1,12 +1,18 @@
-LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.3.0
+LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.3.0 and Vodka 0.5.4
 
 INSTALL (close the game first; nothing in the game folder is changed)
-Any of these works:
+On Larp, any of these works:
   A. Copy the "Larp" folder from this zip into the folder that holds your Larp folder
      (the one with series-x.cmd in it) and say yes to merging folders.
   B. Copy the "mods" folder from this zip's Larp folder into your Larp folder.
   C. If you already have a Larp\mods folder with other mods, copy LarpFPV.dll and the
      LarpFPV folder (keep everything inside it) into it. Your other mods stay as they are.
+
+On Vodka: copy LarpFPV.dll and the LarpFPV folder from this zip's Larp\mods folder into the
+"mods" folder beside vodka.exe (make that folder if it isn't there). The files are the same for
+both. Where this file says Larp\mods, read Vodka's mods folder.
+
+Updating from an earlier version: replace all the old files. Your settings are kept.
 
 You should end up with:
   Larp\mods\LarpFPV.dll
@@ -15,7 +21,7 @@ You should end up with:
   Larp\mods\LarpFPV\mods\larp_fpv.dll
   Larp\mods\LarpFPV\mods\larp_fpv.toml   (settings for how people react to the drone, and the game's sound)
 
-Then start the game with Larp as usual.
+Then start the game with Larp or Vodka as usual.
 
 CONTROLS
   F2  tap: start flying; while flying, park the drone: it disarms and comes to rest (tap again
@@ -35,7 +41,7 @@ CONTROLS
          channel is AUX1) and give the middle a mode in F4 > Import & CLI,
          e.g. "aux 6 2 1 1300 1700 0 0" then "save" for Horizon on AUX2's middle.
          Larp\mods\LarpFPV\fpvhost.log shows each device found and the switches while flying.
-  F5 to F10 are Larp's own keys; the mod leaves them alone.
+  F5 to F10 are Larp's and Vodka's own keys; the mod leaves them alone.
 
   Gamepad (Xbox / PlayStation, no setup):
     Left stick      throttle (up from the centre) and yaw

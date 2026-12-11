@@ -1672,7 +1672,7 @@ static int init_libfpv(void) {
     /* We do not draw the fisheye post-process, so keep the plain field of view. */
     cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED; /* the analog signal per line, drawn by the overlay */
     cfg.host_name = "LarpFPV";
-    cfg.host_build = "0.7.0";
+    cfg.host_build = "0.8.0";
     cfg.host_url = "";
     note_new_quads();
     fpv_result r = fpv_global_init(&cfg);
@@ -2029,7 +2029,7 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     g_bridge.state = STATE_STARTING;
     set_message("starting");
     g_bridge.magic = BRIDGE_MAGIC;
-    logf_("fpvhost 0.7.0, bridge at %p", (void *)&g_bridge);
+    logf_("fpvhost 0.8.0, bridge at %p", (void *)&g_bridge);
     HANDLE t = CreateThread(NULL, 0, host_thread, NULL, 0, NULL);
     if (!t) {
         logf_("could not start the host thread (%lu)", GetLastError());

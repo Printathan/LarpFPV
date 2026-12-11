@@ -1,19 +1,21 @@
 # LarpFPV
 
-An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp). Fly a
+An FPV drone mod for the game run through [Larp](https://github.com/larpcity/larp) or Vodka. Fly a
 simulated quad with your EdgeTX radio or a gamepad (Xbox, PlayStation): a real Betaflight flight controller (via
 [libfpv](https://github.com/hammerill/libfpv)), analog or digital video, Betaflight's own OSD, prop
 and motor sound, and libfpv's own settings window in the game (F4) for radio and controller setup,
 rates, tuning, the OSD layout and Betaflight's CLI.
 
-No trainer, no patched game files: Larp loads the mod from its `mods` folder.
+No trainer, no patched game files: Larp (or Vodka) loads the mod from its `mods` folder.
 
 **Tested with:** Larp v1.2.2, v1.2.3, v1.2.4, and v1.3.0 and the latest CNF release (12/05/2026), the
-build Larp is forked from.
+build Larp is forked from; and Vodka 0.5.4, skuza's fork of larp.
 
 ## Install
 
-Download the latest `LarpFPV-v*.zip` from Releases. Close the game first. Any of these works:
+Download the latest `LarpFPV-v*.zip` from Releases. Close the game first.
+
+**On Larp,** any of these works:
 
 1. **Merge the Larp folder:** copy the `Larp` folder from the zip into the folder that holds your
    Larp folder (the one with `series-x.cmd` in it) and say yes to merging folders.
@@ -22,6 +24,10 @@ Download the latest `LarpFPV-v*.zip` from Releases. Close the game first. Any of
 3. **Add to an existing mods folder:** if you already have `Larp\mods` with other mods, copy
    `LarpFPV.dll` and the `LarpFPV` folder (keep everything inside it) into it. Other mods are
    unaffected; Larp loads every `.dll` in `mods`.
+
+**On Vodka:** copy `LarpFPV.dll` and the `LarpFPV` folder from the zip's `Larp\mods` folder into the
+`mods` folder beside `vodka.exe` (make that folder if it isn't there), then start the game from Vodka's
+launcher. The zip has the same files for both. Where this page says `Larp\mods`, read Vodka's `mods` folder.
 
 You should end up with:
 
@@ -98,7 +104,7 @@ Parking, and a fresh drone on a held F2, were inspired by schuberty's fork
 
 While flying, your controller, mouse and keyboard fly only the drone, not your character. Start or Esc pauses the game as usual: the drone pauses with it and the controls go back to the game's menu until you unpause.
 
-F5 to F10 belong to Larp (F5 on-foot keys, F6 mouse capture, F7 first-person view, F8 vehicle camera
+F5 to F10 belong to Larp and Vodka (F5 on-foot keys, F6 mouse capture, F7 first-person view, F8 vehicle camera
 auto-center, F9 performance panel, F10 Larp's settings) and are never used by the mod. If you pick another key for the
 settings window in its own options, avoid those.
 
@@ -238,7 +244,7 @@ where the drone rests until you fly on or take a fresh drone. `drone_model=0` un
 
 | Part | Folder | What it does |
 | --- | --- | --- |
-| `LarpFPV.dll` | `loader/` | Loaded by Larp from `mods`; links the Z-ROX mod into the game. |
+| `LarpFPV.dll` | `loader/` | Loaded by Larp or Vodka from `mods`; links the Z-ROX mod into the game. |
 | `larp_fpv.dll` | `mod/` | Z-ROX mod inside the game: collision probes, flight keys, overlay (OSD, props, video look), keeps the controls from the character, pedestrian reactions (`peds.rs`). |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`). |
 | `fpvhost.dll` | `fpvhost/` | Runs libfpv on its own thread (about 400 Hz), writes the game camera, plays sound, draws libfpv's settings window over the game (`ui.c`), owns LarpFPV's own options. |
@@ -265,7 +271,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and
    ```
 3. Overlay movie: `tools\build-movie.ps1`.
 4. Mod and loader: `cargo build --release` in `mod/` and in `loader/`.
-5. Release zip: `tools\package.ps1 -Version 0.7`.
+5. Release zip: `tools\package.ps1 -Version 0.8`.
 
 ## Credits
 
