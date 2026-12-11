@@ -809,9 +809,9 @@ static const char *const EXPO_NAMES[5] = {"Keep (Configurator)", "0", "0.20", "0
 static const int EXPO_SET[5] = {0, 0, 20, 40, 60};
 static const char *const PHYSICS_NAMES[5] = {"Classic", "V3", "V3, gravity x1.3", "V3, gravity x1.5", "V3, gravity x1.7"};
 static int g_battery_drain; /* larpfpv.ini battery_drain = 1: the pack empties, across restarts */
-/* larpfpv.ini radio_only_flying (default 1): once a radio has been connected, the drone listens to
- * it alone. The gamepad stays the character's: it neither flies nor flips the drone, and a radio
- * that drops out leaves the sticks resting rather than handing the drone to the gamepad. Without a
+/* larpfpv.ini radio_only_flying (default 1): while a radio is connected, the drone listens to it
+ * alone. The gamepad stays the character's: it neither flies nor flips the drone. A radio that
+ * drops out failsafes; once the drone has disarmed, the gamepad flies it (from disarmed). Without a
  * radio the gamepad flies as before. (The character never gets the gamepad during a flight:
  * pad_block.rs in the mod.) */
 static int g_radio_only = 1;
@@ -1439,7 +1439,7 @@ static void hold_disarmed(void) {
 /* Tells libfpv whether the gamepad may fly (g_radio_only). */
 static void apply_radio_only(void) {
     fpv_input_set_radio_only(g_radio_only);
-    logf_("gamepad while flying: %s", g_radio_only ? "ignored once a radio is connected" : "flies when no radio is set up");
+    logf_("gamepad while flying: %s", g_radio_only ? "ignored while a radio is connected" : "flies when no radio is set up");
 }
 
 /* Logs which device flies whenever it changes (libfpv logs each device it finds, with its guid). */
