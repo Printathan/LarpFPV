@@ -1,4 +1,4 @@
-LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.3.0 and Vodka 0.5.4
+LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.3.0 and Vodka 0.5.4 to 0.5.5
 
 INSTALL (close the game first; nothing in the game folder is changed)
 On Larp, any of these works:
@@ -28,6 +28,7 @@ CONTROLS
       to fly on from there; F3 flips it upright if it lies upside down)
       hold: a fresh drone in front of your character
   F3  flip the drone upright (can also go on a radio switch: F4 > Radio > Set up game controls)
+      hold, when no drone is flying: save an FPV spot on the map (see FPV SPOTS)
   F1  while flying: watch the drone from outside (the game's camera); F1 again for the
       drone's camera
   F4  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
@@ -41,6 +42,8 @@ CONTROLS
          channel is AUX1) and give the middle a mode in F4 > Import & CLI,
          e.g. "aux 6 2 1 1300 1700 0 0" then "save" for Horizon on AUX2's middle.
          Larp\mods\LarpFPV\fpvhost.log shows each device found and the switches while flying.
+         Radio only: once a radio has been connected, only the radio flies the drone and the
+         gamepad stays your character's (see RADIO AND GAMEPAD).
   F5 to F10 are Larp's and Vodka's own keys; the mod leaves them alone.
 
   Gamepad (Xbox / PlayStation, no setup):
@@ -53,6 +56,23 @@ CONTROLS
 
   While flying, your controller, mouse and keyboard fly only the drone. Start or Esc pauses
   the game as usual: the drone pauses too and the controls go back to the game's menu.
+
+RADIO AND GAMEPAD
+  Play with the gamepad, fly with the radio. F4 > Fly > "Gamepad while flying" is
+  "Ignored (radio only)" by default: once a radio has been connected since the game started,
+  the drone listens only to the radio, and the gamepad's sticks and buttons do nothing to it.
+  If the radio drops out mid-flight, the drone failsafes and the gamepad does not take over.
+  With no radio connected, the gamepad flies as before. Pick "Flies if no radio is set up"
+  (or radio_only_flying=0 under [settings] in Larp\mods\LarpFPV\larpfpv.ini) for the old
+  behaviour.
+
+FPV SPOTS
+  Good places to fly, as named markers on the game's map with the drone race icon. Hold F3
+  (when no drone is flying) to save a spot where your character stands, or, on the pause
+  map, at your map waypoint. Hold F3 within 25 m of a spot to remove it. Spots are kept in
+  Larp\mods\LarpFPV\spots.txt, one per line (x y z name); edits there show within a few
+  seconds. The spots aren't listed in the map legend; pick Drone Races there to hide most
+  other markers and see your spots easily. spots = false in larp_fpv.toml hides them.
 
 PROPS IN VIEW
   The camera shows the drone's own props, spinning at each motor's speed. On by default;

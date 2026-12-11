@@ -10,7 +10,7 @@ motor sound, and the drone's props in view like on a real quad. People on the st
 step out of its way, and get hurt if you hit them. Cars and buses knock it around, and you can land on
 one and ride along.
 
-**Tested with:** Larp 1.2.4 + 1.3.0 and Vodka 0.5.4.
+**Tested with:** Larp 1.2.4 + 1.3.0 and Vodka 0.5.4 + 0.5.5.
 
 ## Install
 
@@ -200,7 +200,7 @@ comment in `env.ps1`).
    ```
 3. **Overlay movie:** `tools\build-movie.ps1`
 4. **Mod and loader:** `cargo build --release` in `mod/` and in `loader/`
-5. **Release zip:** `tools\package.ps1 -Version 0.8`
+5. **Release zip:** `tools\package.ps1 -Version 0.8.5`
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 
