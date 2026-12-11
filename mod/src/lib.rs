@@ -557,9 +557,10 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         f.next_report = now + 5000;
         zrox::log!("larp-fpv: drone flags {:#x}", b.flags());
         zrox::log!(
-            "larp-fpv: {}s: drone at ({:.1}, {:.1}, {:.1}) {:.0} km/h armed {} camera writes {}; {} surfaces, water {:?}, {:.0} probe rounds/s",
+            "larp-fpv: {}s: drone at ({:.1}, {:.1}, {:.1}) {:.0} km/h armed {} camera writes {}; {} surfaces, water {:?}, {:.0} probe rounds/s; character {:.0} m away",
             (now - f.started) / 1000, drone.x, drone.y, drone.z, b.speed_kmh(), b.armed(), b.writes(),
-            planes.len(), water, f.probes as f32 / secs.max(1.0)
+            planes.len(), water, f.probes as f32 / secs.max(1.0),
+            player.as_ref().and_then(|p| p.position().ok()).map_or(-1.0, |p| p.distance(drone))
         );
         f.probes = 0;
     }
