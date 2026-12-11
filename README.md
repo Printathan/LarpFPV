@@ -32,6 +32,7 @@ To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 | **F2** | Start flying. Tap again to park the drone and go back to your character, and again to fly on. |
 | **F2 (hold)** | A fresh drone on the ground in front of you |
 | **F3** | Flip the drone upright |
+| **F3 (hold, not flying)** | Save an FPV spot on the map where you stand (on the pause map: at your waypoint). Hold near a spot to remove it. Spots are kept in `mods\LarpFPV\spots.txt`. |
 | **F1** | Switch to the standard game camera while the drone is active; F1 again for the FPV camera |
 | **F4** | Settings (radio setup, rates, tuning, OSD, quad choice, camera, sound) |
 
