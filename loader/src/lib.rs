@@ -26,8 +26,8 @@ use windows_sys::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GetModuleFileNameW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH,
 };
 use windows_sys::Win32::System::Memory::{
-    VirtualAlloc, VirtualProtect, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_FREE, MEM_RESERVE,
-    PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS,
+    VirtualAlloc, VirtualProtect, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_FREE, MEM_IMAGE,
+    MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS,
 };
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::{
@@ -216,23 +216,32 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
     b.get(o..o + 4).map_or(0, |s| u32::from_le_bytes(s.try_into().unwrap()))
 }
 
-/// The game image: a region starting with this build's PE headers.
-fn find_image(timestamp: u32, size_of_image: u32) -> Option<usize> {
+/// Whether the region at `base` starts with this build's PE headers.
+fn has_headers(base: usize, timestamp: u32, size_of_image: u32) -> bool {
+    let Some(h) = read(base, 0x400) else { return false };
+    let nt = u32_at(&h, 0x3C) as usize;
+    h.starts_with(b"MZ")
+        && h.get(nt..nt + 4) == Some(b"PE\0\0".as_slice())
+        && u32_at(&h, nt + 8) == timestamp
+        && u32_at(&h, nt + 24 + 56) == size_of_image
+}
+
+/// The game image: a region starting with this build's PE headers. A mapped image (`MEM_IMAGE`, what
+/// Larp and Vodka make with `LoadLibraryExW`) wins over any other match: the process also holds plain
+/// copies of the game file in its heaps (our own read of the exe, and other mods', such as
+/// Menyoo-dx12's), which carry the same headers but not the game's code at its addresses, and are
+/// freed and reused soon after. Returns the base and whether it is a mapped image.
+fn find_image(timestamp: u32, size_of_image: u32) -> Option<(usize, bool)> {
     let mut at = 0usize;
+    let mut copy = None;
     while let Some(m) = query(at) {
         let base = m.BaseAddress as usize;
         let readable = m.State == MEM_COMMIT && m.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0 && m.Protect != 0;
-        if readable && m.AllocationBase as usize == base && m.RegionSize >= 0x1000 {
-            if let Some(h) = read(base, 0x400) {
-                let nt = u32_at(&h, 0x3C) as usize;
-                if h.starts_with(b"MZ")
-                    && h.get(nt..nt + 4) == Some(b"PE\0\0".as_slice())
-                    && u32_at(&h, nt + 8) == timestamp
-                    && u32_at(&h, nt + 24 + 56) == size_of_image
-                {
-                    return Some(base);
-                }
+        if readable && m.AllocationBase as usize == base && m.RegionSize >= 0x1000 && has_headers(base, timestamp, size_of_image) {
+            if m.Type == MEM_IMAGE {
+                return Some((base, true));
             }
+            copy.get_or_insert(base);
         }
         let next = base.wrapping_add(m.RegionSize);
         if next <= at {
@@ -240,14 +249,31 @@ fn find_image(timestamp: u32, size_of_image: u32) -> Option<usize> {
         }
         at = next;
     }
-    None
+    copy.map(|b| (b, false))
 }
 
+/// Waits for the mapped game image. A match that is not a mapped image is only taken if no mapped
+/// image appears within a minute of first seeing it (a translator that maps the game by hand).
 fn wait_for_image(timestamp: u32, size_of_image: u32, limit: Duration) -> Option<usize> {
     let until = Instant::now() + limit;
+    let mut copy_since: Option<(usize, Instant)> = None;
     loop {
-        if let Some(b) = find_image(timestamp, size_of_image) {
-            return Some(b);
+        match find_image(timestamp, size_of_image) {
+            Some((b, true)) => return Some(b),
+            Some((b, false)) => {
+                let (seen, since) = *copy_since.get_or_insert_with(|| {
+                    log!("a copy of the game file at {b:#x} is not a mapped image; waiting for the mapped one");
+                    (b, Instant::now())
+                });
+                if seen == b && since.elapsed() > Duration::from_secs(60) {
+                    log!("no mapped game image appeared; using the copy at {b:#x}");
+                    return Some(b);
+                }
+                if seen != b {
+                    copy_since = Some((b, Instant::now()));
+                }
+            }
+            None => {}
         }
         if Instant::now() > until {
             return None;
@@ -263,6 +289,11 @@ fn wait_for_code(base: usize, link: &Link, limit: Duration) -> Result<(), String
     loop {
         if read(site, link.hook_old.len()).is_some_and(|b| b == link.hook_old) {
             return Ok(());
+        }
+        if !has_headers(base, SUPPORTED.timestamp, SUPPORTED.size_of_image) {
+            return Err(format!(
+                "the game image at {base:#x} went away before its code was in place (it was a copy, not the game); nothing was changed"
+            ));
         }
         if Instant::now() > until {
             let now = read(site, link.hook_old.len());
