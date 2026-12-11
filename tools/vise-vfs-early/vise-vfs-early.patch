@@ -1,0 +1,221 @@
+diff -ruN a/plugins/vise-vfs/src/plugin_entry.cpp b/plugins/vise-vfs/src/plugin_entry.cpp
+--- a/plugins/vise-vfs/src/plugin_entry.cpp
++++ b/plugins/vise-vfs/src/plugin_entry.cpp
+@@ -17,12 +17,14 @@
+ #endif
+ 
+ #include <atomic>
++#include <chrono>
+ #include <cstdint>
+ #include <cstdio>
+ #include <filesystem>
+ #include <memory>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ #include <unordered_set>
+ 
+ namespace {
+@@ -121,6 +123,7 @@
+     std::string last_l1_stats_label{};
+     std::string last_l2_stats_label{};
+     std::atomic<bool> menu_stats_dirty{false};
++    std::atomic<bool> early_active{false};  // early-hook thread owns stream hook install while true
+ };
+ 
+ std::unique_ptr<VfsRuntime> g_rt;
+@@ -686,7 +689,8 @@
+     }
+ 
+     // Retry deferred Layer 2 stream hook attachment only when mods/stream/ assets exist
+-    if (!rt->stream_hook.installed() && !rt->stream_hook_permanently_failed &&
++    if (!rt->early_active.load(std::memory_order_acquire) &&
++        !rt->stream_hook.installed() && !rt->stream_hook_permanently_failed &&
+         rt->stream_index.size() > 0u &&
+         tick <= 1800u && (tick % 30u) == 0u) {
+         try_install_stream_hook(*rt, false);
+@@ -792,7 +796,25 @@
+                     "[vise-vfs] standby: 0 loose overrides (fiDevice hook stays unpatched for zero I/O overhead until Rescan)");
+         }
+         if (stream_stats.file_count > 0u) {
++            rt->stream_hook.register_addons_at_next_mount();  // fork: addon/ entries at the first mount after install
+             try_install_stream_hook(*rt, true);
++            // fork: poll from our own thread so the hook is in before the game mounts and loads its
++            // archives (the tick only starts with the game's scripts, after the type files are loaded)
++            if (!rt->stream_hook.installed() && !rt->stream_hook_permanently_failed) {
++                rt->early_active.store(true, std::memory_order_release);
++                std::thread([r = rt.get()] {
++                    const auto t0 = std::chrono::steady_clock::now();
++                    for (int i = 0; i < 300000 && !r->stream_hook.installed() && !r->stream_hook_permanently_failed; ++i) {
++                        try_install_stream_hook(*r, false);
++                        if (!r->stream_hook.installed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
++                    }
++                    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                        std::chrono::steady_clock::now() - t0).count();
++                    log_msg(r->host, VISE_LOG_INFO, "[vise-vfs] early stream hook thread done after " +
++                            std::to_string(ms) + " ms, installed=" + (r->stream_hook.installed() ? "1" : "0"));
++                    r->early_active.store(false, std::memory_order_release);
++                }).detach();
++            }
+         } else {
+             log_msg(rt->host, VISE_LOG_INFO,
+                     "[vise-vfs] standby: 0 stream assets (RawStreamer hook stays unpatched until Rescan)");
+diff -ruN a/plugins/vise-vfs/src/stream_hook.cpp b/plugins/vise-vfs/src/stream_hook.cpp
+--- a/plugins/vise-vfs/src/stream_hook.cpp
++++ b/plugins/vise-vfs/src/stream_hook.cpp
+@@ -130,6 +130,8 @@
+     StreamIndex* index = nullptr;
+     StreamLogFn log_fn = nullptr;
+     void* log_user = nullptr;
++    StreamHook* owner = nullptr;              // fork
++    std::atomic<bool> early_addons{false};    // fork
+ };
+ 
+ StreamHookState g_stream_hook{};
+@@ -616,6 +618,15 @@
+ 
+     InFlightGuard guard(g_stream_hook.in_flight);
+ 
++    // fork: one thread claims the flag, so add-ons are registered once and never nested in this call
++    if (g_stream_hook.installed.load(std::memory_order_acquire) && g_stream_hook.owner != nullptr &&
++        g_stream_hook.early_addons.exchange(false, std::memory_order_acq_rel)) {
++        const auto s = g_stream_hook.owner->sync_pending_on_main_thread(g_stream_hook.index, nullptr, nullptr, true);
++        if (s.not_ready > 0u) {
++            g_stream_hook.early_addons.store(true, std::memory_order_release);
++        }
++    }
++
+     uint32_t effective_handle = handle;
+     bool intercepted = false;
+     std::size_t matched_entry_idx = 0u;
+@@ -779,6 +790,7 @@
+     g_stream_hook.index = index;
+     g_stream_hook.log_fn = log_fn;
+     g_stream_hook.log_user = log_user;
++    g_stream_hook.owner = this;
+ 
+     // Pre-bind all scanned mods/stream/ files into RawStreamer before arming the hook
+     std::size_t bind_failures = 0u;
+@@ -827,12 +839,14 @@
+ 
+ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
+                                                           StreamLogFn log_fn,
+-                                                          void* log_user) noexcept {
++                                                          void* log_user,
++                                                          bool early_addons_only) noexcept {
+     StreamSyncSummary summary{};
+ #if !VISE_VFS_STREAM_WIN64
+     (void)index;
+     (void)log_fn;
+     (void)log_user;
++    (void)early_addons_only;
+     return summary;
+ #else
+     if (!g_stream_hook.installed.load(std::memory_order_acquire) ||
+@@ -860,6 +874,9 @@
+                 entry.file_type_id >= kInvalidFileTypeId) {
+                 continue;
+             }
++            if (early_addons_only && !is_early_addon_path(entry.local_utf8_path)) {
++                continue;
++            }
+ 
+             uint32_t local_idx = kInvalidLocalSlot;
+             uint32_t str_index = kInvalidStrIndex;
+@@ -872,6 +889,7 @@
+                     &local_idx,
+                     &str_index)) {
+                 // Streaming module not initialized yet; keep BoundToRaw to retry on a later tick
++                ++summary.not_ready;
+                 continue;
+             }
+ 
+@@ -884,6 +902,9 @@
+             }
+ 
+             const StreamSyncPlan plan = plan_stream_sync(local_idx, str_index, loaded);
++            if (early_addons_only && plan.action != StreamSyncAction::RegisterAddon) {
++                continue;  // fork: an addon/ file that names a stock slot is left to the tick sync
++            }
+ 
+             if (plan.action == StreamSyncAction::RegisterAddon) {
+                 uint32_t new_str_index = kInvalidStrIndex;
+@@ -964,6 +985,12 @@
+ #endif
+ }
+ 
++void StreamHook::register_addons_at_next_mount() noexcept {
++#if VISE_VFS_STREAM_WIN64
++    g_stream_hook.early_addons.store(true, std::memory_order_release);
++#endif
++}
++
+ void StreamHook::uninstall() noexcept {
+ #if VISE_VFS_STREAM_WIN64
+     if (!g_stream_hook.installed.exchange(false, std::memory_order_acq_rel)) {
+diff -ruN a/plugins/vise-vfs/src/stream_hook.hpp b/plugins/vise-vfs/src/stream_hook.hpp
+--- a/plugins/vise-vfs/src/stream_hook.hpp
++++ b/plugins/vise-vfs/src/stream_hook.hpp
+@@ -48,7 +48,12 @@
+     // assets without risking the 0x0258E3B2 int3 assertion.
+     StreamSyncSummary sync_pending_on_main_thread(StreamIndex* index,
+                                                   StreamLogFn log_fn = nullptr,
+-                                                  void* log_user = nullptr) noexcept;
++                                                  void* log_user = nullptr,
++                                                  bool early_addons_only = false) noexcept;
++
++    // fork: register `addon/` entries (is_early_addon_path) inside the next RegisterStreamingFile call,
++    // on the game's own mount thread; retried on later calls until their streaming module exists.
++    void register_addons_at_next_mount() noexcept;
+ 
+     void uninstall() noexcept;
+ 
+diff -ruN a/plugins/vise-vfs/src/stream_index.hpp b/plugins/vise-vfs/src/stream_index.hpp
+--- a/plugins/vise-vfs/src/stream_index.hpp
++++ b/plugins/vise-vfs/src/stream_index.hpp
+@@ -290,6 +290,20 @@
+ // Validates a relative filesystem path inside `mods/stream/` and extracts
+ // lowercase ASCII `out_stem` and `out_ext` (without leading dot).
+ // Rejects `..` traversal, control characters, empty stems, and extensionless files.
++// fork: a file whose parent directory is named `addon` is a brand-new asset; it is registered
++// at the first archive mount after the stream hook installs, before stock type files are read.
++[[nodiscard]] inline bool is_early_addon_path(std::string_view path) {
++    std::string p = stream_detail::to_lower_ascii(path);
++    std::replace(p.begin(), p.end(), '/', '\\');
++    const std::size_t leaf = p.rfind('\\');
++    if (leaf == std::string::npos || leaf == 0u) {
++        return false;
++    }
++    const std::size_t sep = p.rfind('\\', leaf - 1u);
++    const std::size_t dir = (sep == std::string::npos) ? 0u : sep + 1u;
++    return p.compare(dir, leaf - dir, "addon") == 0;
++}
++
+ [[nodiscard]] inline bool parse_stream_relative_path(const std::filesystem::path& rel_path,
+                                                      std::string& out_stem,
+                                                      std::string& out_ext) {
+@@ -917,6 +931,7 @@
+     std::size_t late_replacements = 0u;
+     std::size_t skipped_loaded = 0u;
+     std::size_t failures = 0u;
++    std::size_t not_ready = 0u;  // fork: entries whose streaming module did not exist yet
+ };
+ 
+ // Mockable abstraction over RAGE9 RawStreamer / fiCollection / strPackfileManager.
+diff -ruN a/plugins/vise-vfs/tests/vfs_tests.cpp b/plugins/vise-vfs/tests/vfs_tests.cpp
+--- a/plugins/vise-vfs/tests/vfs_tests.cpp
++++ b/plugins/vise-vfs/tests/vfs_tests.cpp
+@@ -334,6 +334,13 @@
+ }
+ 
+ void test_stream_index_scan_and_lookup() {
++    // fork: only a file whose parent directory is `addon` is registered early
++    check(vise_vfs::is_early_addon_path("Z:\\g\\mods/stream\\fpv_models\\Addon\\fpv_whoop_c.zdr") &&
++              vise_vfs::is_early_addon_path("mods/stream/x/addon/a.zdr") &&
++              !vise_vfs::is_early_addon_path("C:\\addon\\mods\\stream\\fpv_models\\am_shop_fixings.ztyp") &&
++              !vise_vfs::is_early_addon_path("mods/stream/myaddon/a.zdr") &&
++              !vise_vfs::is_early_addon_path("addon.zdr") && !vise_vfs::is_early_addon_path("\\a.zdr"),
++          "is_early_addon_path matches only an addon parent directory");
+     // Path parser & ignored file checks
+     std::string stem;
+     std::string ext;
