@@ -12,7 +12,7 @@
 spots = true
 # The marker's look: a BLIP_STYLE_... name from the game's data or a type hash ("0x..."), and a
 # style layered over it ("none" for no style). 0xBC12FBED is the game's drone race marker type, with
-# the drone race icon. The spots show on the map but aren't listed in its legend. Tip: pick Drone
+# the drone race icon, which shows once the save has discovered a Top Fun Drones location. The spots show on the map but aren't listed in its legend. Tip: pick Drone
 # Races in the legend to hide most other markers, which makes the spots easy to see. Some looks don't show on the map at all (a plain
 # BLIP_STYLE_LOCATION doesn't); BLIP_STYLE_FRIENDLY as the style is known to show.
 spots_blip = "0xBC12FBED"

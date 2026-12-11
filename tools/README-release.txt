@@ -67,7 +67,8 @@ RADIO AND GAMEPAD
   behaviour.
 
 FPV SPOTS
-  Good places to fly, as named markers on the game's map with the drone race icon. Hold F3
+  Good places to fly, as named markers on the game's map with the drone race icon. They show
+  once your save has discovered at least one Top Fun Drones location. Hold F3
   (when no drone is flying) to save a spot where your character stands, or, on the pause
   map, at your map waypoint. Hold F3 within 25 m of a spot to remove it. Spots are kept in
   Larp\mods\LarpFPV\spots.txt, one per line (x y z name); edits there show within a few
