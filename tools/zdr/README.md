@@ -37,6 +37,10 @@ commit these steps were tested with:
 The program is `target/release/vicerpf` (`vicerpf.exe` on Windows). Put it on your PATH, or set
 `VICERPF` to its full path. `make_typ.py` uses it to hash names.
 
+On Windows, building vicerpf also needs a C compiler, because one of its crates (`ring`) compiles C code and
+looks for `cl.exe`. Install the MSVC Build Tools, or point the build at clang-cl (for example llvm-mingw's clang
+used as `clang-cl`, with the Windows SDK headers).
+
 ## 2. Extract the donor and the type file from your game
 
 `GAME` is your game folder, the one with `game_scarlett_master.exe` and `levels.rpf`. vicerpf
