@@ -131,7 +131,7 @@ things that look like gaps are solid.
 | `peds_look_cooldown_ms` | `8000` | How often one person turns to look again |
 | `peds_close_pass` | `2.5` | Metres: a drone passing closer makes people step away |
 | `peds_close_pass_speed` | `3.0` | m/s: ...when passing at least this fast (or hovering at half the distance) |
-| `peds_walk_away` | `7.0` | Metres they walk away |
+| `peds_walk_away` | `7.0` | Metres they get away (they find a way around walls) |
 | `peds_walk_away_ms` | `6000` | How long before they go back to what they were doing |
 | `peds_walk_cooldown_ms` | `10000` | How long before the same person steps away again |
 | `peds_damage_scale` | `0.06` | Damage in % of health = scale × energy (J) ^ exponent |

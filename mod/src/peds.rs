@@ -125,8 +125,13 @@ struct Person {
     next_look: u64,
     next_walk: u64,
     next_hit: u64,
-    /// The step-away task, and when it is called off.
+    /// The step-away task and when it is called off.
     walking: Option<(Task, u64)>,
+    /// Where the person flees from (the drone when it started), for the distance that ends it.
+    flee_from: Vec3,
+    /// When the person was last seen to make headway, and where: someone stuck against something
+    /// is let go instead of being kept at it.
+    headway: (u64, Vec3),
     /// When the person may fall limp again after a whoop's hit (it was allowed before).
     restore_ragdoll: Option<u64>,
     /// The shove that waits for the person to fall, and when the fall was asked for.
@@ -278,6 +283,8 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     next_walk: 0,
                     next_hit: 0,
                     walking: None,
+                    flee_from: Vec3::ZERO,
+                    headway: (0, Vec3::ZERO),
                     restore_ragdoll: None,
                     knock: None,
                 });
@@ -342,6 +349,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
         }
 
         if s.people[i].walking.is_some() {
+            keep_going(game, s, i, pos, now);
             continue;
         }
         let dist = (gap + BODY_RADIUS).max(0.0);
@@ -373,9 +381,26 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
     }
 }
 
+/// Makes the person get away from the drone. The game's own flee task picks the way on the walkable
+/// ground (the navmesh), around walls and cars, instead of a straight line from where they stood
+/// that may end inside a wall. Ended in `keep_going` once they are `peds_walk_away` metres from
+/// where the drone was, after `peds_walk_away_ms`, or when they stop making headway. Without the
+/// flee command (another game build) they walk to a point away from the drone as before.
 #[allow(clippy::too_many_arguments)]
 fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, velocity: Vec3, speed: f32, now: u64) {
     let t = s.tuning;
+    let person = &mut s.people[i];
+    person.next_walk = now + t.walk_cooldown_ms;
+    person.next_look = now + t.walk_away_ms + 2000;
+    person.flee_from = drone;
+    person.headway = (now, pos);
+    match p.flee_from_point(drone) {
+        Ok(task) => {
+            person.walking = Some((task, now + t.walk_away_ms));
+            return;
+        }
+        Err(e) => zrox::log!("larp-fpv: ped {:#x}/{}: no flee task ({e:?}), walking away instead", person.address, person.slot),
+    }
     let mut away = Vec3::new(pos.x - drone.x, pos.y - drone.y, 0.0);
     if away.length() < 0.2 {
         // Right under it: off to the side of where it flies.
@@ -386,13 +411,36 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
     }
     let target = pos + away * (t.walk_away / away.length());
     let gait = if speed > 10.0 { Gait::Run } else { Gait::Walk };
-    let person = &mut s.people[i];
-    person.next_walk = now + t.walk_cooldown_ms;
-    person.next_look = now + t.walk_away_ms + 2000;
     if let Ok(task) = p.go_to(target, gait) {
         person.walking = Some((task, now + t.walk_away_ms));
     }
     let _ = game;
+}
+
+/// How far a person must get in `HEADWAY_MS` to count as getting somewhere (m).
+const HEADWAY_M: f32 = 0.5;
+const HEADWAY_MS: u64 = 1500;
+
+/// While a person gets away: ends it once they are far enough from where the drone was, and lets
+/// go of someone who has not moved for a while (pressed against a wall or cornered), so nobody
+/// keeps running into the same wall.
+fn keep_going(game: &Game<'_>, s: &mut State, i: usize, pos: Vec3, now: u64) {
+    let t = s.tuning;
+    let person = &mut s.people[i];
+    let Some((task, _)) = person.walking else { return };
+    let flat = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
+    let far = flat(pos - person.flee_from).length() >= t.walk_away;
+    if flat(pos - person.headway.1).length() >= HEADWAY_M {
+        person.headway = (now, pos);
+    }
+    let stuck = now.saturating_sub(person.headway.0) >= HEADWAY_MS;
+    if far || stuck {
+        task.cancel(game);
+        person.walking = None;
+        if stuck {
+            zrox::log!("larp-fpv: ped {:#x}/{} stopped getting away (no headway in {} ms)", person.address, person.slot, HEADWAY_MS);
+        }
+    }
 }
 
 /// Calls off step-away tasks that are done, lets people fall limp again, gives the shove to people
