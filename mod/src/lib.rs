@@ -730,8 +730,9 @@ fn detonate(game: &Game<'_>, blast: Vec3, incoming: Vec3) {
         m.remove();
     }
     *home() = None;
+    let mut released = true;
     if let Ok(b) = bridge::get() {
-        b.detach_camera();
+        released = b.detach_camera();
         b.set_pilot(None);
         b.set_view(false);
         b.despawn();
@@ -741,7 +742,9 @@ fn detonate(game: &Game<'_>, blast: Vec3, incoming: Vec3) {
         camera_guard::release();
         let _ = game.stop_rendering_cameras(0);
     }
-    if f.camera.exists() {
+    if !released {
+        zrox::log!("larp-fpv: fpvhost was still writing the camera; leaving it alive rather than destroying it under a write");
+    } else if f.camera.exists() {
         f.camera.destroy();
     }
     zrox::log!("larp-fpv: war mode: the drone exploded after {}s of flight", (game.now_ms() - f.started) / 1000);
@@ -764,15 +767,18 @@ fn end_flight(game: &Game<'_>, reason: &str) -> bool {
         m.set_hidden(game, false);
         *parked_model() = Some(m);
     }
+    let mut released = true;
     if let Ok(b) = bridge::get() {
-        b.detach_camera();
+        released = b.detach_camera();
         b.set_pilot(None);
         b.set_view(false);
     }
     listener::set_player(None);
     let blocked = camera_guard::release();
     let _ = game.stop_rendering_cameras(0);
-    if f.camera.exists() {
+    if !released {
+        zrox::log!("larp-fpv: fpvhost was still writing the camera; leaving it alive rather than destroying it under a write");
+    } else if f.camera.exists() {
         f.camera.destroy();
     }
     zrox::log!(

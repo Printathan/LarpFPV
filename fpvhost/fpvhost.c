@@ -628,11 +628,21 @@ static int finite3(const float v[3]) {
     return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
 }
 
-/* Writes the drone camera into the game's camera object, unless the mod has let go of it. */
-static void write_camera(const fpv_camera *c, uintptr_t expected_vtable) {
+/* Writes the drone camera into the game's camera object, unless the mod has let go of it. Every
+ * read of the object, its vtable too, happens while `writing` is 1: the mod waits for 0 before it
+ * lets the game destroy the camera. */
+static void write_camera(const fpv_camera *c) {
+    static uintptr_t vtable, vtable_for;
     InterlockedExchange(&g_bridge.writing, 1);
     uintptr_t cam = (uintptr_t)InterlockedCompareExchange64((volatile LONG64 *)&g_bridge.camera, 0, 0);
-    if (cam && *(volatile uintptr_t *)cam == expected_vtable && finite3(c->position) && finite3(c->forward)) {
+    int changed = cam != vtable_for;
+    if (changed) {
+        /* Remember what the object is, so a camera the game reused for something else is never
+         * written. */
+        vtable_for = cam;
+        vtable = cam ? *(volatile uintptr_t *)cam : 0;
+    }
+    if (cam && *(volatile uintptr_t *)cam == vtable && finite3(c->position) && finite3(c->forward)) {
         store_row(cam, CAM_RIGHT, c->right);
         store_row(cam, CAM_FORWARD, c->forward);
         store_row(cam, CAM_UP, c->up);
@@ -644,6 +654,7 @@ static void write_camera(const fpv_camera *c, uintptr_t expected_vtable) {
         InterlockedIncrement(&g_bridge.writes);
     }
     InterlockedExchange(&g_bridge.writing, 0);
+    if (changed) logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
 }
 
 /* Motor sound: libfpv mixes it; we play it through waveOut, 48 kHz stereo float, in 10 ms
@@ -2062,8 +2073,6 @@ static DWORD WINAPI host_thread(void *arg) {
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&last);
     static fpv_frame frame;
-    uintptr_t vtable = 0;
-    int64_t vtable_for = 0;
     uint32_t ticks = 0, idle_ticks = 0;
     LONGLONG next_due = last.QuadPart; /* QPC time of the next pass while flying */
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for ShellExecute */
@@ -2139,14 +2148,6 @@ static DWORD WINAPI host_thread(void *arg) {
             if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK &&
                 !(frame.position[0] == 0.0f && frame.position[1] == 0.0f && frame.position[2] == 0.0f)) {
                 apply_water(&frame, dt);
-                int64_t cam = g_bridge.camera;
-                if (cam != vtable_for) {
-                    /* Remember what the object is, so a camera the game reused for something
-                     * else is never written. */
-                    vtable_for = cam;
-                    vtable = cam ? *(volatile uintptr_t *)(uintptr_t)cam : 0;
-                    logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
-                }
                 update_riding_grip(&frame);
                 tilt_camera(&frame, &frame.camera);
                 /* The props are drawn from where the lens sits on the frame, before clear_camera
@@ -2155,7 +2156,7 @@ static DWORD WINAPI host_thread(void *arg) {
                  * view. The frame is rigid, so the props stay where they are in the picture. */
                 fpv_camera on_frame = frame.camera;
                 clear_camera(frame.camera.position);
-                write_camera(&frame.camera, vtable);
+                write_camera(&frame.camera);
                 publish_osd(&frame);
                 publish_signal(&frame);
                 publish_props(&frame, &on_frame);
