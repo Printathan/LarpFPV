@@ -185,7 +185,7 @@ fn register(module: &mut Mod) {
     spots::configure(module);
     war::configure(module);
     module.on_unload(|game| {
-        war::end(game);
+        war::unload(game);
         gear::unload();
         spots::unload(game);
         // Nothing of ours outlives the mod: the game's sound back to the camera, the drone props gone.

@@ -5,13 +5,35 @@
 //! The hit comes from the world probes (world.rs): a vehicle or person within reach of the drone,
 //! met fast enough, or met just as the drone was knocked off its path (a fast drone bounces off
 //! between two ticks). Landing gently on a car or hovering beside someone does nothing.
+//!
+//! Animals are left out: hitting one sets nothing off, and the animals around a blast are kept
+//! from its damage, fire and knock-down for a few seconds. A person has hands (the PH_R_Hand or
+//! PH_L_Hand prop bone, as the pilot gear uses); the game's animals don't.
 
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
 use zrox::query::Hits;
-use zrox::{Camera, Game, Mod, Rotation, Vec3};
+use zrox::{Camera, DamageType, EntityKind, Game, Mod, Rotation, ScriptHandle, Vec3};
 
+use crate::gear;
 use crate::world::{self, Contact};
+
+/// joaat32 of PH_L_Hand (PH_R_Hand is gear::PH_R_HAND).
+const PH_L_HAND: u32 = 0x3331_f5d7;
+/// Animals this close to a blast are kept from it...
+const SHIELD_RADIUS_M: f32 = 30.0;
+/// ...for this long (the fireball, burning bits and the shock wave are over by then).
+const SHIELD_MS: u64 = 10_000;
+
+/// An animal kept from a blast, with what to give back afterwards.
+struct Shielded {
+    address: usize,
+    slot: u32,
+    explosion: f32,
+    fire: f32,
+    ragdoll: bool,
+}
 
 /// `[mod]` settings `war_*` in larp_fpv.toml.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +74,11 @@ struct State {
     /// The drone at the last tick: velocity, the contact found then, the clock.
     last: Option<(Vec3, Option<Contact>, u64)>,
     cinematic: Option<Cinematic>,
+    /// Animals kept from the last blasts, and until when.
+    shielded: Vec<Shielded>,
+    shield_until: u64,
+    /// The last animal the drone met (logged once).
+    last_animal: usize,
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -65,6 +92,9 @@ fn state() -> &'static mut State {
         tuning: Tuning { kind: 0, min_speed: 3.0, camera_ms: 3000 },
         last: None,
         cinematic: None,
+        shielded: Vec::new(),
+        shield_until: 0,
+        last_animal: 0,
     })
 }
 
@@ -124,6 +154,14 @@ pub fn hit(game: &Game<'_>, velocity: Vec3, armed: bool) -> Option<(Vec3, Vec3, 
     let touching = contact.filter(|c| c.distance <= CONTACT_M);
     let knocked_into = last_contact.filter(|c| knocked && c.distance <= reach_last);
     let c = touching.or(knocked_into)?;
+    // An animal: nothing goes off.
+    if !c.vehicle && c.handle.is_some_and(|h| is_human(game, h) == Some(false)) {
+        if s.last_animal != c.address {
+            s.last_animal = c.address;
+            zrox::log!("larp-fpv: war mode: the drone met an animal ({:#x}); no explosion", c.address);
+        }
+        return None;
+    }
     let speed = (incoming - c.velocity).length();
     if speed < s.tuning.min_speed {
         return None;
@@ -144,6 +182,7 @@ pub fn detonate(game: &Game<'_>, at: Vec3, incoming: Vec3) {
     let s = state();
     s.last = None;
     let t = s.tuning;
+    shield_animals(game, s, at);
     match game.add_explosion(at, t.kind, 1.0, true, false, 1.0) {
         Ok(()) => zrox::log!("larp-fpv: war mode: explosion (kind {}) at ({:.1}, {:.1}, {:.1})", t.kind, at.x, at.y, at.z),
         Err(e) => zrox::log!("larp-fpv: war mode: no explosion: {e}"),
@@ -193,12 +232,72 @@ pub fn cinematic() -> bool {
     state().cinematic.is_some()
 }
 
+/// Whether a ped is a person (has hands); None if the bone lookup isn't available.
+fn is_human(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+    let right = gear::bone_index(game, h, gear::PH_R_HAND)?;
+    Some(right >= 0 || gear::bone_index(game, h, PH_L_HAND).is_some_and(|b| b >= 0))
+}
+
+/// Keeps the animals around a blast at `at` from its damage, its fire and being knocked down.
+fn shield_animals(game: &Game<'_>, s: &mut State, at: Vec3) {
+    let Ok(near) = game.entities_near(EntityKind::Ped, at, SHIELD_RADIUS_M) else { return };
+    let player = game.player().ok().map(|p| p.entity().address());
+    let mut count = 0;
+    for e in near {
+        if Some(e.address()) == player || s.shielded.iter().any(|a| a.address == e.address() && a.slot == e.slot()) {
+            continue;
+        }
+        let Some(p) = e.as_ped() else { continue };
+        let Ok(h) = p.handle() else { continue };
+        if is_human(game, h) != Some(false) {
+            continue;
+        }
+        let explosion = p.damage_multiplier(DamageType::EXPLOSION).unwrap_or(1.0);
+        let fire = p.damage_multiplier(DamageType::FIRE).unwrap_or(1.0);
+        let ragdoll = p.can_ragdoll().unwrap_or(true);
+        let _ = p.set_proof(DamageType::EXPLOSION, true);
+        let _ = p.set_proof(DamageType::FIRE, true);
+        let _ = p.set_can_ragdoll(false);
+        s.shielded.push(Shielded { address: e.address(), slot: e.slot(), explosion, fire, ragdoll });
+        count += 1;
+    }
+    s.shield_until = game.now_ms() + SHIELD_MS;
+    if count > 0 {
+        zrox::log!("larp-fpv: war mode: {count} animal(s) within {SHIELD_RADIUS_M:.0} m kept from the blast");
+    }
+}
+
+/// Gives the shielded animals their own damage and fall settings back.
+fn unshield(game: &Game<'_>, s: &mut State) {
+    if s.shielded.is_empty() {
+        return;
+    }
+    let peds = game.peds();
+    for a in s.shielded.drain(..) {
+        if let Some(p) = peds.iter().find(|p| p.address() == a.address && p.slot() == a.slot) {
+            let _ = p.set_damage_multiplier(DamageType::EXPLOSION, a.explosion);
+            let _ = p.set_damage_multiplier(DamageType::FIRE, a.fire);
+            let _ = p.set_can_ragdoll(a.ragdoll);
+        }
+    }
+    zrox::log!("larp-fpv: war mode: animals back to normal");
+}
+
+/// The mod unloads: the camera back, the animals as they were.
+pub fn unload(game: &Game<'_>) {
+    end(game);
+    unshield(game, state());
+}
+
 /// Each tick: drifts the cinematic camera around the blast, and gives the view back to the
-/// character when its time is up.
+/// character when its time is up; gives shielded animals back to the game once the blast is over.
 pub fn tick(game: &Game<'_>) {
     let s = state();
-    let Some(c) = s.cinematic.as_mut() else { return };
     let now = game.now_ms();
+    if !s.shielded.is_empty() && now >= s.shield_until {
+        unshield(game, s);
+    }
+    let Some(c) = s.cinematic.as_mut() else { return };
     let elapsed = now.saturating_sub(c.started);
     if elapsed >= s.tuning.camera_ms || !c.camera.exists() {
         end(game);

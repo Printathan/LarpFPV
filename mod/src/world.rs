@@ -8,7 +8,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use zrox::query::{Hits, RayHit};
-use zrox::{Entity, EntityKind, Game, Vec3};
+use zrox::{Entity, EntityKind, Game, ScriptHandle, Vec3};
 use zrox_rt::math::heading_of;
 
 use crate::bridge::{Plane, MAX_PLANES};
@@ -136,6 +136,8 @@ pub struct Contact {
     pub velocity: Vec3,
     pub vehicle: bool,
     pub address: usize,
+    /// For a person: their script handle (war.rs tells people from animals with it).
+    pub handle: Option<ScriptHandle>,
 }
 
 struct ContactSlot(UnsafeCell<Option<Contact>>);
@@ -164,6 +166,7 @@ fn note_contact(best: &mut Option<Contact>, hit: &RayHit<'_>, dist: f32) {
         velocity: e.velocity().unwrap_or(Vec3::ZERO),
         vehicle,
         address: e.address(),
+        handle: if vehicle { None } else { e.handle().ok() },
     });
 }
 
