@@ -466,7 +466,7 @@ impl Bridge {
         None
     }
 
-    /// The props to draw, if the host has them (the option on and a drone flying).
+    /// Frame geometry for the reflection prop and optional in-view blades.
     pub fn props(&self) -> Option<Props> {
         for _ in 0..8 {
             let s1 = self.props_seq.load(Ordering::Acquire);

@@ -69,8 +69,6 @@ class Overlay extends Sprite {
 	var pRpm:Array<Float> = [0, 0, 0, 0];
 	var pDir:Array<Float> = [1, -1, -1, 1];
 	var pPhase:Array<Float> = [0.0, 0.0, 0.0, 0.0];
-	// where the blades seem to be in the blur: a real camera's shutter catches them slowly creeping
-	var pGhost:Array<Float> = [0.0, 0.0, 0.0, 0.0];
 	var pPosed = false;
 	var propErr = "";
 	public var diag = "";
@@ -88,6 +86,7 @@ class Overlay extends Sprite {
 	var sigCount = 0;
 	var sigPic = 0;
 	var sigRoll = 0.0;
+	var fieldParity = 0;
 	var veil:Shape;
 
 	// The menu.
@@ -289,7 +288,7 @@ class Overlay extends Sprite {
 
 	static inline var NEAR = 0.004;
 	static inline var TWO_PI = 6.283185307179586;
-	// Below this rpm the blades show one by one; above BLUR_RPM only the spinning disc's blur.
+	// Crossfade from sharp blades to the exposure-integrated disc and residual streaks.
 	static inline var BLADE_RPM = 300.0;
 	static inline var BLUR_RPM = 2400.0;
 
@@ -457,6 +456,16 @@ class Overlay extends Sprite {
 		g.beginFill(0x1E1E22, 1.0);
 		wall(g, m, rb, top, bottom, 20, true);
 		g.endFill();
+		g.beginFill(0x515961, 0.95);
+		wall(g,m,rb,top,top-pR*0.024,24,true);
+		wall(g,m,rb,bottom+pR*0.037,bottom+pR*0.021,24,true);
+		g.endFill();
+		g.beginFill(0x080A0F);
+		wall(g,m,rb,top-pR*0.17,top-pR*0.22,24,true);
+		g.endFill();
+		g.beginFill(0xAF653C,0.8);
+		wall(g,m,rb,top-pR*0.188,top-pR*0.207,24,true);
+		g.endFill();
 		var tx = pHub[m * 3] + top * pAx[6], ty = pHub[m * 3 + 1] + top * pAx[7], tz = pHub[m * 3 + 2] + top * pAx[8];
 		if (tx * pAx[6] + ty * pAx[7] + tz * pAx[8] < 0) {
 			g.beginFill(0x34343A, 1.0);
@@ -471,54 +480,68 @@ class Overlay extends Sprite {
 		g.beginFill(front ? 0x141417 : 0x26262B, 1.0);
 		wall(g, m, pR * 1.12, pR * 0.2, -pR * 0.45, 36, front);
 		g.endFill();
+		g.beginFill(front ? 0x51575E : 0x353B43, 0.9);
+		wall(g,m,pR*1.12,pR*0.2,pR*0.164,36,front);
+		g.endFill();
 	}
 
-	/** The prop, flat in its disc: its blades while it turns slowly, a see-through blur once it
-		spins (darkest near the hub, fading out at the rim), and the nut. */
+	// Root to tip: swept, tapered polycarbonate with a raised leading edge.
+	static var station = [0.13, 0.23, 0.38, 0.56, 0.73, 0.86, 0.95, 0.99, 1.0];
+	static var chord = [0.32, 0.31, 0.255, 0.198, 0.16, 0.128, 0.09, 0.052, 0.0];
+
+	function bladeEdge(m:Int, phase:Float, i:Int, edge:Float) {
+		var r = station[i], d = pDir[m];
+		var a = phase + d * (edge * chord[i] - 0.11*r - 0.32*r*r*r);
+		var lift = edge * chord[i] * r * (0.62 - 0.43*r);
+		pt(pHub[m*3], pHub[m*3+1], pHub[m*3+2], pR*r*Math.cos(a), pR*r*Math.sin(a), pR*lift);
+	}
+
+	function blades(g:Graphics, m:Int, phase:Float, lo:Float, hi:Float, color:Int, opacity:Float) {
+		if (opacity < 0.004) return;
+		g.beginFill(color, opacity);
+		for (b in 0...pBlades) {
+			var a = phase + b*TWO_PI/pBlades;
+			for (i in 0...station.length) bladeEdge(m, a, i, hi);
+			for (i in 1...station.length) bladeEdge(m, a, station.length-1-i, lo);
+			contour(g);
+		}
+		g.endFill();
+	}
+
 	function drawProp(g:Graphics, m:Int) {
 		if (pBroken & (1 << m) != 0) return;
-		var hx = pHub[m * 3], hy = pHub[m * 3 + 1], hz = pHub[m * 3 + 2];
 		var rpm = Math.abs(pRpm[m]);
-		var blur = rpm <= BLADE_RPM ? 0.0 : (rpm >= BLUR_RPM ? 1.0 : (rpm - BLADE_RPM) / (BLUR_RPM - BLADE_RPM));
-		blur = blur * blur * (3 - 2 * blur);
+		var blur = Math.max(0., Math.min(1., (rpm-BLADE_RPM)/(BLUR_RPM-BLADE_RPM)));
+		blur = blur*blur*(3-2*blur);
 		if (blur > 0) {
-			var n = 10;
-			for (k in 0...n) {
-				var r0 = 0.16 + (1 - 0.16) * k / n, r1 = 0.16 + (1 - 0.16) * (k + 1) / n;
-				var mid = (r0 + r1) * 0.5;
-				var a = (0.34 - 0.2 * mid) * (mid > 0.9 ? (1 - mid) / 0.1 * 0.7 + 0.3 : 1.0);
-				g.beginFill(0x0B0C0E, a * blur);
-				circle(g, m, pR * r1, 0, 48);
-				circle(g, m, pR * r0, 0, 48, true);
+			// Shutter-integrated coverage falls with blade chord / circumference.
+			for (k in 0...8) {
+				var a = pBlades * (chord[k] + chord[k+1]) / TWO_PI;
+				g.beginFill(0x151921, Math.min(0.64, a*0.89)*blur);
+				circle(g, m, pR*station[k+1], 0, 36);
+				circle(g, m, pR*station[k], 0, 36, true);
 				g.endFill();
 			}
-		}
-		if (blur < 1) {
-			// one blade: its half width in angle at each station from the root to the tip, curved
-			// back against the way it turns
-			var st = [0.16, 0.3, 0.45, 0.6, 0.75, 0.88, 0.96, 1.0];
-			var half = [0.30, 0.22, 0.17, 0.14, 0.12, 0.1, 0.07, 0.0];
-			var sweep = -pDir[m] * 0.4;
-			g.beginFill(0x0B0C0E, 0.94 * (1 - blur));
-			for (b in 0...pBlades) {
-				var base = pPhase[m] + b * TWO_PI / pBlades;
-				var n = st.length;
-				for (i in 0...n) {
-					var a = base + sweep * st[i] + half[i];
-					pt(hx, hy, hz, Math.cos(a) * pR * st[i], Math.sin(a) * pR * st[i], 0);
-				}
-				for (j in 1...n) {
-					var i = n - 1 - j;
-					var a = base + sweep * st[i] - half[i];
-					pt(hx, hy, hz, Math.cos(a) * pR * st[i], Math.sin(a) * pR * st[i], 0);
-				}
-				contour(g);
+			// Residual blade streaks follow the real motor phase. Wider exposure at high RPM.
+			var arc = Math.min(0.95, rpm*TWO_PI/60/1600);
+			var alpha = blur * (0.16 - 0.095*arc);
+			for (i in 0...4) {
+				var a = pPhase[m] - pDir[m]*arc*i/3;
+				blades(g, m, a, -1, 1, 0x161B23, alpha);
 			}
-			g.endFill();
+			blades(g, m, pPhase[m], 0.58, 1, 0xCAD7E1, 0.09*blur);
 		}
-		g.beginFill(0x15161A, 1.0);
-		circle(g, m, pR * 0.17, 0, 20);
-		g.endFill();
+		var sharp = 1-blur;
+		blades(g, m, pPhase[m], -1, 1, 0x10151C, 0.90*sharp);
+		blades(g, m, pPhase[m], -0.18, 0.92, 0x526172, 0.38*sharp);
+		blades(g, m, pPhase[m], 0.77, 1, 0xCAD6DD, 0.55*sharp);
+		blades(g, m, pPhase[m], -1, -0.89, 0x879397, 0.29*sharp);
+		// Moulded hub, bevelled locknut and exposed spindle.
+		g.beginFill(0x161A21); circle(g,m,pR*0.168,0,24); g.endFill();
+		g.beginFill(0x464D55); wall(g,m,pR*0.094,pR*0.062,0,12,true); g.endFill();
+		g.beginFill(0x9DA4A8); circle(g,m,pR*0.096,pR*0.062,6); g.endFill();
+		g.beginFill(0x20242A); circle(g,m,pR*0.071,pR*0.064,6); g.endFill();
+		g.beginFill(0x80848A); circle(g,m,pR*0.038,pR*0.07,12); g.endFill();
 	}
 	// ---- Analog video ----------------------------------------------------------------------------
 
@@ -541,17 +564,57 @@ class Overlay extends Sprite {
 		// The look of a cheap analog camera and receiver: dark corners and blacks lifted to grey.
 		var m = new Matrix();
 		m.createGradientBox(bw * 1.25, h * 1.35, 0, side - bw * 0.125, -h * 0.175);
-		v.beginGradientFill(GradientType.RADIAL, [0x000000, 0x000000, 0x000000], [0.0, 0.18, 0.62], [0, 170, 255], m);
+		v.beginGradientFill(GradientType.RADIAL, [0x000000, 0x000000, 0x000000], [0.0, 0.09, 0.43], [0, 170, 255], m);
 		v.drawRect(side, 0, bw, h);
 		v.endFill();
-		v.beginFill(0x2A2A30, 0.10);
+		v.beginFill(0x252D38, 0.085);
 		v.drawRect(side, 0, bw, h);
 		v.endFill();
-		g.beginFill(0x000000, 0.16);
+		g.beginFill(0x100C18, 0.105);
 		var y = 0.0;
 		while (y < h) {
 			g.drawRect(side, y, bw, lh * 0.9);
 			y += lh * 2;
+		}
+		g.endFill();
+	}
+
+	// Strong-link DVR texture at video resolution, independent of RF loss.
+	// Batch short horizontal luma runs, wide chroma patches and alternating field lines.
+	function drawDvr(g:Graphics, side:Float, bw:Float) {
+		var u = bw/720, v = h/480;
+		fieldParity = 1-fieldParity;
+		for (pass in 0...2) {
+			g.beginFill(pass == 0 ? 0xFDFAED : 0x06101A, 0.105);
+			for (i in 0...350) {
+				var dx = 1 + Std.int(Math.random()*6);
+				var x = Std.int(Math.random()*(720-dx));
+				var y = 2*Std.int(Math.random()*240) + fieldParity;
+				g.drawRect(side+x*u, y*v, dx*u, v);
+			}
+			g.endFill();
+			// Correlated color noise occupies more samples than luma noise.
+			g.beginFill(pass == 0 ? 0xCB426E : 0x19B2AC, 0.047);
+			for (i in 0...72) {
+				var dx = 6 + Std.int(Math.random()*31);
+				var x = Std.int(Math.random()*(720-dx));
+				var y = 2*Std.int(Math.random()*239);
+				g.drawRect(side+x*u,y*v,dx*u,v*2);
+			}
+			g.endFill();
+			g.beginFill(pass == 0 ? 0xFFFFE8 : 0x0B0522, 0.039);
+			for (i in 0...33) {
+				var y = 2*Std.int(Math.random()*240) + fieldParity;
+				g.drawRect(side, y*v, bw, v);
+			}
+			g.endFill();
+		}
+		// Faint 8-line blocks suggest DVR quantization.
+		g.beginFill(0x1C1227, 0.031);
+		for (i in 0...54) {
+			var x = Std.int(Math.random()*89)*8;
+			var y = Std.int(Math.random()*60)*8;
+			g.drawRect(side+x*u, y*v, u*16, v*8);
 		}
 		g.endFill();
 	}
@@ -570,11 +633,13 @@ class Overlay extends Sprite {
 		g.clear();
 		var bw = wide ? w : Math.min(w, h * 4 / 3);
 		var side = (w - bw) / 2;
+		drawDvr(g, side, bw);
 		if (sigCount > 0 && sigPic > 0) {
 			drawSignal(g, side, bw);
 			return;
 		}
 		var lh = h / 480;
+		if (noise <= 0) return;
 		var specks = Std.int(40 + noise * 1400);
 		for (pass in 0...2) {
 			g.beginFill(pass == 0 ? 0xFFFFFF : 0x000000, 0.18 + noise * 0.55);
@@ -853,7 +918,7 @@ class Overlay extends Sprite {
 				for (m in 0...4) {
 					var right = pHub[m * 3] * pAx[0] + pHub[m * 3 + 1] * pAx[1] + pHub[m * 3 + 2] * pAx[2] > 0;
 					pDir[m] = right ? -1 : 1;
-					pPhase[m] = pGhost[m] = right ? 0.35 : Math.PI - 0.35;
+					pPhase[m] = right ? 0.35 : Math.PI - 0.35;
 				}
 			}
 		}
