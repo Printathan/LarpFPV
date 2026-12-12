@@ -1,0 +1,3 @@
+# Collision probe: logs the model's dimensions, whether collision is loaded, and four rays through it
+# (opening, top, bottom, side bar).
+collide fpv_gate_square
