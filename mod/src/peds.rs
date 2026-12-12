@@ -476,7 +476,7 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
     person.next_walk = now + t.walk_cooldown_ms;
     person.next_look = now + t.walk_away_ms + 2000;
     person.flee_from = drone;
-    person.headway = (now, pos);
+    person.headway = (now + START_GRACE_MS, pos);
     person.escaping = false;
     person.restarts = 0;
     match p.flee_from_point(drone) {
@@ -504,7 +504,9 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
 
 /// How far a person must get in `HEADWAY_MS` to count as getting somewhere (m).
 const HEADWAY_M: f32 = 0.5;
-const HEADWAY_MS: u64 = 1500;
+const HEADWAY_MS: u64 = 2000;
+/// People take a moment to react (startle, turn) before they move: no headway is asked for then.
+const START_GRACE_MS: u64 = 2500;
 /// How often someone getting out of the area who got stuck is given the flee again.
 const ESCAPE_RESTARTS: u8 = 3;
 /// How long people around someone the drone hurt run off when they get near there.
@@ -520,7 +522,7 @@ fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3
         task.cancel(game);
     }
     person.flee_from = drone;
-    person.headway = (now, pos);
+    person.headway = (now + START_GRACE_MS, pos);
     person.escaping = true;
     person.restarts = 0;
     person.buzzes = 0;
@@ -550,13 +552,13 @@ fn keep_going(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: 
     let flat = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
     let goal = if person.escaping { t.escape_distance } else { t.walk_away };
     let far = flat(pos - person.flee_from).length() >= goal;
-    if flat(pos - person.headway.1).length() >= HEADWAY_M {
+    if now >= person.headway.0 && flat(pos - person.headway.1).length() >= HEADWAY_M {
         person.headway = (now, pos);
     }
     let stuck = now.saturating_sub(person.headway.0) >= HEADWAY_MS;
     if stuck && person.escaping && person.restarts < ESCAPE_RESTARTS && !far {
         person.restarts += 1;
-        person.headway = (now, pos);
+        person.headway = (now + START_GRACE_MS, pos);
         task.cancel(game);
         // From the drone as it is now: the game may pick another way.
         person.flee_from = drone;
