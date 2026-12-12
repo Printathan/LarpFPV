@@ -279,15 +279,22 @@ impl Bridge {
         self.camera.store(object as i64, Ordering::SeqCst);
     }
 
-    /// Stops the host writing the camera object, and waits for a write in progress to finish, so
-    /// the game can destroy the camera after this returns.
-    pub fn detach_camera(&self) {
+    /// Stops the host writing the camera object, and waits for a write in progress to finish.
+    /// True once no write is in progress: the game may then destroy the camera. False if the host
+    /// was still inside a write when the wait gave up (its thread stalled): the camera must then
+    /// be left alive, since the host may still write it.
+    #[must_use]
+    pub fn detach_camera(&self) -> bool {
         self.camera.store(0, Ordering::SeqCst);
         let mut spins = 0u32;
-        while self.writing.load(Ordering::SeqCst) != 0 && spins < 50_000_000 {
+        while self.writing.load(Ordering::SeqCst) != 0 {
+            if spins >= 50_000_000 {
+                return false;
+            }
             core::hint::spin_loop();
             spins += 1;
         }
+        true
     }
 
     pub fn writes(&self) -> i32 {

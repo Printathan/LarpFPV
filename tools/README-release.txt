@@ -12,7 +12,9 @@ On Vodka: copy LarpFPV.dll and the LarpFPV folder from this zip's Larp\mods fold
 "mods" folder beside vodka.exe (make that folder if it isn't there). The files are the same for
 both. Where this file says Larp\mods, read Vodka's mods folder.
 
-Updating from an earlier version: replace all the old files. Your settings are kept.
+Updating from an earlier version: replace all the old files. Your settings in larpfpv.ini,
+your spots (spots.txt) and your radio setup (%APPDATA%\libfpv) are kept. larp_fpv.toml is
+replaced with the new one: if you changed it, copy your changes over again.
 
 You should end up with:
   Larp\mods\LarpFPV.dll

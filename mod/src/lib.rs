@@ -255,10 +255,16 @@ fn register(module: &mut Mod) {
             let result = if down && !held && now.saturating_sub(pressed_at) >= FRESH_HOLD_MS {
                 held = true;
                 zrox::log!("larp-fpv: F2 held: a fresh drone");
-                if flight().is_some() {
-                    end_flight(game, "F2 held");
+                let ended = end_flight(game, "F2 held");
+                let result = take_off(game);
+                // No fresh drone after all: the one that flew would fly on with no camera (and its
+                // sound) until the next F2, so park it where it is.
+                if result.is_err() && ended {
+                    if let Ok(b) = bridge::get() {
+                        b.park();
+                    }
                 }
-                take_off(game)
+                result
             } else if !down && was_down && !held && focused {
                 if flight().is_some() {
                     park(game, "F2");
@@ -289,8 +295,12 @@ fn register(module: &mut Mod) {
                 zrox::log!("larp-fpv: game {}", if paused { "paused: drone paused, controller back to the game" } else { "resumed: drone flying again" });
             }
             was_paused = paused;
+            // A flight still waiting for the world around it stays held: keep_flying lets it go
+            // once surfaces show up. Saying "running" here first would let the drone fly (and
+            // fall) for the few ms the probes take, every tick.
+            let settling = flight().as_ref().is_some_and(|f| f.settle_until != 0);
             if let Ok(b) = bridge::get() {
-                b.set_game_running(!paused);
+                b.set_game_running(!paused && !settling);
             }
             let altitude = if flight().is_some() {
                 keep_flying(game, paused)
@@ -534,6 +544,15 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         }
     }
     let b = bridge::get().ok()?;
+    // fpvhost handled the take-off but has no drone (it could not create one): give the player
+    // the character back, with fpvhost's reason, rather than a camera nothing moves.
+    if b.idle() && b.state() == bridge::STATE_READY {
+        let why = b.message();
+        end_flight(game, "fpvhost has no drone");
+        zrox::log!("larp-fpv: no drone: {why}");
+        let _ = game.notify(&alloc::format!("LarpFPV: {why} (see fpvhost.log)"));
+        return None;
+    }
     // Until fpvhost has handled the spawn, its position is still the last flight's (or zero).
     let drone = if b.idle() { b.position() } else { f.start };
     if !drone.is_finite() {
@@ -564,6 +583,7 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         } else {
             zrox::log!("larp-fpv: {} surfaces around the drone; flying", planes.len());
             f.settle_until = 0;
+            b.set_game_running(!paused);
         }
     }
     // The drone is heard from the character's feet when the player chose so.
@@ -710,8 +730,9 @@ fn detonate(game: &Game<'_>, blast: Vec3, incoming: Vec3) {
         m.remove();
     }
     *home() = None;
+    let mut released = true;
     if let Ok(b) = bridge::get() {
-        b.detach_camera();
+        released = b.detach_camera();
         b.set_pilot(None);
         b.set_view(false);
         b.despawn();
@@ -721,7 +742,9 @@ fn detonate(game: &Game<'_>, blast: Vec3, incoming: Vec3) {
         camera_guard::release();
         let _ = game.stop_rendering_cameras(0);
     }
-    if f.camera.exists() {
+    if !released {
+        zrox::log!("larp-fpv: fpvhost was still writing the camera; leaving it alive rather than destroying it under a write");
+    } else if f.camera.exists() {
         f.camera.destroy();
     }
     zrox::log!("larp-fpv: war mode: the drone exploded after {}s of flight", (game.now_ms() - f.started) / 1000);
@@ -744,15 +767,18 @@ fn end_flight(game: &Game<'_>, reason: &str) -> bool {
         m.set_hidden(game, false);
         *parked_model() = Some(m);
     }
+    let mut released = true;
     if let Ok(b) = bridge::get() {
-        b.detach_camera();
+        released = b.detach_camera();
         b.set_pilot(None);
         b.set_view(false);
     }
     listener::set_player(None);
     let blocked = camera_guard::release();
     let _ = game.stop_rendering_cameras(0);
-    if f.camera.exists() {
+    if !released {
+        zrox::log!("larp-fpv: fpvhost was still writing the camera; leaving it alive rather than destroying it under a write");
+    } else if f.camera.exists() {
         f.camera.destroy();
     }
     zrox::log!(

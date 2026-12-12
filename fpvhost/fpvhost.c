@@ -27,6 +27,8 @@
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 12u
+/* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
+#define FPVHOST_VERSION "0.9.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -628,11 +630,21 @@ static int finite3(const float v[3]) {
     return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
 }
 
-/* Writes the drone camera into the game's camera object, unless the mod has let go of it. */
-static void write_camera(const fpv_camera *c, uintptr_t expected_vtable) {
+/* Writes the drone camera into the game's camera object, unless the mod has let go of it. Every
+ * read of the object, its vtable too, happens while `writing` is 1: the mod waits for 0 before it
+ * lets the game destroy the camera. */
+static void write_camera(const fpv_camera *c) {
+    static uintptr_t vtable, vtable_for;
     InterlockedExchange(&g_bridge.writing, 1);
     uintptr_t cam = (uintptr_t)InterlockedCompareExchange64((volatile LONG64 *)&g_bridge.camera, 0, 0);
-    if (cam && *(volatile uintptr_t *)cam == expected_vtable && finite3(c->position) && finite3(c->forward)) {
+    int changed = cam != vtable_for;
+    if (changed) {
+        /* Remember what the object is, so a camera the game reused for something else is never
+         * written. */
+        vtable_for = cam;
+        vtable = cam ? *(volatile uintptr_t *)cam : 0;
+    }
+    if (cam && *(volatile uintptr_t *)cam == vtable && finite3(c->position) && finite3(c->forward)) {
         store_row(cam, CAM_RIGHT, c->right);
         store_row(cam, CAM_FORWARD, c->forward);
         store_row(cam, CAM_UP, c->up);
@@ -644,6 +656,7 @@ static void write_camera(const fpv_camera *c, uintptr_t expected_vtable) {
         InterlockedIncrement(&g_bridge.writes);
     }
     InterlockedExchange(&g_bridge.writing, 0);
+    if (changed) logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
 }
 
 /* Motor sound: libfpv mixes it; we play it through waveOut, 48 kHz stereo float, in 10 ms
@@ -1847,7 +1860,7 @@ static int init_libfpv(void) {
     /* We do not draw the fisheye post-process, so keep the plain field of view. */
     cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED; /* the analog signal per line, drawn by the overlay */
     cfg.host_name = "LarpFPV";
-    cfg.host_build = "0.8.5";
+    cfg.host_build = FPVHOST_VERSION;
     cfg.host_url = "";
     note_new_quads();
     write_war_preset();
@@ -1923,18 +1936,24 @@ static void spawn(void) {
     memcpy(desc.pilot_position, g_bridge.spawn, sizeof desc.pilot_position);
     memcpy(g_bridge.rotation, desc.rotation, sizeof g_bridge.rotation);
     desc.preset = LIBFPV_MENU ? war_spawn_preset() : preset_name(g_opt[O_PRESET]); /* NULL: libfpv's last choice */
-    fpv_result r = fpv_drone_create(&desc, &g_drone);
-    if (r != FPV_OK) {
+    /* FPVHOST_FAIL_SPAWN=1: every take-off fails, to test the mod's way back from it. */
+    const char *fail = getenv("FPVHOST_FAIL_SPAWN");
+    int forced = fail && atoi(fail) > 0;
+    fpv_result r = forced ? FPV_ERROR_INVALID_ARGUMENT : fpv_drone_create(&desc, &g_drone);
+    if (r != FPV_OK && !forced) {
         logf_("preset \"%s\" refused (%s); using the last or default preset", desc.preset, fpv_last_error());
         desc.preset = NULL;
         r = fpv_drone_create(&desc, &g_drone);
     }
     if (r != FPV_OK) {
+        /* No drone now (the last one was deleted above): READY, so the mod ends the flight it
+         * started and the next F2 takes off afresh rather than "flying on" a drone that is gone. */
         char text[160];
-        snprintf(text, sizeof text, "the drone could not be created: %s", fpv_last_error());
+        snprintf(text, sizeof text, "the drone could not be created: %s", forced ? "FPVHOST_FAIL_SPAWN is set" : fpv_last_error());
         logf_("%s", text);
         set_message(text);
         g_drone = NULL;
+        InterlockedExchange(&g_bridge.state, STATE_READY);
         return;
     }
     fpv_drone_repair(g_drone); /* a full pack, which then never drains */
@@ -2056,8 +2075,6 @@ static DWORD WINAPI host_thread(void *arg) {
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&last);
     static fpv_frame frame;
-    uintptr_t vtable = 0;
-    int64_t vtable_for = 0;
     uint32_t ticks = 0, idle_ticks = 0;
     LONGLONG next_due = last.QuadPart; /* QPC time of the next pass while flying */
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for ShellExecute */
@@ -2133,14 +2150,6 @@ static DWORD WINAPI host_thread(void *arg) {
             if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK &&
                 !(frame.position[0] == 0.0f && frame.position[1] == 0.0f && frame.position[2] == 0.0f)) {
                 apply_water(&frame, dt);
-                int64_t cam = g_bridge.camera;
-                if (cam != vtable_for) {
-                    /* Remember what the object is, so a camera the game reused for something
-                     * else is never written. */
-                    vtable_for = cam;
-                    vtable = cam ? *(volatile uintptr_t *)(uintptr_t)cam : 0;
-                    logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
-                }
                 update_riding_grip(&frame);
                 tilt_camera(&frame, &frame.camera);
                 /* The props are drawn from where the lens sits on the frame, before clear_camera
@@ -2149,7 +2158,7 @@ static DWORD WINAPI host_thread(void *arg) {
                  * view. The frame is rigid, so the props stay where they are in the picture. */
                 fpv_camera on_frame = frame.camera;
                 clear_camera(frame.camera.position);
-                write_camera(&frame.camera, vtable);
+                write_camera(&frame.camera);
                 publish_osd(&frame);
                 publish_signal(&frame);
                 publish_props(&frame, &on_frame);
@@ -2229,7 +2238,7 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     g_bridge.state = STATE_STARTING;
     set_message("starting");
     g_bridge.magic = BRIDGE_MAGIC;
-    logf_("fpvhost 0.8.5, bridge at %p", (void *)&g_bridge);
+    logf_("fpvhost " FPVHOST_VERSION ", bridge at %p", (void *)&g_bridge);
     HANDLE t = CreateThread(NULL, 0, host_thread, NULL, 0, NULL);
     if (!t) {
         logf_("could not start the host thread (%lu)", GetLastError());
