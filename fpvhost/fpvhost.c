@@ -2143,11 +2143,16 @@ static DWORD WINAPI host_thread(void *arg) {
                 }
                 update_riding_grip(&frame);
                 tilt_camera(&frame, &frame.camera);
+                /* The props are drawn from where the lens sits on the frame, before clear_camera
+                 * pushes it out of a surface: that push is along the surface's normal, so on its
+                 * back (turtled) it moved the lens down toward the props and the motors came into
+                 * view. The frame is rigid, so the props stay where they are in the picture. */
+                fpv_camera on_frame = frame.camera;
                 clear_camera(frame.camera.position);
                 write_camera(&frame.camera, vtable);
                 publish_osd(&frame);
                 publish_signal(&frame);
-                publish_props(&frame, &frame.camera);
+                publish_props(&frame, &on_frame);
                 g_bridge.flags = frame.flags;
                 g_bridge.video_noise = g_opt[O_SIGNAL_LOSS] ? 0.0f : frame.video.noise;
                 if (g_bridge.pilot_valid && ticks % 25 == 0) {
