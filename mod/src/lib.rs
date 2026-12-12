@@ -24,10 +24,12 @@ mod native_quad;
 mod spin_files;
 mod overlay;
 mod pad_block;
+mod phoneapp;
 mod peds;
 mod preset;
 mod reflection;
 mod replay;
+mod shop;
 mod spots;
 mod takeoff;
 mod war;
@@ -215,9 +217,12 @@ fn register(module: &mut Mod) {
     boxer::configure(module);
     spots::configure(module);
     war::configure(module);
+    shop::configure(module);
+    phoneapp::configure();
     module.on_unload(|game| {
         war::unload(game);
         gear::unload(game);
+        shop::unload(game);
         spots::unload(game);
         // Nothing of ours outlives the mod: the game's sound back to the camera, the drone props gone.
         listener::set_player(None);
@@ -314,14 +319,17 @@ fn register(module: &mut Mod) {
             let result = if down && !held && now.saturating_sub(pressed_at) >= FRESH_HOLD_MS {
                 held = true;
                 zrox::log!("larp-fpv: F2 held: a fresh drone");
-                let ended = end_flight(game, "F2 held");
-                let result = take_off(game);
-                // No fresh drone after all: the one that flew would fly on with no camera (and its
-                // sound) until the next F2, so park it where it is.
-                if let Some(settle) = ended.filter(|_| result.is_err()) {
-                    park_drone(settle);
-                }
-                result
+                // Before end_flight: a refused fresh drone must not end the flight.
+                shop::gate(game).and_then(|()| {
+                    let ended = end_flight(game, "F2 held");
+                    let result = take_off(game);
+                    // No fresh drone after all: the one that flew would fly on with no camera (and its
+                    // sound) until the next F2, so park it where it is.
+                    if let Some(settle) = ended.filter(|_| result.is_err()) {
+                        park_drone(settle);
+                    }
+                    result
+                })
             } else if !down && was_down && !held && focused {
                 if flight().is_some() {
                     park(game, "F2");
@@ -338,7 +346,7 @@ fn register(module: &mut Mod) {
                 zrox::log!("larp-fpv: F2: {e}");
             }
             was_down = down;
-            pad_block::install();
+            pad_block::update(flight().is_some() || war::cinematic(), settings_open, game.menu_open());
             // The game's pause menu (and loading screens) stop the game timer: then the drone
             // pauses and the controller goes back to the game, until the timer runs again.
             let timer = zrox::commands::game_timer(game);
@@ -368,6 +376,8 @@ fn register(module: &mut Mod) {
                 keep_parked(game, probe_kind);
                 None
             };
+            phoneapp::tick(game);
+            shop::tick(game);
             // War mode: the drone explodes on a vehicle or a person.
             let war_on = option(bridge::OPT_WAR_MODE) == 1;
             match reacting_drone().filter(|_| war_on && !paused) {
@@ -415,6 +425,7 @@ fn register(module: &mut Mod) {
 
 /// Whether fpvhost can take a new drone or a parked one now.
 fn ready(game: &Game<'_>) -> Result<&'static bridge::Bridge> {
+    shop::gate(game)?;
     let b = bridge::get()?;
     match b.state() {
         // A drone still flying here has no camera any more (F2 held): the fresh one replaces it.
