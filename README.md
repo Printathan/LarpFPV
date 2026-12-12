@@ -131,9 +131,15 @@ things that look like gaps are solid.
 | `peds_look_cooldown_ms` | `8000` | How often one person turns to look again |
 | `peds_close_pass` | `2.5` | Metres: a drone passing closer makes people step away |
 | `peds_close_pass_speed` | `3.0` | m/s: ...when passing at least this fast (or hovering at half the distance) |
-| `peds_walk_away` | `7.0` | Metres they walk away |
+| `peds_walk_away` | `7.0` | Metres they get away (they find a way around walls) |
 | `peds_walk_away_ms` | `6000` | How long before they go back to what they were doing |
 | `peds_walk_cooldown_ms` | `10000` | How long before the same person steps away again |
+| `peds_escape_speed` | `12.0` | m/s: a pass this fast makes people run out of the area |
+| `peds_escape_buzzes` | `3` | ...so does this many close passes by the same person (0: never) |
+| `peds_escape_buzz_window_ms` | `60000` | ...within this time |
+| `peds_escape_witness` | `15.0` | Metres: people this close to someone the drone hurts run off too (0: never) |
+| `peds_escape_distance` | `50.0` | Metres they run from the drone before calming down |
+| `peds_escape_ms` | `25000` | The longest they keep running |
 | `peds_damage_scale` | `0.06` | Damage in % of health = scale × energy (J) ^ exponent |
 | `peds_damage_exponent` | `1.3` | |
 | `peds_min_energy` | `0.5` | Joules: softer touches do no damage |

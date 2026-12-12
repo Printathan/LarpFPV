@@ -32,14 +32,26 @@ peds_look_range = 12.0
 peds_look_cooldown_ms = 8000
 
 # A drone passing closer than peds_close_pass metres, at peds_close_pass_speed m/s or faster
-# (or hovering at half that distance), makes people walk peds_walk_away metres away from it.
-# They go back to what they were doing after peds_walk_away_ms, and the same person doesn't
-# step away again for peds_walk_cooldown_ms.
+# (or hovering at half that distance), makes people get peds_walk_away metres away from it,
+# heading for a spot on the walkable ground, around walls and cars. They go back to what they were doing
+# once that far, after peds_walk_away_ms, or when they stop getting anywhere, and the same person
+# doesn't get away again for peds_walk_cooldown_ms.
 peds_close_pass = 2.5
 peds_close_pass_speed = 3.0
 peds_walk_away = 7.0
 peds_walk_away_ms = 6000
 peds_walk_cooldown_ms = 10000
+
+# People get out of the area altogether (run peds_escape_distance metres from the drone, for at
+# most peds_escape_ms) after a pass at peds_escape_speed m/s or faster, after the drone's
+# peds_escape_buzzes-th close pass by them within peds_escape_buzz_window_ms (0: never), or when
+# the drone hurts someone within peds_escape_witness metres of them (0: never).
+peds_escape_speed = 12.0
+peds_escape_buzzes = 3
+peds_escape_buzz_window_ms = 60000
+peds_escape_witness = 15.0
+peds_escape_distance = 50.0
+peds_escape_ms = 25000
 
 # Hit damage. Impact energy E = 0.5 x drone mass (kg) x impact speed^2 (m/s, relative to the
 # person), in joules. Damage = peds_damage_scale x E ^ peds_damage_exponent, in percent of the
