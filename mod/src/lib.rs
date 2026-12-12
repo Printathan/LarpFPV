@@ -295,8 +295,12 @@ fn register(module: &mut Mod) {
                 zrox::log!("larp-fpv: game {}", if paused { "paused: drone paused, controller back to the game" } else { "resumed: drone flying again" });
             }
             was_paused = paused;
+            // A flight still waiting for the world around it stays held: keep_flying lets it go
+            // once surfaces show up. Saying "running" here first would let the drone fly (and
+            // fall) for the few ms the probes take, every tick.
+            let settling = flight().as_ref().is_some_and(|f| f.settle_until != 0);
             if let Ok(b) = bridge::get() {
-                b.set_game_running(!paused);
+                b.set_game_running(!paused && !settling);
             }
             let altitude = if flight().is_some() {
                 keep_flying(game, paused)
@@ -579,6 +583,7 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         } else {
             zrox::log!("larp-fpv: {} surfaces around the drone; flying", planes.len());
             f.settle_until = 0;
+            b.set_game_running(!paused);
         }
     }
     // The drone is heard from the character's feet when the player chose so.
