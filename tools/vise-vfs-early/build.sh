@@ -17,7 +17,7 @@ git -C "$VISE_SRC" cat-file -e "$REV^{commit}" 2>/dev/null || git -C "$VISE_SRC"
 mkdir "$t/src"
 git -C "$VISE_SRC" archive "$REV" plugins/vise-vfs sdk/include | tar -x -C "$t/src"
 (cd "$t/src" && git apply "$here/vise-vfs-early.patch")
-mkdir "$t/shim" && echo '#include <windows.h>' > "$t/shim/Windows.h"  # sources include <Windows.h>; mingw ships windows.h
+mkdir "$t/shim" && echo '#include_next <windows.h>' > "$t/shim/Windows.h"  # sources include <Windows.h>; mingw ships windows.h (include_next: on a case-insensitive disk the shim would include itself)
 src=$t/src/plugins/vise-vfs
 ${HOST_CXX:-c++} -std=c++20 -O1 -I"$src/src" "$src/tests/vfs_tests.cpp" -o "$t/vfs_tests"
 "$t/vfs_tests" > "$t/tests.log" || { cat "$t/tests.log"; exit 1; }; tail -1 "$t/tests.log"
