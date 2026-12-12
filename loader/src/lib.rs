@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeThread, OpenThread, ResumeThread, SuspendThread,
     THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 use zrox_layout::game::SUPPORTED;
@@ -353,23 +353,55 @@ fn write_section(base: usize, link: &Link) -> Result<(), String> {
 }
 
 /// Writes the hook with every other thread paused and none of them inside the bytes it changes.
-/// Nothing is allocated while threads are paused (one of them may hold the heap lock).
+/// Nothing is allocated while threads are paused (one of them may hold the heap lock). An attempt
+/// that can't account for every thread (list, open, pause, read where it is) writes nothing and is
+/// retried; after 10 s the game is left as it was.
 fn hook(site: usize, link: &Link) -> Result<(), String> {
     let len = link.hook_new.len();
     let until = Instant::now() + Duration::from_secs(10);
+    // LARP_FPV_TEST_HOOK_FAIL=N: the first N attempts count as failed (tests the retry and the
+    // give-up; a large N leaves the game unhooked).
+    let mut fail_tests = std::env::var("LARP_FPV_TEST_HOOK_FAIL").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+    let mut attempts = 0u32;
     loop {
+        attempts += 1;
         let mut threads: Vec<HANDLE> = Vec::with_capacity(4096);
-        open_threads(&mut threads);
-        let mut paused = 0usize;
-        for &t in &threads {
-            // SAFETY: a thread handle we opened.
-            if unsafe { SuspendThread(t) } != u32::MAX {
-                paused += 1;
+        let mut failed = open_threads(&mut threads).err();
+        let mut paused: Vec<HANDLE> = Vec::with_capacity(threads.len());
+        if failed.is_none() && fail_tests > 0 {
+            fail_tests -= 1;
+            failed = Some("LARP_FPV_TEST_HOOK_FAIL");
+        }
+        if failed.is_none() {
+            for &t in &threads {
+                // SAFETY: a thread handle we opened.
+                if unsafe { SuspendThread(t) } != u32::MAX {
+                    paused.push(t); // within the capacity reserved above: no allocation
+                } else if !exited(t) {
+                    failed = Some("could not pause a game thread");
+                    break;
+                }
             }
         }
-        let inside = threads.iter().any(|&t| rip(t).is_some_and(|r| r > site && r < site + len));
-        let mut ok = false;
-        if !inside {
+        let mut inside = false;
+        if failed.is_none() {
+            for &t in &paused {
+                match rip(t) {
+                    Some(r) if r > site && r < site + len => {
+                        inside = true;
+                        break;
+                    }
+                    Some(_) => {}
+                    None if exited(t) => {}
+                    None => {
+                        failed = Some("could not read where a game thread is");
+                        break;
+                    }
+                }
+            }
+        }
+        let mut written = false;
+        if failed.is_none() && !inside {
             let mut old = 0u32;
             // SAFETY: the game's own code page; protection restored after.
             unsafe {
@@ -377,51 +409,83 @@ fn hook(site: usize, link: &Link) -> Result<(), String> {
                     std::ptr::copy_nonoverlapping(link.hook_new.as_ptr(), site as *mut u8, len);
                     let mut tmp = 0u32;
                     VirtualProtect(site as *const c_void, len, old, &mut tmp);
-                    ok = true;
+                    FlushInstructionCache(GetCurrentProcess(), site as *const c_void, len);
+                    written = true;
                 }
-                FlushInstructionCache(GetCurrentProcess(), site as *const c_void, len);
             }
         }
-        for &t in &threads {
-            // SAFETY: threads we suspended (a failed suspend makes this a harmless no-op count).
-            unsafe {
+        // SAFETY: only the threads this attempt paused are resumed; every handle opened is closed.
+        unsafe {
+            for &t in &paused {
                 ResumeThread(t);
+            }
+            for &t in &threads {
                 CloseHandle(t);
             }
         }
-        if !inside {
-            log!("hook written at {site:#x} ({paused} threads paused)");
-            return if ok { Ok(()) } else { Err("could not write the hook into the game's code".into()) };
+        if failed.is_none() && !inside {
+            if !written {
+                return Err("could not make the game's code writable for the hook; nothing was changed".into());
+            }
+            log!("hook written at {site:#x} ({} threads paused, attempt {attempts})", paused.len());
+            return Ok(());
         }
+        let why = failed.unwrap_or("a game thread was inside the hooked code");
         if Instant::now() > until {
-            return Err("a game thread stayed inside the hooked code".into());
+            return Err(format!("{why} for 10 s ({attempts} attempts); nothing was changed"));
+        }
+        if attempts == 1 {
+            log!("hook: {why}; trying again");
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn open_threads(out: &mut Vec<HANDLE>) {
+/// Whether the thread has ended (so it can't be paused, and can't be running the hooked code).
+fn exited(thread: HANDLE) -> bool {
+    const STILL_ACTIVE: u32 = 259;
+    let mut code = 0u32;
+    // SAFETY: a thread handle we opened, with THREAD_QUERY_INFORMATION.
+    unsafe { GetExitCodeThread(thread, &mut code) != 0 && code != STILL_ACTIVE }
+}
+
+/// Opens every other thread of this process. Err if one could be missing: no snapshot, a live
+/// thread that would not open, or more threads than `out` holds.
+fn open_threads(out: &mut Vec<HANDLE>) -> Result<(), &'static str> {
+    const ERROR_INVALID_PARAMETER: u32 = 87; // OpenThread on a thread that has ended
     // SAFETY: snapshot walk with a sized entry.
     unsafe {
         let pid = GetCurrentProcessId();
         let me = GetCurrentThreadId();
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return;
+            return Err("could not list the game's threads");
         }
+        let mut result = Ok(());
         let mut e: THREADENTRY32 = std::mem::zeroed();
         e.dwSize = size_of::<THREADENTRY32>() as u32;
         let mut ok = Thread32First(snap, &mut e);
-        while ok != 0 && out.len() < out.capacity() {
+        if ok == 0 {
+            result = Err("could not list the game's threads");
+        }
+        while ok != 0 {
             if e.th32OwnerProcessID == pid && e.th32ThreadID != me {
+                if out.len() == out.capacity() {
+                    result = Err("more game threads than the loader can pause");
+                    break;
+                }
                 let t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, e.th32ThreadID);
                 if !t.is_null() {
                     out.push(t);
+                } else if windows_sys::Win32::Foundation::GetLastError() != ERROR_INVALID_PARAMETER {
+                    result = Err("could not open a game thread");
+                    break;
                 }
             }
             ok = Thread32Next(snap, &mut e);
         }
         CloseHandle(snap);
+        result
     }
 }
 
