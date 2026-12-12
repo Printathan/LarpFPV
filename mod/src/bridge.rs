@@ -8,10 +8,10 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
-pub const MAX_OPTIONS: usize = 18;
+pub const MAX_OPTIONS: usize = 20;
 pub const OSD_COLS: usize = 30;
 pub const OSD_CELLS: usize = 16 * OSD_COLS;
 pub const MAX_PLANES: usize = 48;
@@ -153,6 +153,8 @@ pub const OPT_TONE: usize = 12;
 pub const OPT_PROPS: usize = 13;
 pub const OPT_CONFIGURATOR: usize = 15;
 pub const OPT_PILOT_GEAR: usize = 17;
+/// War mode: the war drone only, and it explodes on vehicles and people (war.rs).
+pub const OPT_WAR_MODE: usize = 18;
 /// fpv_drone_flags: the pilot's OSD disable switch is on.
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
 /// fpv_drone_flags: libfpv hears the drone from the pilot (its "Hear the drone from" setting and
@@ -171,20 +173,20 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, planes) == 280);
     assert!(core::mem::offset_of!(Bridge, opt_request) == 4320);
     assert!(core::mem::offset_of!(Bridge, opt_values) == 4344);
-    assert!(core::mem::offset_of!(Bridge, opt_labels) == 4416);
-    assert!(core::mem::offset_of!(Bridge, opt_texts) == 4848);
-    assert!(core::mem::offset_of!(Bridge, configurator) == 5568);
-    assert!(core::mem::offset_of!(Bridge, osd_seq) == 5632);
-    assert!(core::mem::offset_of!(Bridge, osd) == 5640);
-    assert!(core::mem::offset_of!(Bridge, pilot) == 6120);
-    assert!(core::mem::offset_of!(Bridge, video_seq) == 6144);
-    assert!(core::mem::offset_of!(Bridge, video_lines) == 6160);
-    assert!(core::mem::offset_of!(Bridge, overlay_open) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
-    assert!(core::mem::offset_of!(Bridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
-    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
-    assert!(core::mem::offset_of!(Bridge, rotation) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
-    assert!(core::mem::offset_of!(Bridge, view) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
-    assert!(core::mem::size_of::<Bridge>() == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
+    assert!(core::mem::offset_of!(Bridge, opt_labels) == 4424);
+    assert!(core::mem::offset_of!(Bridge, opt_texts) == 4904);
+    assert!(core::mem::offset_of!(Bridge, configurator) == 5704);
+    assert!(core::mem::offset_of!(Bridge, osd_seq) == 5768);
+    assert!(core::mem::offset_of!(Bridge, osd) == 5776);
+    assert!(core::mem::offset_of!(Bridge, pilot) == 6256);
+    assert!(core::mem::offset_of!(Bridge, video_seq) == 6280);
+    assert!(core::mem::offset_of!(Bridge, video_lines) == 6296);
+    assert!(core::mem::offset_of!(Bridge, overlay_open) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
+    assert!(core::mem::offset_of!(Bridge, props_seq) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
+    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
+    assert!(core::mem::offset_of!(Bridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
+    assert!(core::mem::size_of::<Bridge>() == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
 };
 
 static mut BRIDGE: usize = 0;
