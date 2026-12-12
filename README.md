@@ -120,6 +120,7 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 | `riding_grip` | `100` | How hard bigger quads grip moving roofs, in percent (0 to 300) |
 | `surface_margin_mm` | `20` | How far from a surface the drone collides, in mm (0 to 100) |
 | `drone_model` | `1` | `0` hides the game's drone prop in the outside view (F1) |
+| `camera_hz` | `1000` | How many times a second the drone camera is written while flying, on an even clock (100 to 2000) |
 
 The camera is always kept a few cm clear of walls, so it never shows what is behind them. Whether the
 drone fits through an opening depends on the quad's size and on the game's collision there: some
@@ -192,7 +193,7 @@ only. [tools/zdr/README.md](tools/zdr/README.md) has the whole route.
 | `LarpFPV.dll` | `loader/` | Loaded by Larp or Vodka from `mods`; links the Z-ROX mod into the game |
 | `larp_fpv.dll` | `mod/` | Rust, inside the game: collision probes, flight keys, overlay (OSD, props, video look), input blocking, pedestrians (`peds.rs`) |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`) |
-| `fpvhost.dll` | `fpvhost/` | C: runs libfpv on its own thread (~400 Hz), writes the game camera, plays sound, draws the F4 window (`ui.c`), owns `larpfpv.ini` |
+| `fpvhost.dll` | `fpvhost/` | C: runs libfpv on its own thread (1 kHz while flying), writes the game camera, plays sound, draws the F4 window (`ui.c`), owns `larpfpv.ini` |
 | `libfpv.dll` | `patches/` | Built from libfpv with LarpFPV's patches |
 
 `zrox/` is the Z-ROX SDK (GPL-3.0-or-later) the mod is built on.

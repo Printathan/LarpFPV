@@ -2,9 +2,9 @@
  *
  * LarpFPV.dll (the loader) calls fpvhost_start() once while Larp starts. That starts one thread
  * of our own, which owns everything libfpv: it initialises libfpv, creates and removes the drone
- * when the in-game mod asks, ticks it about 500 times a second and writes the drone's camera
+ * when the in-game mod asks, ticks it 1000 times a second (camera_hz) and writes the drone's camera
  * straight into the game's script camera object. The game draws whatever that object holds at
- * its next frame, so the picture lags the simulation by at most ~2 ms plus the game's own frame,
+ * its next frame, so the picture lags the simulation by at most ~1 ms plus the game's own frame,
  * and no game code ever runs on our thread (game code expects the game's own threads).
  *
  * The in-game mod (a Z-ROX mod, game thread, ~30 calls a second) talks to us only through the
@@ -187,6 +187,10 @@ static const float CAMERA_CLEARANCE = 0.07f;
 #define MOVING_MATERIAL 1
 static const float MOVING_FRICTION = 0.9f, MOVING_RESTITUTION = 0.0f;
 static int g_riding_grip = 100;
+/* Camera writes a second while flying (larpfpv.ini camera_hz, 100 to 2000). Scheduled on a fixed
+ * clock, so each game frame finds a write of nearly the same age (the old "2 ms after the work"
+ * wait gave about 400 a second, 0 to 2.5 ms old). */
+static int g_camera_hz = 1000;
 
 static FpvBridge g_bridge;
 static FILE *g_log;
@@ -999,6 +1003,10 @@ static void load_settings(void) {
     g_riding_grip = (int)GetPrivateProfileIntW(L"settings", L"riding_grip", 100, g_ini);
     if (g_riding_grip < 0) g_riding_grip = 0;
     if (g_riding_grip > 300) g_riding_grip = 300;
+    g_camera_hz = (int)GetPrivateProfileIntW(L"settings", L"camera_hz", 1000, g_ini);
+    if (g_camera_hz < 100) g_camera_hz = 100;
+    if (g_camera_hz > 2000) g_camera_hz = 2000;
+    logf_("camera writes: %d a second while flying", g_camera_hz);
     logf_("surface margin %.0f mm, riding grip %d%%", g_surface_margin * 1000.0f, g_riding_grip);
     /* drone_model = 0: no drone drawn where it flies; 1: the game's prop */
     g_bridge.drone_model = GetPrivateProfileIntW(L"settings", L"drone_model", 1, g_ini);
@@ -2051,6 +2059,7 @@ static DWORD WINAPI host_thread(void *arg) {
     uintptr_t vtable = 0;
     int64_t vtable_for = 0;
     uint32_t ticks = 0, idle_ticks = 0;
+    LONGLONG next_due = last.QuadPart; /* QPC time of the next pass while flying */
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for ShellExecute */
 
     for (;;) {
@@ -2172,13 +2181,29 @@ static DWORD WINAPI host_thread(void *arg) {
             }
         }
 
-        if (timer) {
-            LARGE_INTEGER due;
-            due.QuadPart = g_drone && !g_parked ? -20000 : -100000; /* 2 ms flying, 10 ms idle (100 ns units) */
-            SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
-            WaitForSingleObject(timer, INFINITE);
+        LARGE_INTEGER end;
+        QueryPerformanceCounter(&end);
+        LONGLONG wait_100ns;
+        if (g_drone && !g_parked) {
+            /* Flying: a fixed clock of g_camera_hz, not a fixed wait after the work. */
+            LONGLONG period = freq.QuadPart / g_camera_hz;
+            next_due += period;
+            if (next_due < end.QuadPart - freq.QuadPart / 20) next_due = end.QuadPart + period; /* fell far behind: resync */
+            LONGLONG left = next_due - end.QuadPart;
+            wait_100ns = left > 0 ? left * 10000000 / freq.QuadPart : 0;
         } else {
-            Sleep(g_drone && !g_parked ? 2 : 10);
+            next_due = end.QuadPart;
+            wait_100ns = 100000; /* 10 ms idle */
+        }
+        if (wait_100ns > 0) {
+            if (timer) {
+                LARGE_INTEGER due;
+                due.QuadPart = -wait_100ns; /* relative, 100 ns units */
+                SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+                WaitForSingleObject(timer, INFINITE);
+            } else {
+                Sleep((DWORD)((wait_100ns + 9999) / 10000));
+            }
         }
     }
 }
