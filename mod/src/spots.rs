@@ -54,6 +54,8 @@ struct State {
     next_check: u64,
     /// The game refused a blip: said once per refusal streak, not every second.
     refused: bool,
+    /// spots.txt changed but could not be read whole: said once, retried every check.
+    unreadable: bool,
     /// The icon (sprite hash) our markers get. `None` until it is known: from larp_fpv.toml, or
     /// copied from one of the game's own markers of the same type.
     sprite: Option<u32>,
@@ -99,6 +101,7 @@ pub fn configure(module: &mut Mod) {
             stamp: None,
             next_check: 0,
             refused: false,
+            unreadable: false,
             sprite,
             sprite_auto,
             next_sprite_scan: 0,
@@ -360,6 +363,50 @@ fn save(st: &mut State) -> bool {
     ok
 }
 
+/// The most spots.txt we read; a bigger file is left alone (and never overwritten).
+const MAX_BYTES: usize = 1 << 20;
+
+/// Takes in spots.txt if it changed since we last read or wrote it. False while it changed but
+/// can't be read whole (locked, mid-write, too big): the spots we have are kept, the file is left
+/// alone, and the next check tries again.
+fn reload(game: &Game<'_>, st: &mut State) -> bool {
+    let p = path();
+    let stamp = sys::file_stamp(&p);
+    if stamp == st.stamp {
+        return true;
+    }
+    // Gone: no spots. There: only all of it, never a part read before an error.
+    let text = match stamp {
+        None => Some(String::new()),
+        Some((size, _)) => sys::read_file(&p, MAX_BYTES)
+            .filter(|b| b.len() as u64 == size)
+            .map(|b| String::from_utf8_lossy(&b).into_owned()),
+    };
+    let Some(text) = text else {
+        if !st.unreadable {
+            st.unreadable = true;
+            let size = stamp.map_or(0, |s| s.0);
+            zrox::log!(
+                "larp-fpv: spots.txt changed but could not be read whole ({size} bytes{}); keeping the spots we have, trying again",
+                if size > MAX_BYTES as u64 { ", over 1 MiB" } else { "" }
+            );
+        }
+        return false;
+    };
+    st.unreadable = false;
+    let old = core::mem::take(&mut st.lines);
+    for l in old {
+        if let Line::Spot(mut s) = l {
+            take_down(game, &mut s);
+        }
+    }
+    st.lines = parse(&text);
+    st.stamp = stamp;
+    let n = spots(st).count();
+    zrox::log!("larp-fpv: spots.txt read: {n} spot(s)");
+    true
+}
+
 /// Called every tick: keeps the markers on the map in step with spots.txt.
 pub fn tick(game: &Game<'_>) {
     let Some(st) = state() else { return };
@@ -371,21 +418,7 @@ pub fn tick(game: &Game<'_>) {
         return;
     }
     st.next_check = now + CHECK_MS;
-    let p = path();
-    let stamp = sys::file_stamp(&p);
-    if stamp != st.stamp {
-        let text = sys::read_file(&p, 1 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let old = core::mem::take(&mut st.lines);
-        for l in old {
-            if let Line::Spot(mut s) = l {
-                take_down(game, &mut s);
-            }
-        }
-        st.lines = parse(&text);
-        st.stamp = stamp;
-        let n = spots(st).count();
-        zrox::log!("larp-fpv: spots.txt read: {n} spot(s)");
-    }
+    reload(game, st);
     let (kind, style, sprite) = (st.kind, st.style, st.sprite);
     let (mut added, mut refused) = (0u32, None);
     for s in spots(st) {
@@ -444,6 +477,12 @@ pub fn toggle(game: &Game<'_>, paused: bool) {
             }
         },
     };
+    // An edit made since the last check (up to a second ago) comes in first, so the save below
+    // keeps it; a file we can't read whole is not overwritten.
+    if !reload(game, st) {
+        let _ = game.notify("LarpFPV could not read spots.txt, so it was not changed (see zrox.log)");
+        return;
+    }
     let flat = |a: Vec3, b: Vec3| libm::hypotf(a.x - b.x, a.y - b.y);
     let near = st.lines.iter().position(|l| matches!(l, Line::Spot(s) if flat(s.at, at) <= REMOVE_WITHIN_M));
     let msg = if let Some(i) = near {

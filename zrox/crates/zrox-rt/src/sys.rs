@@ -432,7 +432,9 @@ pub fn rename_replace(from: &WidePath, to: &WidePath) -> bool {
 
 /// Writes a whole file so that a reader (or a crash) sees either the old or the new contents: the
 /// data goes to `<path>.tmp`, which then replaces `path`. Without `MoveFileExW` in the game, the
-/// file is written in place. Returns whether it worked.
+/// file is written in place. Returns whether it worked. If even `<path>.tmp` can't be written (a
+/// full disk), `path` is left as it was: writing it in place would truncate it first and could
+/// lose it.
 pub fn write_file_atomic(path: &WidePath, data: &[u8]) -> bool {
     let tmp = path.with_suffix(".tmp");
     let written = File::create(&tmp).is_some_and(|mut f| {
@@ -444,6 +446,9 @@ pub fn write_file_atomic(path: &WidePath, data: &[u8]) -> bool {
         return true;
     }
     delete_file(&tmp);
+    if !written {
+        return false;
+    }
     File::create(path).is_some_and(|mut f| {
         let ok = f.write(data);
         f.flush();
