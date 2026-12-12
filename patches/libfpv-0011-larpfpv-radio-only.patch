@@ -30,7 +30,7 @@ index 99fe1dc..9567f51 100644
  
  FPV_API fpv_result fpv_cli_exec(const char *commands, char **outOutput) {
 diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
-index 48acbf2..129b3bf 100644
+index 48acbf2..93733f7 100644
 --- a/src/client/input/input.cpp
 +++ b/src/client/input/input.cpp
 @@ -259,11 +259,11 @@ bool InputManager::controlOn(uint32_t id) {
@@ -47,7 +47,7 @@ index 48acbf2..129b3bf 100644
          padButtons |= d.padButtons;
          padLT = std::max(padLT, d.pad[4]);
          padRT = std::max(padRT, d.pad[5]);
-@@ -543,7 +543,26 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+@@ -543,7 +543,35 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
          };
          // The chosen device back under a new GUID (a Bluetooth radio after reconnecting): the one
          // connected device of its name with a mapping that fits stands in for it.
@@ -71,10 +71,19 @@ index 48acbf2..129b3bf 100644
 +        if (padsOut && !preferred.empty())
 +            for (const RawDevice &d : m_devices)
 +                if (d.guid == preferred && d.isGamepad && !d.looksLikeRadio && !mappingOf(d)) preferred.clear();
++        // So is one that is not connected now, unless it is a radio with a complete mapping (by
++        // its guid or name): an unplugged gamepad must not stay "the chosen device" and shut out
++        // the connected radio (a failsafe mid-flight, or no radio at all from the start).
++        if (padsOut && !preferred.empty() &&
++            std::none_of(m_devices.begin(), m_devices.end(), [&](const RawDevice &d) { return d.guid == preferred; }) &&
++            std::none_of(m_mappings.begin(), m_mappings.end(), [&](const DeviceMapping &mm) {
++                return mm.complete && (mm.guid == preferred || (!m_preferredName.empty() && mm.name == m_preferredName));
++            }))
++            preferred.clear();
          if (!preferred.empty() && !m_preferredName.empty() &&
              std::none_of(m_devices.begin(), m_devices.end(), [&](const RawDevice &d) { return d.guid == preferred; })) {
              const RawDevice *only = nullptr;
-@@ -562,11 +581,11 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+@@ -562,11 +590,11 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
                  radioMap = m;
              } else if (!m && d.looksLikeRadio && !unmapped) {
                  unmapped = &d;
@@ -88,7 +97,7 @@ index 48acbf2..129b3bf 100644
              st.preferredName = m_preferredName;
              st.preferredMissing = !preferredFound;
              if (st.preferredMissing && !m_preferredWasMissing)
-@@ -595,6 +614,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+@@ -595,6 +623,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
                  mapGamepad(*pad, dt, ch);
                  st.source = InputSource::Gamepad;
                  st.deviceName = pad->name;
@@ -99,7 +108,7 @@ index 48acbf2..129b3bf 100644
              } else if (m_keyboardEnabled) {
                  mapKeyboard(dt, st.radioDetected, ch);
                  st.source = InputSource::Keyboard;
-@@ -615,7 +638,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+@@ -615,7 +647,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
          m_toggleGuid.clear();
      }
      // the wizard's presses are not the game's
@@ -147,10 +156,10 @@ index 715199a..895c826 100644
      std::atomic<float> m_kbThrottleExpo{kDefaultKeyboardThrottleExpo};
      std::atomic<float> m_kbYawExpo{kDefaultKeyboardYawExpo};
 diff --git a/tests/test_input.cpp b/tests/test_input.cpp
-index d714c0e..52e2ab2 100644
+index d714c0e..a59cec3 100644
 --- a/tests/test_input.cpp
 +++ b/tests/test_input.cpp
-@@ -148,6 +148,66 @@ int main() {
+@@ -148,6 +148,108 @@ int main() {
          st = none.status();
          CHECK(st.source != InputSource::Radio, "nameless device: no mapping by name (source %d)", (int)st.source);
      }
@@ -213,6 +222,48 @@ index d714c0e..52e2ab2 100644
 +        im.update(4.5, 0.01f, out, lost);
 +        CHECK(im.status().source == InputSource::Gamepad, "option off: the gamepad flies again (source %d)",
 +              (int)im.status().source);
++    }
++    {
++        // LarpFPV radio only: a gamepad once chosen to fly with, then unplugged, never shuts out
++        // the connected radio; a chosen radio that goes away still failsafes.
++        InputManager im;
++        im.setDataDir((dir / "radio-only-unplugged").string());
++        im.setBackend(std::make_unique<FakeBackend>(&devices));
++        im.setRadioOnly(true);
++        DeviceMapping m;
++        m.guid = radio.guid;
++        m.name = radio.name;
++        m.complete = true;
++        for (int c = 0; c < 4; c++) m.channels[c].axis = c;
++        im.setMapping(m);
++        im.setPreferred(pad.guid, pad.name);
++        devices = {radio, pad};
++        im.update(5.0, 0.01f, out, lost);
++        CHECK(im.status().source == InputSource::Radio && !lost, "chosen pad and radio: the radio flies (source %d)",
++              (int)im.status().source);
++        devices = {radio};  // the pad is unplugged mid-flight
++        im.update(5.1, 0.01f, out, lost);
++        CHECK(!lost, "chosen pad unplugged: the connected radio is not lost");
++        CHECK(im.status().source == InputSource::Radio && im.status().deviceName == radio.name,
++              "chosen pad unplugged: the radio still flies (source %d, %s)", (int)im.status().source,
++              im.status().deviceName.c_str());
++
++        InputManager absent;  // the chosen pad is not there at all from the start
++        absent.setDataDir((dir / "radio-only-absent").string());
++        absent.setBackend(std::make_unique<FakeBackend>(&devices));
++        absent.setRadioOnly(true);
++        absent.setMapping(m);
++        absent.setPreferred(pad.guid, pad.name);
++        devices = {radio};
++        absent.update(6.0, 0.01f, out, lost);
++        CHECK(absent.status().source == InputSource::Radio, "chosen pad absent at start: the radio flies (source %d, %s)",
++              (int)absent.status().source, absent.status().deviceName.c_str());
++
++        absent.setPreferred(radio.guid, radio.name);  // a chosen radio that drops out still failsafes
++        absent.update(6.1, 0.01f, out, lost);
++        devices = {pad};
++        absent.update(6.2, 0.01f, out, lost);
++        CHECK(lost, "chosen radio gone: failsafe as before");
 +    }
      fs::remove_all(dir);
      std::printf("%d checks, %d failures\n", g_checks, g_failures);
