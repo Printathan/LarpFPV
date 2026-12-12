@@ -33,7 +33,7 @@ peds_look_cooldown_ms = 8000
 
 # A drone passing closer than peds_close_pass metres, at peds_close_pass_speed m/s or faster
 # (or hovering at half that distance), makes people get peds_walk_away metres away from it,
-# taking a way around walls and cars (the game's own flee). They go back to what they were doing
+# heading for a spot on the walkable ground, around walls and cars. They go back to what they were doing
 # once that far, after peds_walk_away_ms, or when they stop getting anywhere, and the same person
 # doesn't get away again for peds_walk_cooldown_ms.
 peds_close_pass = 2.5
