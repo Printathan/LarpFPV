@@ -255,10 +255,16 @@ fn register(module: &mut Mod) {
             let result = if down && !held && now.saturating_sub(pressed_at) >= FRESH_HOLD_MS {
                 held = true;
                 zrox::log!("larp-fpv: F2 held: a fresh drone");
-                if flight().is_some() {
-                    end_flight(game, "F2 held");
+                let ended = end_flight(game, "F2 held");
+                let result = take_off(game);
+                // No fresh drone after all: the one that flew would fly on with no camera (and its
+                // sound) until the next F2, so park it where it is.
+                if result.is_err() && ended {
+                    if let Ok(b) = bridge::get() {
+                        b.park();
+                    }
                 }
-                take_off(game)
+                result
             } else if !down && was_down && !held && focused {
                 if flight().is_some() {
                     park(game, "F2");
@@ -534,6 +540,15 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         }
     }
     let b = bridge::get().ok()?;
+    // fpvhost handled the take-off but has no drone (it could not create one): give the player
+    // the character back, with fpvhost's reason, rather than a camera nothing moves.
+    if b.idle() && b.state() == bridge::STATE_READY {
+        let why = b.message();
+        end_flight(game, "fpvhost has no drone");
+        zrox::log!("larp-fpv: no drone: {why}");
+        let _ = game.notify(&alloc::format!("LarpFPV: {why} (see fpvhost.log)"));
+        return None;
+    }
     // Until fpvhost has handled the spawn, its position is still the last flight's (or zero).
     let drone = if b.idle() { b.position() } else { f.start };
     if !drone.is_finite() {

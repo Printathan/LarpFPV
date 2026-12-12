@@ -1923,18 +1923,24 @@ static void spawn(void) {
     memcpy(desc.pilot_position, g_bridge.spawn, sizeof desc.pilot_position);
     memcpy(g_bridge.rotation, desc.rotation, sizeof g_bridge.rotation);
     desc.preset = LIBFPV_MENU ? war_spawn_preset() : preset_name(g_opt[O_PRESET]); /* NULL: libfpv's last choice */
-    fpv_result r = fpv_drone_create(&desc, &g_drone);
-    if (r != FPV_OK) {
+    /* FPVHOST_FAIL_SPAWN=1: every take-off fails, to test the mod's way back from it. */
+    const char *fail = getenv("FPVHOST_FAIL_SPAWN");
+    int forced = fail && atoi(fail) > 0;
+    fpv_result r = forced ? FPV_ERROR_INVALID_ARGUMENT : fpv_drone_create(&desc, &g_drone);
+    if (r != FPV_OK && !forced) {
         logf_("preset \"%s\" refused (%s); using the last or default preset", desc.preset, fpv_last_error());
         desc.preset = NULL;
         r = fpv_drone_create(&desc, &g_drone);
     }
     if (r != FPV_OK) {
+        /* No drone now (the last one was deleted above): READY, so the mod ends the flight it
+         * started and the next F2 takes off afresh rather than "flying on" a drone that is gone. */
         char text[160];
-        snprintf(text, sizeof text, "the drone could not be created: %s", fpv_last_error());
+        snprintf(text, sizeof text, "the drone could not be created: %s", forced ? "FPVHOST_FAIL_SPAWN is set" : fpv_last_error());
         logf_("%s", text);
         set_message(text);
         g_drone = NULL;
+        InterlockedExchange(&g_bridge.state, STATE_READY);
         return;
     }
     fpv_drone_repair(g_drone); /* a full pack, which then never drains */
