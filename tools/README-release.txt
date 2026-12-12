@@ -1,4 +1,8 @@
-LarpFPV v{VERSION} - FPV drone mod for Larp 1.2.2 to 1.3.0 and Vodka 0.5.4 to 0.5.5
+LarpFPV v{VERSION} - FPV drone mod for Vodka 0.5.4 to 0.6.1 and Larp 1.2.2 to 1.3.0
+
+VODKA OR LARP? Vodka is recommended: it runs the game at a higher frame rate, and on Larp the
+drone camera can stutter when the frame rate drops. LarpFPV is now tested mainly on Vodka;
+Larp still works but gets less thorough testing.
 
 INSTALL (close the game first; nothing in the game folder is changed)
 On Larp, any of these works:
@@ -96,6 +100,13 @@ PHYSICS
   restarts). The "Battery drains" checkbox in libfpv's Drone tab lasts only until the next
   start or the next change of the Physics option.
 
+WAR MODE
+  F4 > Fly > War mode (war_mode=1 in larpfpv.ini), off by default: you fly a heavier 7" war
+  drone with a trigger on its nose. It explodes when anything touches the front, or when it
+  hits a vehicle or a person; animals don't set it off and are kept safe from the blast. A
+  camera shows the blast for 3 seconds, then you're back with your character; F2 takes off a
+  new drone. Turning it off gives you your own quad back.
+
 PILOT GEAR
   F4 > Fly > Pilot gear: while you fly, your character wears VR-style goggles and holds a game
   controller as a stand-in radio. Off by default. Parking puts the clothes back as they were.
@@ -115,7 +126,9 @@ SOUND
   - Auto: from the drone on the drone's camera, from the pilot on the outside view (F1).
 
 PEOPLE
-  People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
+  People turn to look at the drone, get out of its way when it buzzes past (around walls, not
+  into them), run out of the area after a very fast pass, repeated buzzing or seeing someone
+  hurt, and get hurt when it hits
   them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
   drones of 250 g and up can knock someone over. Every hit is logged in
   Larp\mods\LarpFPV\zrox.log; the numbers are in larp_fpv.toml (restart the game after a change). Story and mission characters
