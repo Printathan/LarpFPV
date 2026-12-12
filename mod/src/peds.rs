@@ -151,6 +151,7 @@ struct Person {
     /// Where they are headed (a point on the walkable ground), and when and where they set off.
     target: Vec3,
     started: (u64, Vec3),
+    leg_started: u64,
     /// When the person was last seen to make headway, and where: someone stuck against something
     /// is let go instead of being kept at it.
     headway: (u64, Vec3),
@@ -183,6 +184,8 @@ struct State {
     next_summary: u64,
     /// Where the drone last hurt someone, and until when people around there run off.
     alarm: Option<(Vec3, u64)>,
+    /// Line-of-sight probes left this tick for picking where people go.
+    route_probes: u32,
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -202,6 +205,7 @@ fn state() -> &'static mut State {
         looks: 0,
         next_summary: 0,
         alarm: None,
+        route_probes: 0,
     })
 }
 
@@ -270,6 +274,7 @@ pub fn configure(module: &mut Mod) {
 pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
     let s = state();
     let now = game.now_ms();
+    s.route_probes = ROUTE_PROBES_PER_TICK;
     housekeeping(game, s, now);
     let Some((at, velocity)) = drone.filter(|(p, v)| p.is_finite() && v.is_finite()) else {
         s.last = None;
@@ -334,6 +339,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     flee_from: Vec3::ZERO,
                     target: Vec3::ZERO,
                     started: (0, Vec3::ZERO),
+                    leg_started: 0,
                     headway: (0, Vec3::ZERO),
                     escaping: false,
                     restarts: 0,
@@ -439,7 +445,6 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
             continue;
         }
         if s.people[i].walking.is_some() {
-            keep_going(game, s, i, &p, pos, at, now);
             continue;
         }
         if close && now >= s.people[i].next_walk {
@@ -489,12 +494,20 @@ fn safe_point(game: &Game<'_>, near: Vec3) -> Option<Vec3> {
     (found && v.is_finite() && v.length() > 1.0).then_some(v)
 }
 
-/// A point about `dist` metres from `pos`, away from the drone, on the walkable ground: a few
-/// directions around "straight away" are tried, and the one that ends farthest from the drone
-/// wins. A straight line could end inside a wall or a building, and the person would push
-/// against it. The bool says whether the ground was found.
-fn pick_target(game: &Game<'_>, pos: Vec3, drone: Vec3, side: Vec3, dist: f32) -> (Vec3, bool) {
-    let mut away = Vec3::new(pos.x - drone.x, pos.y - drone.y, 0.0);
+/// Line-of-sight probes per tick for picking where people go (the drone's own collision probes
+/// share the game's budget).
+const ROUTE_PROBES_PER_TICK: u32 = 12;
+/// One leg of running out of the area (m): short legs, each to a spot in plain sight, keep people
+/// on ways they can take; the next leg starts where one ends.
+const ESCAPE_LEG_M: f32 = 15.0;
+
+/// A point about `dist` metres from `pos`, away from `from`, on the walkable ground. A few
+/// directions around "straight away" are tried; a spot in plain sight from the person (nothing
+/// between at chest height) beats one behind a wall, then the one farthest from `from` wins.
+/// `avoid`: a spot that just failed. The bool says whether walkable ground was found.
+#[allow(clippy::too_many_arguments)]
+fn pick_target(game: &Game<'_>, s: &mut State, p: &zrox::Ped<'_>, pos: Vec3, from: Vec3, side: Vec3, dist: f32, avoid: Option<Vec3>) -> (Vec3, bool) {
+    let mut away = Vec3::new(pos.x - from.x, pos.y - from.y, 0.0);
     if away.length() < 0.2 {
         // Right under it: off to the side of where it flies.
         away = Vec3::new(-side.y, side.x, 0.0);
@@ -509,11 +522,23 @@ fn pick_target(game: &Game<'_>, pos: Vec3, drone: Vec3, side: Vec3, dist: f32) -
         let (sn, cs) = (libm::sinf(deg.to_radians()), libm::cosf(deg.to_radians()));
         let dir = Vec3::new(away.x * cs - away.y * sn, away.x * sn + away.y * cs, 0.0);
         let Some(spot) = safe_point(game, pos + dir * dist) else { continue };
-        // Somewhere worth going: not back past the drone, and a fair way off.
-        if flat(spot - pos).length() < (dist * 0.4).min(4.0) {
+        // Somewhere worth going: a fair way off, and not the spot that just failed.
+        if flat(spot - pos).length() < (dist * 0.4).min(4.0) || avoid.is_some_and(|a| flat(spot - a).length() < 3.0) {
             continue;
         }
-        let score = flat(spot - drone).length();
+        let mut score = flat(spot - from).length();
+        if s.route_probes > 0 {
+            s.route_probes -= 1;
+            let eye = pos + Vec3::UP * 0.4;
+            let to = spot + Vec3::UP * 1.0;
+            let clear = game
+                .raycast(eye, to, Hits::MAP | Hits::OBJECTS, Some(&**p))
+                .ok()
+                .map(|hit| hit.is_none_or(|h| h.position.distance(eye) > eye.distance(to) - 0.5));
+            if clear == Some(true) {
+                score += 1000.0;
+            }
+        }
         if best.is_none_or(|(b, _)| score > b) {
             best = Some((score, spot));
         }
@@ -524,18 +549,17 @@ fn pick_target(game: &Game<'_>, pos: Vec3, drone: Vec3, side: Vec3, dist: f32) -
     }
 }
 
-/// Sends the person to a walkable point `dist` metres away from the drone.
+/// Sends the person to a walkable point `dist` metres away from `from`.
 #[allow(clippy::too_many_arguments)]
-fn set_off(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, side: Vec3, dist: f32, gait: Gait, until: u64, now: u64) -> bool {
-    let (target, walkable) = pick_target(game, pos, drone, side, dist);
+fn set_off(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, from: Vec3, side: Vec3, dist: f32, gait: Gait, until: u64, now: u64, avoid: Option<Vec3>) -> bool {
+    let (target, walkable) = pick_target(game, s, p, pos, from, side, dist, avoid);
     let person = &mut s.people[i];
     if let Some((task, _)) = person.walking.take() {
         task.cancel(game);
     }
-    person.flee_from = drone;
     person.target = target;
-    person.started = (now, pos);
     person.headway = (now + START_GRACE_MS, pos);
+    person.leg_started = now;
     match p.go_to(target, gait) {
         Ok(task) => {
             person.walking = Some((task, until));
@@ -562,8 +586,10 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
     person.next_look = now + t.walk_away_ms + 2000;
     person.escaping = false;
     person.restarts = 0;
+    person.flee_from = drone;
+    person.started = (now, pos);
     let gait = if speed > 6.0 { Gait::Run } else { Gait::Walk };
-    set_off(game, s, i, p, pos, drone, velocity, t.walk_away, gait, now + t.walk_away_ms, now);
+    set_off(game, s, i, p, pos, drone, velocity, t.walk_away, gait, now + t.walk_away_ms, now, None);
 }
 
 /// How far a person must get in `HEADWAY_MS` to count as getting somewhere (m).
@@ -571,15 +597,17 @@ const HEADWAY_M: f32 = 0.5;
 const HEADWAY_MS: u64 = 2000;
 /// People take a moment to react (startle, turn) before they move: no headway is asked for then.
 const START_GRACE_MS: u64 = 2500;
-/// How often someone running out of the area who got stuck is sent another way.
-const ESCAPE_RESTARTS: u8 = 3;
+/// How often someone running out of the area is sent another way after getting stuck or a leg
+/// the game could not take.
+const ESCAPE_RESTARTS: u8 = 4;
 /// How long people around someone the drone hurt run off when they get near there.
 const ALARM_MS: u64 = 3000;
 /// Close enough to the point they headed for (m).
-const ARRIVED_M: f32 = 1.5;
+const ARRIVED_M: f32 = 2.0;
 
-/// Sends the person out of the area at a sprint: to a walkable point `peds_escape_distance` metres
-/// away from the drone, for at most `peds_escape_ms`, another way if they get stuck.
+/// Sends the person out of the area at a sprint, in legs of `ESCAPE_LEG_M` to spots in plain
+/// sight, until they are `peds_escape_distance` metres from where the drone was or
+/// `peds_escape_ms` is up.
 #[allow(clippy::too_many_arguments)]
 fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, now: u64, why: &str) {
     let t = s.tuning;
@@ -587,46 +615,65 @@ fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3
     person.escaping = true;
     person.restarts = 0;
     person.buzzes = 0;
+    person.flee_from = drone;
+    person.started = (now, pos);
     person.next_walk = now + t.escape_ms + t.walk_cooldown_ms;
     person.next_look = now + t.escape_ms + 2000;
     person.next_escape = now + t.escape_ms + t.walk_cooldown_ms;
     zrox::log!("larp-fpv: ped {:#x}/{} runs out of the area ({why})", person.address, person.slot);
-    if !set_off(game, s, i, p, pos, drone, Vec3::new(1.0, 0.0, 0.0), t.escape_distance, Gait::Sprint, now + t.escape_ms, now) {
+    let leg = ESCAPE_LEG_M.min(t.escape_distance);
+    if !set_off(game, s, i, p, pos, drone, Vec3::new(1.0, 0.0, 0.0), leg, Gait::Sprint, now + t.escape_ms, now, None) {
         s.people[i].escaping = false;
     }
 }
 
-/// While a person gets away: ends it once they reach the point, are far enough from where the
-/// drone was, or stop making headway (pressed against something or cornered). Someone running
-/// out of the area who gets stuck is sent another way a few times first.
-fn keep_going(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, now: u64) {
+/// Someone getting away, each tick wherever they are: ends it once they are far enough from where
+/// the drone was, the time is up, or they stop making headway. Someone running out of the area
+/// goes on with another leg when they reach a spot, and is sent another way (a few times) when
+/// they get stuck or the game gives up on the leg.
+fn tend(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, now: u64) {
     let t = s.tuning;
-    let person = &mut s.people[i];
+    let person = &s.people[i];
     let Some((task, until)) = person.walking else { return };
+    let Ok(pos) = p.position() else { return };
     let flat = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
-    let goal = if person.escaping { t.escape_distance } else { t.walk_away };
+    let escaping = person.escaping;
+    let goal = if escaping { t.escape_distance } else { t.walk_away };
     let arrived = flat(pos - person.target).length() < ARRIVED_M;
     let far = flat(pos - person.flee_from).length() >= goal;
+    let ended = task.status(game).is_done();
+    let person = &mut s.people[i];
     if now >= person.headway.0 && flat(pos - person.headway.1).length() >= HEADWAY_M {
         person.headway = (now, pos);
     }
     let stuck = now.saturating_sub(person.headway.0) >= HEADWAY_MS;
-    if stuck && person.escaping && person.restarts < ESCAPE_RESTARTS && !far && !arrived {
-        let restarts = person.restarts + 1;
-        zrox::log!("larp-fpv: ped {:#x}/{} got stuck running off; another way ({restarts})", person.address, person.slot);
-        // From the drone as it is now, and from where they got stuck.
-        set_off(game, s, i, p, pos, drone, Vec3::new(1.0, 0.0, 0.0), t.escape_distance, Gait::Sprint, until, now);
-        s.people[i].restarts = restarts;
-        return;
+    let time_up = now >= until;
+    if escaping && !far && !time_up {
+        let leg = ESCAPE_LEG_M.min(t.escape_distance);
+        let from = person.flee_from;
+        if arrived {
+            set_off(game, s, i, p, pos, from, Vec3::new(1.0, 0.0, 0.0), leg, Gait::Sprint, until, now, None);
+            return;
+        }
+        if (stuck || ended) && person.restarts < ESCAPE_RESTARTS {
+            person.restarts += 1;
+            let failed = person.target;
+            zrox::log!(
+                "larp-fpv: ped {:#x}/{} {} running off; another way ({})",
+                person.address, person.slot, if stuck { "got stuck" } else { "could not go that way" }, person.restarts
+            );
+            set_off(game, s, i, p, pos, from, Vec3::new(1.0, 0.0, 0.0), leg, Gait::Sprint, until, now, Some(failed));
+            return;
+        }
     }
-    if arrived || far || stuck {
+    if arrived || far || stuck || ended || time_up {
         task.cancel(game);
         person.walking = None;
         person.escaping = false;
         zrox::log!(
-            "larp-fpv: ped {:#x}/{} done getting away ({}): moved {:.1} m in {} ms",
+            "larp-fpv: ped {:#x}/{} done getting away ({}): {:.1} m from the start in {} ms",
             person.address, person.slot,
-            if arrived { "reached the point" } else if far { "far enough" } else { "no headway" },
+            if far { "far enough" } else if time_up { "time up" } else if arrived { "reached the spot" } else if stuck { "no headway" } else { "the game ended it" },
             flat(pos - person.started.1).length(), now.saturating_sub(person.started.0)
         );
     }
@@ -635,17 +682,19 @@ fn keep_going(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: 
 /// Calls off step-away tasks that are done, lets people fall limp again, gives the shove to people
 /// who fell, forgets people gone.
 fn housekeeping(game: &Game<'_>, s: &mut State, now: u64) {
-    for person in s.people.iter_mut() {
-        if let Some((task, until)) = person.walking {
-            // The game's go-to holds the person at the spot: release them to what they did.
-            if now >= until || task.status(game).is_done() {
-                task.cancel(game);
-                person.walking = None;
-                person.escaping = false;
-                zrox::log!(
-                    "larp-fpv: ped {:#x}/{} done getting away ({}) after {} ms",
-                    person.address, person.slot, if now >= until { "time up" } else { "task ended" }, now.saturating_sub(person.started.0)
-                );
+    if s.people.iter().any(|q| q.walking.is_some()) {
+        let peds = game.peds();
+        for i in 0..s.people.len() {
+            let Some((task, _)) = s.people[i].walking else { continue };
+            let (address, slot) = (s.people[i].address, s.people[i].slot);
+            match peds.iter().find(|p| p.address() == address && p.slot() == slot) {
+                Some(p) => tend(game, s, i, p, now),
+                None => {
+                    // Gone (despawned): nothing to call off but the task.
+                    task.cancel(game);
+                    s.people[i].walking = None;
+                    s.people[i].escaping = false;
+                }
             }
         }
     }
