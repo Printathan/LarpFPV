@@ -42,6 +42,19 @@ pub struct Tuning {
     pub walk_away_ms: u64,
     /// `peds_walk_cooldown_ms`: how long before the same person steps away again.
     pub walk_cooldown_ms: u64,
+    /// `peds_escape_speed` (m/s): a pass this fast within `close_pass` makes people get out of the
+    /// area altogether instead of stepping away.
+    pub escape_speed: f32,
+    /// `peds_escape_buzzes`: so does the drone's this-many-th close pass by the same person within
+    /// `peds_escape_buzz_window_ms` (0: never).
+    pub escape_buzzes: u32,
+    pub escape_buzz_window_ms: u64,
+    /// `peds_escape_witness` (m): people this close to someone the drone hurts get out too (0: never).
+    pub escape_witness: f32,
+    /// `peds_escape_distance` (m): how far from the drone they get before they calm down...
+    pub escape_distance: f32,
+    /// `peds_escape_ms`: ...or how long they keep running at most.
+    pub escape_ms: u64,
     /// `peds_damage_scale`: percent of a person's health per joule^exponent.
     pub damage_scale: f32,
     /// `peds_damage_exponent`: how much faster than the energy the damage grows.
@@ -70,6 +83,12 @@ impl Tuning {
         walk_away: 7.0,
         walk_away_ms: 6000,
         walk_cooldown_ms: 10_000,
+        escape_speed: 12.0,
+        escape_buzzes: 3,
+        escape_buzz_window_ms: 60_000,
+        escape_witness: 15.0,
+        escape_distance: 50.0,
+        escape_ms: 25_000,
         damage_scale: 0.06,
         damage_exponent: 1.3,
         min_energy: 0.5,
@@ -132,6 +151,17 @@ struct Person {
     /// When the person was last seen to make headway, and where: someone stuck against something
     /// is let go instead of being kept at it.
     headway: (u64, Vec3),
+    /// Getting out of the area (not just stepping away), and how often the flee was given again
+    /// after they got stuck.
+    escaping: bool,
+    restarts: u8,
+    /// When the person may be sent running out of the area again.
+    next_escape: u64,
+    /// Close passes counted since `buzz_since`; whether the drone is passing close right now (one
+    /// pass lasts several ticks and counts once).
+    buzzes: u32,
+    buzz_since: u64,
+    in_pass: bool,
     /// When the person may fall limp again after a whoop's hit (it was allowed before).
     restore_ragdoll: Option<u64>,
     /// The shove that waits for the person to fall, and when the fall was asked for.
@@ -148,6 +178,8 @@ struct State {
     next_quad_check: u64,
     looks: u32,
     next_summary: u64,
+    /// Where the drone last hurt someone, and until when people around there run off.
+    alarm: Option<(Vec3, u64)>,
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -166,6 +198,7 @@ fn state() -> &'static mut State {
         next_quad_check: 0,
         looks: 0,
         next_summary: 0,
+        alarm: None,
     })
 }
 
@@ -198,6 +231,14 @@ pub fn configure(module: &mut Mod) {
     f(module, "peds_walk_away", &mut t.walk_away);
     ms(module, "peds_walk_away_ms", &mut t.walk_away_ms);
     ms(module, "peds_walk_cooldown_ms", &mut t.walk_cooldown_ms);
+    f(module, "peds_escape_speed", &mut t.escape_speed);
+    let mut buzzes = t.escape_buzzes as u64;
+    ms(module, "peds_escape_buzzes", &mut buzzes);
+    t.escape_buzzes = buzzes.min(1000) as u32;
+    ms(module, "peds_escape_buzz_window_ms", &mut t.escape_buzz_window_ms);
+    f(module, "peds_escape_witness", &mut t.escape_witness);
+    f(module, "peds_escape_distance", &mut t.escape_distance);
+    ms(module, "peds_escape_ms", &mut t.escape_ms);
     f(module, "peds_damage_scale", &mut t.damage_scale);
     f(module, "peds_damage_exponent", &mut t.damage_exponent);
     f(module, "peds_min_energy", &mut t.min_energy);
@@ -207,6 +248,10 @@ pub fn configure(module: &mut Mod) {
     f(module, "peds_ragdoll_push", &mut t.ragdoll_push);
     ms(module, "peds_hit_cooldown_ms", &mut t.hit_cooldown_ms);
     t.max_damage_pct = t.max_damage_pct.min(100.0);
+    zrox::log!(
+        "larp-fpv: pedestrians escape: from {:.1} m/s passes, the {}th pass in {} ms, {:.0} m around someone hurt; run {:.0} m or {} ms",
+        t.escape_speed, t.escape_buzzes, t.escape_buzz_window_ms, t.escape_witness, t.escape_distance, t.escape_ms
+    );
     zrox::log!(
         "larp-fpv: pedestrians {}: look {:.0} m, step away under {:.1} m, damage {}% x E^{} (from {} J, at most {}%), knock-over from {} g and {} J (push {}), hit cooldown {} ms",
         if t.enabled { "react" } else { "off" },
@@ -285,6 +330,12 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     walking: None,
                     flee_from: Vec3::ZERO,
                     headway: (0, Vec3::ZERO),
+                    escaping: false,
+                    restarts: 0,
+                    next_escape: 0,
+                    buzzes: 0,
+                    buzz_since: 0,
+                    in_pass: false,
                     restore_ragdoll: None,
                     knock: None,
                 });
@@ -340,21 +391,53 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     e.address(), e.slot(), quad.name, quad.mass * 1000.0,
                     speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
                 );
-                // Someone left standing walks off, hurrying after a hard hit.
+                // Someone hurt raises the alarm: people around get out of the area.
+                if hp > 0 && t.escape_witness > 0.0 {
+                    s.alarm = Some((pos, now + ALARM_MS));
+                }
+                // Someone left standing gets away: out of the area when hurt.
                 if !knock && s.people[i].knock.is_none() && dstate == DeathState::Alive {
-                    walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
+                    if hp > 0 {
+                        escape(game, s, i, &p, pos, at, now, "was hurt");
+                    } else {
+                        walk_away(game, s, i, &p, pos, at, impact_velocity, speed, now);
+                    }
                 }
             }
             continue;
         }
 
-        if s.people[i].walking.is_some() {
-            keep_going(game, s, i, pos, now);
-            continue;
-        }
         let dist = (gap + BODY_RADIUS).max(0.0);
         let passing = (velocity - p.velocity().unwrap_or(Vec3::ZERO)).length();
-        if dist < t.close_pass && (passing >= t.close_pass_speed || dist < t.close_pass * 0.5) && now >= s.people[i].next_walk {
+        let close = dist < t.close_pass && (passing >= t.close_pass_speed || dist < t.close_pass * 0.5);
+        let person = &mut s.people[i];
+        if close && !person.in_pass {
+            if now.saturating_sub(person.buzz_since) > t.escape_buzz_window_ms {
+                person.buzzes = 0;
+                person.buzz_since = now;
+            }
+            person.buzzes += 1;
+        }
+        person.in_pass = close;
+        let why = if dist < t.close_pass && passing >= t.escape_speed {
+            Some("a fast pass")
+        } else if close && t.escape_buzzes > 0 && person.buzzes >= t.escape_buzzes {
+            Some("buzzed again and again")
+        } else if s.alarm.is_some_and(|(where_, until)| now < until && pos.distance(where_) <= t.escape_witness) {
+            Some("saw someone hurt")
+        } else {
+            None
+        };
+        let person = &s.people[i];
+        if let Some(why) = why.filter(|_| !person.escaping && now >= person.next_escape) {
+            escape(game, s, i, &p, pos, at, now, why);
+            continue;
+        }
+        if s.people[i].walking.is_some() {
+            keep_going(game, s, i, &p, pos, at, now);
+            continue;
+        }
+        if close && now >= s.people[i].next_walk {
             zrox::log!("larp-fpv: ped {:#x}/{} steps away from the drone ({:.1} m, {:.1} m/s)", e.address(), e.slot(), dist, passing);
             walk_away(game, s, i, &p, pos, at, velocity, passing, now);
             continue;
@@ -394,6 +477,8 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
     person.next_look = now + t.walk_away_ms + 2000;
     person.flee_from = drone;
     person.headway = (now, pos);
+    person.escaping = false;
+    person.restarts = 0;
     match p.flee_from_point(drone) {
         Ok(task) => {
             person.walking = Some((task, now + t.walk_away_ms));
@@ -420,23 +505,72 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
 /// How far a person must get in `HEADWAY_MS` to count as getting somewhere (m).
 const HEADWAY_M: f32 = 0.5;
 const HEADWAY_MS: u64 = 1500;
+/// How often someone getting out of the area who got stuck is given the flee again.
+const ESCAPE_RESTARTS: u8 = 3;
+/// How long people around someone the drone hurt run off when they get near there.
+const ALARM_MS: u64 = 3000;
 
-/// While a person gets away: ends it once they are far enough from where the drone was, and lets
-/// go of someone who has not moved for a while (pressed against a wall or cornered), so nobody
-/// keeps running into the same wall.
-fn keep_going(game: &Game<'_>, s: &mut State, i: usize, pos: Vec3, now: u64) {
+/// Sends the person out of the area: the game's flee from the drone, for `peds_escape_distance`
+/// metres or `peds_escape_ms`, given again if they get stuck.
+#[allow(clippy::too_many_arguments)]
+fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, now: u64, why: &str) {
     let t = s.tuning;
     let person = &mut s.people[i];
-    let Some((task, _)) = person.walking else { return };
+    if let Some((task, _)) = person.walking.take() {
+        task.cancel(game);
+    }
+    person.flee_from = drone;
+    person.headway = (now, pos);
+    person.escaping = true;
+    person.restarts = 0;
+    person.buzzes = 0;
+    person.next_walk = now + t.escape_ms + t.walk_cooldown_ms;
+    person.next_look = now + t.escape_ms + 2000;
+    person.next_escape = now + t.escape_ms + t.walk_cooldown_ms;
+    match p.flee_from_point(drone) {
+        Ok(task) => {
+            person.walking = Some((task, now + t.escape_ms));
+            zrox::log!("larp-fpv: ped {:#x}/{} runs out of the area ({why})", person.address, person.slot);
+        }
+        Err(e) => {
+            person.escaping = false;
+            zrox::log!("larp-fpv: ped {:#x}/{}: no flee task ({e:?}), cannot run out of the area", person.address, person.slot);
+        }
+    }
+}
+
+/// While a person gets away: ends it once they are far enough from where the drone was. Someone
+/// who has not moved for a while (pressed against a wall or cornered) is let go after a step-away,
+/// or given the flee again (a few times) when getting out of the area, so nobody keeps running
+/// into the same wall.
+fn keep_going(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3, drone: Vec3, now: u64) {
+    let t = s.tuning;
+    let person = &mut s.people[i];
+    let Some((task, until)) = person.walking else { return };
     let flat = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
-    let far = flat(pos - person.flee_from).length() >= t.walk_away;
+    let goal = if person.escaping { t.escape_distance } else { t.walk_away };
+    let far = flat(pos - person.flee_from).length() >= goal;
     if flat(pos - person.headway.1).length() >= HEADWAY_M {
         person.headway = (now, pos);
     }
     let stuck = now.saturating_sub(person.headway.0) >= HEADWAY_MS;
+    if stuck && person.escaping && person.restarts < ESCAPE_RESTARTS && !far {
+        person.restarts += 1;
+        person.headway = (now, pos);
+        task.cancel(game);
+        // From the drone as it is now: the game may pick another way.
+        person.flee_from = drone;
+        match p.flee_from_point(drone) {
+            Ok(task) => person.walking = Some((task, until)),
+            Err(_) => person.walking = None,
+        }
+        zrox::log!("larp-fpv: ped {:#x}/{} got stuck running off; flee given again ({})", person.address, person.slot, person.restarts);
+        return;
+    }
     if far || stuck {
         task.cancel(game);
         person.walking = None;
+        person.escaping = false;
         if stuck {
             zrox::log!("larp-fpv: ped {:#x}/{} stopped getting away (no headway in {} ms)", person.address, person.slot, HEADWAY_MS);
         }
@@ -452,6 +586,7 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64) {
             if now >= until || task.status(game).is_done() {
                 task.cancel(game);
                 person.walking = None;
+                person.escaping = false;
             }
         }
     }
