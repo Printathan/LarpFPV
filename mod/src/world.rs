@@ -69,14 +69,14 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
     let mut down_gap = None;
     let mut spins: Vec<(u32, [f32; 4], [f32; 3])> = Vec::new();
     let now = zrox_rt::sys::now_us();
-    let mut contact: Option<Contact> = None;
+    let mut touches: Vec<Contact> = Vec::new();
     for (k, (d, len)) in rays.into_iter().enumerate() {
         let Some(hit) = cast(game, at, d, len, ignore, own) else {
             free.push((d, len));
             continue;
         };
         let dist = (hit.position - at).length();
-        note_contact(&mut contact, &hit, dist);
+        note_touch(&mut touches, &hit, dist);
         free.push((d, dist));
         if k == down_ray {
             down_gap = Some(dist);
@@ -121,52 +121,78 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
 
     cut(&mut planes, at, &free);
     // SAFETY: home thread only, like TRACKS.
-    unsafe { *CONTACT.0.get() = contact };
+    unsafe { *TOUCHES.0.get() = touches };
     planes
 }
 
-/// The nearest vehicle or person the last probe round found around the drone (war mode, war.rs).
+/// What a probe of the last round hit close to the drone (war mode, war.rs).
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
     /// Where the probe hit it.
     pub point: Vec3,
     /// From the drone's centre to there, m.
     pub distance: f32,
-    /// How fast it moves, m/s.
+    /// How fast it moves, m/s (zero for the map).
     pub velocity: Vec3,
-    pub vehicle: bool,
+    pub kind: Touched,
+    /// 0 for the map.
     pub address: usize,
-    /// For a person: their script handle (war.rs tells people from animals with it).
+    /// For a person or animal: their script handle (war.rs tells people from animals with it).
     pub handle: Option<ScriptHandle>,
 }
 
-struct ContactSlot(UnsafeCell<Option<Contact>>);
-unsafe impl Sync for ContactSlot {}
-static CONTACT: ContactSlot = ContactSlot(UnsafeCell::new(None));
-
-/// The nearest vehicle or person of the last probe round, if any.
-pub fn contact() -> Option<Contact> {
-    // SAFETY: home thread only, like TRACKS.
-    unsafe { *CONTACT.0.get() }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touched {
+    Map,
+    Vehicle,
+    Ped,
+    Object,
 }
 
-fn note_contact(best: &mut Option<Contact>, hit: &RayHit<'_>, dist: f32) {
-    let Some(e) = hit.entity.as_ref() else { return };
-    let vehicle = match e.kind() {
-        EntityKind::Vehicle => true,
-        EntityKind::Ped => false,
-        _ => return,
-    };
-    if best.is_some_and(|b| b.distance <= dist) {
+/// Probe hits within this of the drone's centre are kept for war.rs.
+const TOUCH_KEEP_M: f32 = 2.0;
+
+struct TouchSlot(UnsafeCell<Vec<Contact>>);
+unsafe impl Sync for TouchSlot {}
+static TOUCHES: TouchSlot = TouchSlot(UnsafeCell::new(Vec::new()));
+
+/// War mode's front trigger: probes of `reach` metres from the drone's centre along `dirs` (in its
+/// own plane), past its prop and the character, as touches.
+pub fn trigger_probes(game: &Game<'_>, at: Vec3, dirs: &[Vec3], reach: f32, ignore: Option<&Entity<'_>>, own: usize) -> Vec<Contact> {
+    let mut out = Vec::new();
+    for &d in dirs {
+        if let Some(hit) = cast(game, at, d, reach, ignore, own) {
+            let dist = (hit.position - at).length();
+            note_touch(&mut out, &hit, dist);
+        }
+    }
+    out
+}
+
+/// The probe hits of the last round within TOUCH_KEEP_M of the drone.
+pub fn touches() -> Vec<Contact> {
+    // SAFETY: home thread only, like TRACKS.
+    unsafe { (*TOUCHES.0.get()).clone() }
+}
+
+fn note_touch(touches: &mut Vec<Contact>, hit: &RayHit<'_>, dist: f32) {
+    if dist > TOUCH_KEEP_M {
         return;
     }
-    *best = Some(Contact {
+    let e = hit.entity.as_ref();
+    let kind = match e.map(|e| e.kind()) {
+        None => Touched::Map,
+        Some(EntityKind::Vehicle) => Touched::Vehicle,
+        Some(EntityKind::Ped) => Touched::Ped,
+        Some(_) => Touched::Object,
+    };
+    touches.push(Contact {
         point: hit.position,
         distance: dist,
-        velocity: e.velocity().unwrap_or(Vec3::ZERO),
-        vehicle,
-        address: e.address(),
-        handle: if vehicle { None } else { e.handle().ok() },
+        velocity: e.and_then(|e| e.velocity().ok()).unwrap_or(Vec3::ZERO),
+        kind,
+        address: e.map_or(0, |e| e.address()),
+        handle: if kind == Touched::Ped { e.and_then(|e| e.handle().ok()) } else { None },
     });
 }
 

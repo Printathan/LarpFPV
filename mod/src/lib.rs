@@ -301,9 +301,12 @@ fn register(module: &mut Mod) {
             // War mode: the drone explodes on a vehicle or a person.
             let war_on = option(bridge::OPT_WAR_MODE) == 1;
             match reacting_drone().filter(|_| war_on && !paused) {
-                Some((_, velocity)) => {
-                    let armed = bridge::get().is_ok_and(|b| b.armed());
-                    if let Some((blast, incoming, _)) = war::hit(game, velocity, armed) {
+                Some((at, velocity)) => {
+                    let (armed, rotation) = bridge::get().map_or((false, [f32::NAN; 4]), |b| (b.armed(), b.rotation()));
+                    let own = flight().as_ref().and_then(|f| f.model.as_ref()).map_or(0, |m| m.address());
+                    let player = game.player().ok();
+                    let ignore = player.as_ref().map(|p| p.entity());
+                    if let Some((blast, incoming)) = war::hit(game, at, velocity, rotation, armed, ignore.as_ref(), own) {
                         detonate(game, blast, incoming);
                     }
                 }

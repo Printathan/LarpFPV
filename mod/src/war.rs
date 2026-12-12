@@ -14,10 +14,10 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
 use zrox::query::Hits;
-use zrox::{Camera, DamageType, EntityKind, Game, Mod, Rotation, ScriptHandle, Vec3};
+use zrox::{Camera, DamageType, Entity, EntityKind, Game, Mod, Rotation, ScriptHandle, Vec3};
 
 use crate::gear;
-use crate::world::{self, Contact};
+use crate::world::{self, Contact, Touched};
 
 /// joaat32 of PH_L_Hand (PH_R_Hand is gear::PH_R_HAND).
 const PH_L_HAND: u32 = 0x3331_f5d7;
@@ -50,6 +50,27 @@ struct Tuning {
 const CONTACT_M: f32 = 0.45;
 /// A change of velocity this big in one tick is a knock: the drone hit something.
 const KNOCK_MPS: f32 = 3.0;
+/// The front trigger: a half disc in the drone's plane reaching this far ahead of its centre (a
+/// little past the front props of a 7")...
+const TRIGGER_M: f32 = 0.35;
+/// ...starting this far ahead of the centre...
+const TRIGGER_AHEAD_M: f32 = 0.05;
+/// ...and this far above or below the drone's plane.
+const TRIGGER_HALF_THICK_M: f32 = 0.06;
+/// For this long after arming the trigger is off (the drone may sit on the ground).
+const ARM_GRACE_MS: u64 = 1000;
+/// The trigger's own probes: degrees from straight ahead, towards the right.
+const TRIGGER_DIRS: [f32; 5] = [0.0, -40.0, 40.0, -80.0, 80.0];
+
+/// The drone at a tick.
+struct Tick {
+    at: Vec3,
+    velocity: Vec3,
+    /// Its right, forward and up axes.
+    axes: Option<[Vec3; 3]>,
+    touches: Vec<Contact>,
+    when: u64,
+}
 
 /// The cinematic camera: how far back from the blast and how high it starts, its field of view,
 /// and how it drifts (degrees per second around the blast, metres per second up).
@@ -72,7 +93,9 @@ struct Cinematic {
 struct State {
     tuning: Tuning,
     /// The drone at the last tick: velocity, the contact found then, the clock.
-    last: Option<(Vec3, Option<Contact>, u64)>,
+    last: Option<Tick>,
+    /// When the drone armed (None while disarmed).
+    armed_since: Option<u64>,
     cinematic: Option<Cinematic>,
     /// Animals kept from the last blasts, and until when.
     shielded: Vec<Shielded>,
@@ -91,6 +114,7 @@ fn state() -> &'static mut State {
     s.get_or_insert_with(|| State {
         tuning: Tuning { kind: 0, min_speed: 3.0, camera_ms: 3000 },
         last: None,
+        armed_since: None,
         cinematic: None,
         shielded: Vec::new(),
         shield_until: 0,
@@ -128,38 +152,81 @@ pub fn configure(module: &mut Mod) {
 
 /// Forgets the last tick (no flight, paused, or war mode off).
 pub fn reset() {
-    state().last = None;
+    let s = state();
+    s.last = None;
+    s.armed_since = None;
 }
 
-/// Each tick of a war mode flight, after the world probes: where the drone hits a vehicle or a
-/// person, if it does now: where, the drone's velocity coming in, and whether a vehicle. `velocity` is the drone's now.
-pub fn hit(game: &Game<'_>, velocity: Vec3, armed: bool) -> Option<(Vec3, Vec3, bool)> {
+/// Each tick of a war mode flight, after the world probes: where the drone sets off now, if it
+/// does: the point, the drone's velocity coming in, and what it hit (for the log).
+#[allow(clippy::too_many_arguments)]
+pub fn hit(game: &Game<'_>, at: Vec3, velocity: Vec3, rotation: [f32; 4], armed: bool, ignore: Option<&Entity<'_>>, own: usize) -> Option<(Vec3, Vec3)> {
     let s = state();
     let now = game.now_ms();
-    let contact = world::contact();
-    let last = s.last.replace((velocity, contact, now));
+    let axes = rotation.iter().all(|v| v.is_finite()).then(|| crate::model::rows(rotation));
+    let mut touches = world::touches();
+    // The trigger's own probes, across the half disc in front: the world probes are fixed to the
+    // world's axes and miss a thin plate in a tilted drone's plane.
+    if armed {
+        if let Some([right, forward, _]) = axes {
+            let dirs = TRIGGER_DIRS.map(|deg: f32| {
+                let r = deg.to_radians();
+                forward * libm::cosf(r) + right * libm::sinf(r)
+            });
+            touches.extend(world::trigger_probes(game, at, &dirs, TRIGGER_M, ignore, own));
+        }
+    }
+    let last = s.last.replace(Tick { at, velocity, axes, touches: touches.clone(), when: now });
     if !armed {
+        s.armed_since = None;
         return None;
     }
-    let (last_velocity, last_contact) = match last {
-        // A gap of more than half a second (a pause, a hitch): start over.
-        Some((v, c, t)) if now.saturating_sub(t) <= 500 => (v, c),
-        _ => (velocity, None),
-    };
+    // Just armed: the drone may still sit on the ground with its trigger next to it.
+    if now.saturating_sub(*s.armed_since.get_or_insert(now)) < ARM_GRACE_MS {
+        return None;
+    }
+    let last = last.filter(|l| now.saturating_sub(l.when) <= 500);
+    let last_velocity = last.as_ref().map_or(velocity, |l| l.velocity);
     // The faster of the two is the speed it came in with (it may have bounced already).
     let incoming = if last_velocity.length() > velocity.length() { last_velocity } else { velocity };
     let knocked = (velocity - last_velocity).length() >= KNOCK_MPS;
-    // Touching it now, or knocked while it was just ahead (within the last tick's travel).
-    let reach_last = CONTACT_M + last_velocity.length() * 0.1;
-    let touching = contact.filter(|c| c.distance <= CONTACT_M);
-    let knocked_into = last_contact.filter(|c| knocked && c.distance <= reach_last);
-    let c = touching.or(knocked_into)?;
-    // An animal: nothing goes off.
-    if !c.vehicle && c.handle.is_some_and(|h| is_human(game, h) == Some(false)) {
-        if s.last_animal != c.address {
-            s.last_animal = c.address;
-            zrox::log!("larp-fpv: war mode: the drone met an animal ({:#x}); no explosion", c.address);
+
+    // The trigger on the front: anything at all touching it now, or anything it was about to touch
+    // last tick when the drone was knocked off its path since.
+    let front_now = axes.and_then(|a| touches.iter().copied().find(|c| on_trigger(c, at, a, TRIGGER_M) && !animal(game, s, c)));
+    let front_last = last.as_ref().filter(|_| knocked).and_then(|l| {
+        let a = l.axes?;
+        let reach = TRIGGER_M + l.velocity.length() * 0.1;
+        l.touches.iter().copied().find(|c| on_trigger(c, l.at, a, reach) && !animal(game, s, c))
+    });
+    // Or knocked back from the front by anything close ahead (too fast for the probes to see it
+    // on the trigger itself).
+    let dv = velocity - last_velocity;
+    let front_knock = last.as_ref().and_then(|l| {
+        let [_, forward, _] = l.axes?;
+        if !(knocked && dv.dot(forward) < -0.6 * dv.length()) {
+            return None;
         }
+        let reach = TRIGGER_M + 0.3 + l.velocity.length() * 0.1;
+        let ahead = |c: &&Contact, from: Vec3| (c.point - from).dot(forward) > 0.0 && c.distance <= reach;
+        touches.iter().find(|c| ahead(c, at)).or_else(|| l.touches.iter().find(|c| ahead(c, l.at))).copied()
+    }).filter(|c| !animal(game, s, c));
+    if let Some(c) = front_now.or(front_last).or(front_knock) {
+        zrox::log!(
+            "larp-fpv: war mode: the front trigger touched {} at {:.1} m/s{}",
+            what(c.kind), (incoming - c.velocity).length(),
+            if front_now.is_none() { " (knocked off its path)" } else { "" }
+        );
+        return Some((c.point, incoming));
+    }
+
+    // A vehicle or a person anywhere around the drone, met fast enough.
+    let people = |c: &&Contact| matches!(c.kind, Touched::Vehicle | Touched::Ped);
+    let nearest = |list: &[Contact], reach: f32| list.iter().filter(people).filter(|c| c.distance <= reach).min_by(|a, b| a.distance.total_cmp(&b.distance)).copied();
+    let touching = nearest(&touches, CONTACT_M);
+    let knocked_into = last.as_ref().filter(|_| knocked).and_then(|l| nearest(&l.touches, CONTACT_M + l.velocity.length() * 0.1));
+    let c = touching.or(knocked_into)?;
+    if animal(game, s, &c) {
         return None;
     }
     let speed = (incoming - c.velocity).length();
@@ -167,13 +234,38 @@ pub fn hit(game: &Game<'_>, velocity: Vec3, armed: bool) -> Option<(Vec3, Vec3, 
         return None;
     }
     zrox::log!(
-        "larp-fpv: war mode: the drone hit a {} ({:#x}) at {:.1} m/s{}",
-        if c.vehicle { "vehicle" } else { "person" },
-        c.address,
-        speed,
+        "larp-fpv: war mode: the drone hit {} ({:#x}) at {:.1} m/s{}",
+        what(c.kind), c.address, speed,
         if touching.is_none() { " (knocked off its path)" } else { "" }
     );
-    Some((c.point, incoming, c.vehicle))
+    Some((c.point, incoming))
+}
+
+/// Whether a probe hit lies on the front trigger: a half disc of `reach` metres in the drone's
+/// own plane, ahead of its centre, a few centimetres thick.
+fn on_trigger(c: &Contact, at: Vec3, [right, forward, up]: [Vec3; 3], reach: f32) -> bool {
+    let d = c.point - at;
+    let (side, ahead, height) = (d.dot(right), d.dot(forward), d.dot(up));
+    ahead >= TRIGGER_AHEAD_M && height.abs() <= TRIGGER_HALF_THICK_M && ahead * ahead + side * side <= reach * reach
+}
+
+/// Whether the hit is an animal (they never set the drone off); logged once per animal.
+fn animal(game: &Game<'_>, s: &mut State, c: &Contact) -> bool {
+    let is = c.kind == Touched::Ped && c.handle.is_some_and(|h| is_human(game, h) == Some(false));
+    if is && s.last_animal != c.address {
+        s.last_animal = c.address;
+        zrox::log!("larp-fpv: war mode: the drone met an animal ({:#x}); no explosion", c.address);
+    }
+    is
+}
+
+fn what(kind: Touched) -> &'static str {
+    match kind {
+        Touched::Map => "the map (ground, a wall, a building)",
+        Touched::Vehicle => "a vehicle",
+        Touched::Ped => "a person",
+        Touched::Object => "an object",
+    }
 }
 
 /// Sets off the explosion at `at` and shows it with the cinematic camera, which is rendering when
