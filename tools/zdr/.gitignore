@@ -1,0 +1,6 @@
+# Built from your own game: never commit these.
+*.zdr
+*.ztyp
+*.body
+out/
+__pycache__/

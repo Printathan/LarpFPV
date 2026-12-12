@@ -166,6 +166,14 @@ thrust falloff in a climb, but only for quads whose JSON sets `groundEffectStren
 `ceilingEffectStrength` or `inflowExponent`; libfpv's stock presets don't. Changes apply from the next
 take-off.
 
+### Custom models (optional)
+
+The game can show your own models as props, such as race gates. You don't need this to fly, and the
+release zip doesn't include it. It needs Python 3, [vicerpf](https://github.com/0x000NULL/vicerpf),
+files from your own copy of the game, and [VISE](https://github.com/letilav0/VISE) with two plugins
+from `tools/` (a patched VISE asset plugin and a spawn plugin). Tested on Linux (Larp under Proton)
+only. [tools/zdr/README.md](tools/zdr/README.md) has the whole route.
+
 ### Code layout
 
 | Part | Folder | What it does |

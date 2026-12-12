@@ -1,0 +1,21 @@
+--- a/src/convert.rs
++++ b/src/convert.rs
+@@ -200,6 +200,18 @@
+         store(Path::new(path), out, &ctx.names, &mut n)?;
+         return report(ctx, &n);
+     }
++    // local patch: a loose RSC8 resource file (16-byte header "RSC8", u32 word, u32 vflags, u32 pflags, then
++    // virtual + physical block); the virtual size comes from the header, as from the archive TOC row
++    if Path::new(path).is_file() && !path.to_ascii_lowercase().ends_with(".rpf") {
++        let data = std::fs::read(path)?;
++        anyhow::ensure!(data.len() >= 16 && &data[..4] == b"RSC8", "{path}: not an RSC8 file");
++        let w = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap()) as u64;
++        let (virt, phys) = (w(8) & 0x7FFF_FFF0, w(12) & !0xF);
++        anyhow::ensure!(data.len() as u64 == 16 + virt + phys, "{path}: {} bytes, header says 16 + {virt} + {phys}", data.len());
++        let name = Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
++        entry(ctx, &data[16..], &name, virt, &out.join(crate::safe(&name)), &dict, dds_too, &mut n)?;
++        return report(ctx, &n);
++    }
+     let (a, e) = ctx.open(path)?;
+     let mut jobs: Vec<(Archive, Vec<usize>)> = Vec::new();
+     match e {
