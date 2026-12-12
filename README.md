@@ -10,17 +10,21 @@ motor sound, and the drone's props in view like on a real quad. People on the st
 step out of its way, and get hurt if you hit them. Cars and buses knock it around, and you can land on
 one and ride along.
 
-**Tested with:** Larp 1.2.4 + 1.3.0 and Vodka 0.5.4 + 0.5.5.
+**Tested with:** Vodka 0.6.1 and Larp 1.3.0 (earlier releases also on Vodka 0.5.4 + 0.5.5 and Larp 1.2.4).
+
+**Vodka or Larp?** Vodka is recommended: it runs the game at a higher frame rate, and on Larp the drone
+camera can stutter when the frame rate drops. From now on LarpFPV is tested mainly on Vodka; Larp still
+works but gets less thorough testing.
 
 ## Install
 
 1. Download the latest `LarpFPV-v*.zip` from [Releases](https://github.com/Printathan/LarpFPV/releases).
 2. Close the game.
 3. Copy the mod in:
-   - **Larp:** copy the `Larp` folder from the zip next to your own `Larp` folder (the one with
-     `series-x.cmd` in it) and say yes to merging the folders.
    - **Vodka:** open the zip's `Larp\mods` folder and copy `LarpFPV.dll` and the `LarpFPV` folder into
      the `mods` folder next to `vodka.exe` (make that folder if it isn't there).
+   - **Larp:** copy the `Larp` folder from the zip next to your own `Larp` folder (the one with
+     `series-x.cmd` in it) and say yes to merging the folders.
 4. Start the game the way you normally do.
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
