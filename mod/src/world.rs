@@ -8,7 +8,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use zrox::query::{Hits, RayHit};
-use zrox::{Entity, Game, Vec3};
+use zrox::{Entity, EntityKind, Game, Vec3};
 use zrox_rt::math::heading_of;
 
 use crate::bridge::{Plane, MAX_PLANES};
@@ -69,12 +69,14 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
     let mut down_gap = None;
     let mut spins: Vec<(u32, [f32; 4], [f32; 3])> = Vec::new();
     let now = zrox_rt::sys::now_us();
+    let mut contact: Option<Contact> = None;
     for (k, (d, len)) in rays.into_iter().enumerate() {
         let Some(hit) = cast(game, at, d, len, ignore, own) else {
             free.push((d, len));
             continue;
         };
         let dist = (hit.position - at).length();
+        note_contact(&mut contact, &hit, dist);
         free.push((d, dist));
         if k == down_ray {
             down_gap = Some(dist);
@@ -118,7 +120,51 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
     }
 
     cut(&mut planes, at, &free);
+    // SAFETY: home thread only, like TRACKS.
+    unsafe { *CONTACT.0.get() = contact };
     planes
+}
+
+/// The nearest vehicle or person the last probe round found around the drone (war mode, war.rs).
+#[derive(Clone, Copy, Debug)]
+pub struct Contact {
+    /// Where the probe hit it.
+    pub point: Vec3,
+    /// From the drone's centre to there, m.
+    pub distance: f32,
+    /// How fast it moves, m/s.
+    pub velocity: Vec3,
+    pub vehicle: bool,
+    pub address: usize,
+}
+
+struct ContactSlot(UnsafeCell<Option<Contact>>);
+unsafe impl Sync for ContactSlot {}
+static CONTACT: ContactSlot = ContactSlot(UnsafeCell::new(None));
+
+/// The nearest vehicle or person of the last probe round, if any.
+pub fn contact() -> Option<Contact> {
+    // SAFETY: home thread only, like TRACKS.
+    unsafe { *CONTACT.0.get() }
+}
+
+fn note_contact(best: &mut Option<Contact>, hit: &RayHit<'_>, dist: f32) {
+    let Some(e) = hit.entity.as_ref() else { return };
+    let vehicle = match e.kind() {
+        EntityKind::Vehicle => true,
+        EntityKind::Ped => false,
+        _ => return,
+    };
+    if best.is_some_and(|b| b.distance <= dist) {
+        return;
+    }
+    *best = Some(Contact {
+        point: hit.position,
+        distance: dist,
+        velocity: e.velocity().unwrap_or(Vec3::ZERO),
+        vehicle,
+        address: e.address(),
+    });
 }
 
 /// When the last probe round started (QPC us), for the published set's time stamp.

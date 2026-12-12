@@ -22,6 +22,7 @@ mod pad_block;
 mod peds;
 mod preset;
 mod spots;
+mod war;
 mod world;
 
 use core::cell::UnsafeCell;
@@ -182,7 +183,9 @@ fn register(module: &mut Mod) {
     }
     peds::configure(module);
     spots::configure(module);
+    war::configure(module);
     module.on_unload(|game| {
+        war::end(game);
         gear::unload();
         spots::unload(game);
         // Nothing of ours outlives the mod: the game's sound back to the camera, the drone props gone.
@@ -295,14 +298,32 @@ fn register(module: &mut Mod) {
                 keep_parked(game);
                 None
             };
+            // War mode: the drone explodes on a vehicle or a person.
+            let war_on = option(bridge::OPT_WAR_MODE) == 1;
+            match reacting_drone().filter(|_| war_on && !paused) {
+                Some((_, velocity)) => {
+                    let armed = bridge::get().is_ok_and(|b| b.armed());
+                    if let Some((blast, incoming, _)) = war::hit(game, velocity, armed) {
+                        detonate(game, blast, incoming);
+                    }
+                }
+                None => war::reset(),
+            }
+            war::tick(game);
+            let cinematic = war::cinematic();
+            if cinematic && !paused {
+                for c in FLY_BLOCKED {
+                    controls::disable_with_related(game, c);
+                }
+            }
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
             peds::update(game, if paused { None } else { reacting_drone() });
             // Goggles on while a flight is on (take_off/fly_on), off once end_flight (or park) ends it.
             gear::tick(game, flight().as_ref().is_some_and(|f| f.gear));
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
-            game_hud::update(game, flight().is_some() && !paused);
-            pad_block::set(flight().is_some() && !paused, settings_open);
+            game_hud::update(game, (flight().is_some() || cinematic) && !paused);
+            pad_block::set((flight().is_some() || cinematic) && !paused, settings_open);
             if settings_open {
                 for c in FLY_BLOCKED.into_iter().chain(menu::BLOCKED) {
                     controls::disable_with_related(game, c);
@@ -672,6 +693,35 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>) {
         }
     }
     overlay::update(game, frame);
+}
+
+/// War mode: the drone hit a vehicle or a person. The explosion goes off, the cinematic camera
+/// takes the screen from the FPV camera, and the drone is gone (F2 takes off a new one).
+fn detonate(game: &Game<'_>, blast: Vec3, incoming: Vec3) {
+    let Some(f) = flight().take() else { return };
+    war::detonate(game, blast, incoming);
+    if let Some(m) = f.model {
+        m.remove();
+    }
+    if let Some(m) = parked_model().take() {
+        m.remove();
+    }
+    *home() = None;
+    if let Ok(b) = bridge::get() {
+        b.detach_camera();
+        b.set_pilot(None);
+        b.set_view(false);
+        b.despawn();
+    }
+    listener::set_player(None);
+    if !war::cinematic() {
+        camera_guard::release();
+        let _ = game.stop_rendering_cameras(0);
+    }
+    if f.camera.exists() {
+        f.camera.destroy();
+    }
+    zrox::log!("larp-fpv: war mode: the drone exploded after {}s of flight", (game.now_ms() - f.started) / 1000);
 }
 
 /// Parks the drone (fpvhost disarms it, and it comes to rest) and gives the normal camera back.

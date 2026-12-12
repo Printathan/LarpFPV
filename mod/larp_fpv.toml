@@ -71,3 +71,12 @@ peds_ragdoll_push = 40
 
 # One person takes at most one hit in this many milliseconds.
 peds_hit_cooldown_ms = 300
+
+# --- War mode (F4 > War mode, off by default) ----------------------------------------------
+# In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
+# when it hits a vehicle or a person at war_min_speed m/s or faster. A camera then shows the blast
+# for war_camera_ms before going back to the character. war_explosion is the game's explosion
+# kind (an index into its explosion table; 0 is a grenade-sized blast).
+war_explosion = 0
+war_min_speed = 3.0
+war_camera_ms = 3000

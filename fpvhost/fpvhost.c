@@ -26,13 +26,13 @@
 #include "libfpv.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 11u
+#define BRIDGE_VERSION 12u
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
 #define MAX_PLANES 48
-#define MAX_OPTIONS 18
+#define MAX_OPTIONS 20
 #define OSD_CELLS (FPV_OSD_ROWS * FPV_OSD_COLS)
 
 /* A surface one of the game's line probes hit: valid as a flat disc of `radius` around `point`
@@ -148,20 +148,20 @@ _Static_assert(offsetof(FpvBridge, world_us) == 272, "bridge layout");
 _Static_assert(offsetof(FpvBridge, planes) == 280, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_request) == 4320, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_values) == 4344, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_labels) == 4416, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_texts) == 4848, "bridge layout");
-_Static_assert(offsetof(FpvBridge, configurator) == 5568, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd_seq) == 5632, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd) == 5640, "bridge layout");
-_Static_assert(offsetof(FpvBridge, pilot) == 6120, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_seq) == 6144, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_lines) == 6160, "bridge layout");
-_Static_assert(offsetof(FpvBridge, overlay_open) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(offsetof(FpvBridge, props_seq) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
-_Static_assert(offsetof(FpvBridge, prop_hubs) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(offsetof(FpvBridge, rotation) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
-_Static_assert(offsetof(FpvBridge, view) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 6160 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 4424, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 4904, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 5704, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 5768, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 5776, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 6256, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 6280, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 6296, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(offsetof(FpvBridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -767,7 +767,7 @@ static void start_audio(void) {
  * ------------------------------------------------------------------------------------------- */
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
-    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_COUNT
+    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_WAR_MODE, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -796,6 +796,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"configurator", "Betaflight Configurator", 1, 0},
     {L"physics", "Physics", 5, 0}, /* Classic: libfpv's own model */
     {L"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
+    {L"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
 };
 
 static int g_opt[O_COUNT];
@@ -856,7 +857,8 @@ static void opt_text(int i, char *out, size_t n) {
     case O_SIGNAL_LOSS: snprintf(out, n, "%s", v ? "Off" : "On"); break;
     case O_CONFIGURATOR: snprintf(out, n, "%s", g_bridge.configurator[0] ? g_bridge.configurator : "off"); break;
     case O_PHYSICS: snprintf(out, n, "%s", PHYSICS_NAMES[v]); break;
-    case O_PILOT_GEAR: snprintf(out, n, "%s", v ? "On" : "Off"); break;
+    case O_PILOT_GEAR:
+    case O_WAR_MODE: snprintf(out, n, "%s", v ? "On" : "Off"); break;
     default: out[0] = 0;
     }
 }
@@ -885,6 +887,8 @@ static void cli(const char *commands) {
     else logf_("betaflight cli \"%s...\" failed: %s (is Configurator connected in CLI mode?)", first, fpv_last_error());
     if (out) fpv_free(out);
 }
+
+static void war_apply(void);
 
 /* Applies option i to libfpv. `changed`: the player just changed it (rates and expo are written
  * into Betaflight only then; Betaflight keeps them itself). */
@@ -930,6 +934,9 @@ static void apply_option(int i, int changed) {
             snprintf(cmd, sizeof cmd, "set thr_expo = %d\nsave", EXPO_SET[v]);
             cli(cmd);
         }
+        break;
+    case O_WAR_MODE:
+        if (changed) war_apply();
         break;
     case O_HEAR:
         if (g_drone) fpv_set_view(v ? FPV_VIEW_PILOT : FPV_VIEW_FPV);
@@ -1336,7 +1343,7 @@ static void change_option(int i, int delta) {
     char text[64];
     opt_text(i, text, sizeof text);
     logf_("option %s: %s", OPTS[i].label, text);
-    if (i == O_PRESET || i == O_RATES || i == O_THR_EXPO || i == O_PHYSICS) {
+    if (i == O_PRESET || i == O_RATES || i == O_THR_EXPO || i == O_PHYSICS || i == O_WAR_MODE) {
         /* Switching quads reboots Betaflight and rates are written into it: wait until the
          * player stops on a value, so stepping through the list writes nothing on the way. */
         g_pending |= 1u << i;
@@ -1623,7 +1630,7 @@ static void publish_props(const fpv_frame *f, const fpv_camera *c) {
  * where you hear from); ours are only the ones it lacks. */
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
-           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR;
+           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR || i == O_WAR_MODE;
 }
 
 /* A plane on a thing moving 10 m/s along x, probed 50 ms ago: its disc and pose must be 0.5 m on.
@@ -1668,6 +1675,152 @@ static void moving_self_check(void) {
     logf_("moving surfaces %s, self-check %s", g_moving_surfaces ? "on" : "off", ok ? "ok" : "FAILED");
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * War mode (larpfpv.ini war_mode, F4): the drone is always the war drone, libfpv's Nomade 7" made
+ * 25% heavier (a 235 g payload on the frame, inertia up with it); the mod sets it off on vehicles
+ * and people (mod/src/war.rs). The quad the player flew before is kept in larpfpv.ini
+ * (war_previous_preset) and comes back when war mode is turned off.
+ * ------------------------------------------------------------------------------------------- */
+#define WAR_PRESET "larpfpv-war-7"
+/* libfpv's nomade-7.json (v1.5.4) with: frame mass 0.27 -> 0.505 kg (all-up 0.94 -> 1.175 kg, +25%),
+ * invInertia / 1.25 (inertia up with the mass), its own name. */
+static const char WAR_PRESET_JSON[] =
+    "{\n"
+    "    \"version\": 1,\n"
+    "    \"name\": \"War drone (7\\\" heavy)\",\n"
+    "    \"fileName\": \"" WAR_PRESET "\",\n"
+    "    \"buildIn\": false,\n"
+    "    \"description\": \"LarpFPV war mode: the Nomade 7\\\" carrying a 235 g payload, 25% heavier (about 1.18 kg). "
+    "It explodes when it hits a vehicle or a person. Turn war mode off in F4 to fly the other quads.\",\n"
+    "    \"frameDragArea\": { \"x\": 0.012, \"y\": 0.015, \"z\": 0.012 },\n"
+    "    \"frameDragConstant\": 1.2,\n"
+    "    \"rotorDragFactor\": 0.6,\n"
+    "    \"electronicsPower\": 9.0,\n"
+    "    \"mass\": 0.505,\n"
+    "    \"invInertia\": { \"x\": 176.0, \"y\": 104.0, \"z\": 176.0 },\n"
+    "    \"gyroBaseNoiseAmp\": 0.005,\n"
+    "    \"gyrobaseNoiseFreq\": 180.0,\n"
+    "    \"frameHarmonic1Amp\": 0.02,\n"
+    "    \"frameHarmonic1Freq\": 150.0,\n"
+    "    \"frameHarmonic2Amp\": 0.005,\n"
+    "    \"frameHarmonic2Freq\": 300.0,\n"
+    "    \"minPropWashSpeed\": 1.0,\n"
+    "    \"maxPropWashSpeed\": 16.0,\n"
+    "    \"propWashAngleOfAttack\": 0.1,\n"
+    "    \"propWashFactor\": 1.2,\n"
+    "    \"maxGroundEffectDist\": 0.45,\n"
+    "    \"motor1Pos\": { \"x\": 0.1114, \"y\": 0.006, \"z\": -0.1114 },\n"
+    "    \"motor2Pos\": { \"x\": 0.1114, \"y\": 0.006, \"z\": 0.1114 },\n"
+    "    \"motor3Pos\": { \"x\": -0.1114, \"y\": 0.006, \"z\": -0.1114 },\n"
+    "    \"motor4Pos\": { \"x\": -0.1114, \"y\": 0.006, \"z\": 0.1114 },\n"
+    "    \"motorVariance\": { \"x\": 0.99, \"y\": 0.995, \"z\": 0.985, \"w\": 1.0 },\n"
+    "    \"motor\": \"Generic 2806.5 1300kV\",\n"
+    "    \"propeller\": \"Generic 7x3.5x3\",\n"
+    "    \"battery\": \"Generic 6S1P 4200mAh Li-ion\",\n"
+    "    \"vtx\": \"TBS Unify Pro32 HV (1 W)\",\n"
+    "    \"vtxAntennaShadowDb\": 10.0,\n"
+    "    \"soundMaxRpm\": 25000.0,\n"
+    "    \"camera\": { \"model\": \"Caddx Ratel 2\", \"uptiltDeg\": 20.0 }\n"
+    "}\n";
+
+/* Before libfpv starts (it reads its preset folder then): writes the war drone's file into
+ * <libfpv data>\presets\quad, when it is missing or differs. */
+static void write_war_preset(void) {
+    wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
+    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
+    CreateDirectoryW(dir, NULL);
+    wcscat(dir, L"\\presets");
+    CreateDirectoryW(dir, NULL);
+    wcscat(dir, L"\\quad");
+    CreateDirectoryW(dir, NULL);
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\" WAR_PRESET L".json", dir);
+    static char old[8192];
+    size_t n = 0;
+    FILE *f = _wfopen(path, L"rb");
+    if (f) {
+        n = fread(old, 1, sizeof old - 1, f);
+        fclose(f);
+    }
+    old[n] = 0;
+    if (strcmp(old, WAR_PRESET_JSON) == 0) return;
+    f = _wfopen(path, L"wb");
+    if (f) {
+        fwrite(WAR_PRESET_JSON, 1, sizeof WAR_PRESET_JSON - 1, f);
+        fclose(f);
+        logf_("war mode: wrote the war drone's preset (%s.json)", WAR_PRESET);
+    } else {
+        logf_("war mode: could not write the war drone's preset (%s.json)", WAR_PRESET);
+    }
+}
+
+/* The quad libfpv flies now: "preset" (its file name) in libfpv's settings.json. */
+static int current_preset(char *out, size_t n) {
+    static char text[65536];
+    wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
+    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir);
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return 0;
+    size_t got = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[got] = 0;
+    const char *at = strstr(text, "\"preset\"");
+    const char *q = at ? strchr(at + 8, '"') : NULL;
+    const char *e = q ? strchr(q + 1, '"') : NULL;
+    if (!e || (size_t)(e - q - 1) >= n) return 0;
+    memcpy(out, q + 1, (size_t)(e - q - 1));
+    out[e - q - 1] = 0;
+    return 1;
+}
+
+/* The quad to fly after war mode: the one kept when it started. */
+static void war_previous(char *out, size_t n) {
+    wchar_t wide[128];
+    GetPrivateProfileStringW(L"settings", L"war_previous_preset", L"freestyler-5", wide, 128, g_ini);
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)n, NULL, NULL);
+    if (!out[0] || strcmp(out, WAR_PRESET) == 0) snprintf(out, n, "freestyler-5");
+}
+
+/* The preset a new drone is created with: the war drone in war mode, the player's quad from before
+ * once war mode is off, else NULL (libfpv's last choice). Keeps the player's quad when war mode
+ * takes over. */
+static const char *war_spawn_preset(void) {
+    static char name[128];
+    char now[128] = "";
+    int known = current_preset(now, sizeof now);
+    if (g_opt[O_WAR_MODE]) {
+        if (known && strcmp(now, WAR_PRESET) != 0) {
+            wchar_t wide[128];
+            MultiByteToWideChar(CP_UTF8, 0, now, -1, wide, 128);
+            WritePrivateProfileStringW(L"settings", L"war_previous_preset", wide, g_ini);
+        }
+        return WAR_PRESET;
+    }
+    if (known && strcmp(now, WAR_PRESET) == 0) {
+        war_previous(name, sizeof name);
+        return name;
+    }
+    return NULL;
+}
+
+/* War mode turned on or off, or the player picked another quad in libfpv's window while it is
+ * on: the drone flying now becomes the right one. Without a drone, the next one is (spawn). */
+static void war_apply(void) {
+    const char *want = war_spawn_preset();
+    if (!want || !g_drone) return;
+    fpv_result r = fpv_drone_set_preset(g_drone, want);
+    logf_("war mode %s: the drone is now \"%s\": %s", g_opt[O_WAR_MODE] ? "on" : "off", want,
+          r == FPV_OK ? "ok" : fpv_last_error());
+}
+
+/* About once a second in war mode: libfpv's window may have switched to another quad. */
+static void war_keep(void) {
+    char now[128];
+    if (!g_opt[O_WAR_MODE] || !g_drone || !current_preset(now, sizeof now) || strcmp(now, WAR_PRESET) == 0) return;
+    logf_("war mode: \"%s\" was picked; war mode flies the war drone only (turn war mode off in F4 for other quads)", now);
+    war_apply();
+}
+
 static int init_libfpv(void) {
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
@@ -1689,6 +1842,7 @@ static int init_libfpv(void) {
     cfg.host_build = "0.8.5";
     cfg.host_url = "";
     note_new_quads();
+    write_war_preset();
     fpv_result r = fpv_global_init(&cfg);
     if (r != FPV_OK) {
         char text[160];
@@ -1760,7 +1914,7 @@ static void spawn(void) {
     desc.rotation[3] = cosf(h);
     memcpy(desc.pilot_position, g_bridge.spawn, sizeof desc.pilot_position);
     memcpy(g_bridge.rotation, desc.rotation, sizeof g_bridge.rotation);
-    desc.preset = LIBFPV_MENU ? NULL : preset_name(g_opt[O_PRESET]); /* NULL: libfpv's last choice */
+    desc.preset = LIBFPV_MENU ? war_spawn_preset() : preset_name(g_opt[O_PRESET]); /* NULL: libfpv's last choice */
     fpv_result r = fpv_drone_create(&desc, &g_drone);
     if (r != FPV_OK) {
         logf_("preset \"%s\" refused (%s); using the last or default preset", desc.preset, fpv_last_error());
@@ -1925,6 +2079,7 @@ static DWORD WINAPI host_thread(void *arg) {
             refresh_configurator();
             if (LIBFPV_MENU) seed_new_quads();
             log_input();
+            if (idle_ticks % 500 == 0) war_keep();
         }
         hold_disarmed();
 

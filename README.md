@@ -73,6 +73,10 @@ since a gamepad's throttle stick springs back to the middle.
 - **Parking** disarms the drone and leaves it where it lands. Throttle down and arm to fly on.
 - **Pilot gear** (off by default): your character wears goggles and holds a radio while you fly. Turn
   it on in F4 > Fly > Pilot gear.
+- **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, and it explodes
+  when it hits a vehicle or a person. A camera shows the blast for 3 seconds, then you're back with
+  your character; F2 takes off a new drone. Turn it on in F4 > Fly > War mode (`war_mode=1` in
+  `larpfpv.ini`). Turning it off gives you your own quad back.
 - **While flying,** your controls fly only the drone. Esc or Start pauses the game as usual.
 - **Betaflight Configurator** can connect to the sim drone: in Configurator, use manual connection
   mode with `ws://localhost:5761`.
