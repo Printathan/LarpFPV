@@ -27,6 +27,8 @@
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 12u
+/* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
+#define FPVHOST_VERSION "0.9.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -1858,7 +1860,7 @@ static int init_libfpv(void) {
     /* We do not draw the fisheye post-process, so keep the plain field of view. */
     cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED; /* the analog signal per line, drawn by the overlay */
     cfg.host_name = "LarpFPV";
-    cfg.host_build = "0.8.5";
+    cfg.host_build = FPVHOST_VERSION;
     cfg.host_url = "";
     note_new_quads();
     write_war_preset();
@@ -2236,7 +2238,7 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     g_bridge.state = STATE_STARTING;
     set_message("starting");
     g_bridge.magic = BRIDGE_MAGIC;
-    logf_("fpvhost 0.8.5, bridge at %p", (void *)&g_bridge);
+    logf_("fpvhost " FPVHOST_VERSION ", bridge at %p", (void *)&g_bridge);
     HANDLE t = CreateThread(NULL, 0, host_thread, NULL, 0, NULL);
     if (!t) {
         logf_("could not start the host thread (%lu)", GetLastError());

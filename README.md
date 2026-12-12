@@ -223,7 +223,7 @@ comment in `env.ps1`).
    **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\fpvhost\smoke.exe fpvhost\smoke.c`,
    copy `libfpv.dll` next to `fpvhost.dll` in `build\fpvhost`, and run `smoke.exe` there. It takes off,
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
-5. **Release zip:** `tools\package.ps1 -Version 0.8.5`
+5. **Release zip:** `tools\package.ps1 -Version 0.9.0`
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

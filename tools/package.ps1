@@ -1,9 +1,26 @@
 # Builds the release zip (dist\LarpFPV-v<version>.zip) from the last builds of the four DLLs.
 # Run after building libfpv, fpvhost, the loader and the mod (see README.md, "Building").
-param([string]$Version = '0.8.5')
+# -Version must be the version the DLLs were built as: loader\Cargo.toml, mod\Cargo.toml and
+# FPVHOST_VERSION in fpvhost\fpvhost.c, all checked below with the built files.
+param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = 'Stop'
 $top = Split-Path $PSScriptRoot
 Set-Location $top
+
+# One version everywhere: the sources say it, and the built DLLs carry it.
+$sources = @{
+    'loader\Cargo.toml' = (Select-String -Path loader\Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+    'mod\Cargo.toml'    = (Select-String -Path mod\Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+    'fpvhost\fpvhost.c' = (Select-String -Path fpvhost\fpvhost.c -Pattern '^#define FPVHOST_VERSION "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+}
+foreach ($s in $sources.GetEnumerator()) {
+    if ($s.Value -ne $Version) { throw "$($s.Key) says version '$($s.Value)', not $Version" }
+}
+$built = 'loader\target\release\LarpFPV.dll', 'build\fpvhost\fpvhost.dll', 'mod\target\x86_64-pc-windows-msvc\release\larp_fpv.dll'
+foreach ($dll in $built) {
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path $dll)))
+    if (-not $text.Contains($Version)) { throw "$dll has no '$Version' in it: rebuild it after the version change" }
+}
 
 $root = "dist\LarpFPV-v$Version"
 if (Test-Path $root) { Remove-Item $root -Recurse -Force -Confirm:$false }
