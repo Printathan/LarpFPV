@@ -4,6 +4,12 @@ Choose Freestyler 5", 270 Supra or PropEater in F4 for the game-rendered
 quad with animated props. Hold F1 to track it from the pilot's viewpoint.
 Release to keep tracking and tap F1 to return to FPV.
 
+For a whoop test, land and disarm Air65 II, then switch to Meteor75 Pro
+in F4. Both should stay on the same surface when you switch back and forth.
+To test glass, set fpv_reflections and fpv_reflection_test to true in
+mods\LarpFPV\mods\larp_fpv.toml before launch. Hold Ctrl and tap F1 in FPV
+to inspect the model. Tap F1 to return.
+
 Choose Video > Analog in F4 for the DVR picture. Analog signal loss controls
 breakup separately. F1 and Digital bypass the receiver.
 
@@ -136,7 +142,8 @@ PILOT GEAR
 OUTSIDE VIEW
   Hold F1 for 0.6 seconds on a 5" quad to track it from the pilot's viewpoint.
   Release F1 to stay there. Tap F1 to return to FPV. Other quads keep tap F1.
-  On first launch the loader reads the local 1.0.2.1 installation to build a 5" model
+  The Air65 II Freestyle and Meteor75 Pro each have a ducted model with animated props.
+  On first launch the loader reads the local 1.0.2.1 installation to build a model
   cache under %LOCALAPPDATA%\Printathan\QuadCache. Keep these files private.
   The game and translator stay unchanged. Close the game before clearing the cache.
 
@@ -170,7 +177,7 @@ MOVING VEHICLES AND PEOPLE
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
-  You can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-v1.
+  You can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-v2.
 
 Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
 shared with other libfpv games in %APPDATA%\libfpv.

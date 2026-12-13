@@ -1,5 +1,5 @@
 //! What the drone can hit, found with the game's own line probes on the game thread. Each call
-//! casts rays in 26 directions around the drone and a fan along its velocity, and hands every
+//! casts rays in 42 directions around the drone and a fan along its velocity, and hands each
 //! hit to fpvhost as a small flat disc. fpvhost answers libfpv's own rays (hundreds a second)
 //! from those discs between our calls.
 
@@ -11,7 +11,8 @@ use zrox::query::{Hits, RayHit};
 use zrox::{Entity, EntityKind, Game, ScriptHandle, Vec3};
 use zrox_rt::math::heading_of;
 
-use crate::bridge::{Plane, MAX_PLANES};
+use crate::airframe::Airframe;
+use crate::bridge::{Plane, Props, MAX_PLANES};
 
 /// The map, vehicles, peds and objects.
 const HITS: Hits = Hits(1 | 2 | 4 | 8 | 16);
@@ -21,16 +22,33 @@ fn unit(v: Vec3) -> Vec3 {
     if l > 1e-6 { v * (1.0 / l) } else { Vec3::UP }
 }
 
+/// Require both the selected preset and live motor layout for a whoop. Geometry
+/// alone remains sufficient on open five-inch frames, including custom presets.
+pub fn sweep(props: Option<&Props>, confirmed: Airframe, rotation: [f32; 4]) -> Option<(&Props, [Vec3; 3])> {
+    let p = props?;
+    if p.five_inch() || (confirmed.preset_key().is_some() && Airframe::candidate(p) == confirmed) {
+        Some((p, crate::model::rows(rotation)))
+    } else {
+        None
+    }
+}
+
 /// The surfaces around the drone, and the water height (fpvhost slows the drone a little in it).
 /// `own` is the drone's prop (0: none): the probes look past it.
-pub fn surroundings(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize) -> (Vec<Plane>, Option<f32>) {
-    let planes = probe(game, at, velocity, ignore, own);
+pub fn surroundings(
+    game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize,
+    sweep: Option<(&Props, [Vec3; 3])>,
+) -> (Vec<Plane>, Option<f32>) {
+    let planes = probe(game, at, velocity, ignore, own, sweep);
     let water = game.water_height(at).ok().flatten();
     (planes, water)
 }
 
 /// Probes around `at` (the drone's centre) for a drone moving at `velocity`.
-pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize) -> Vec<Plane> {
+fn probe(
+    game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'_>>, own: usize,
+    sweep: Option<(&Props, [Vec3; 3])>,
+) -> Vec<Plane> {
     // The moment the moving things' poses are for: the game does not move them while we probe,
     // so this, not the end of the ~45 probes, is when they were where the planes say.
     PROBED_US.store(zrox_rt::sys::now_us(), Ordering::Relaxed);
@@ -62,22 +80,23 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
     let fan = rays.len() - 43;
     rays.rotate_right(fan);
     let down_ray = fan;
-    let mut planes = Vec::with_capacity(rays.len());
-    // Every ray's free stretch (from the centre to its hit, or its whole length), for the cuts below.
-    let mut free: Vec<(Vec3, f32)> = Vec::with_capacity(rays.len() + 1);
+    let mut planes = Vec::with_capacity(MAX_PLANES);
+    // Free stretches include their origins: a clear tip track isn't a clear centre ray.
+    let mut free = Vec::with_capacity(rays.len() + 14);
     let mut down_plane = None;
     let mut down_gap = None;
     let mut spins: Vec<(u32, [f32; 4], [f32; 3])> = Vec::new();
     let now = zrox_rt::sys::now_us();
     let mut touches: Vec<Contact> = Vec::new();
     for (k, (d, len)) in rays.into_iter().enumerate() {
-        let Some(hit) = cast(game, at, d, len, ignore, own) else {
-            free.push((d, len));
+        let Ok(sample) = trace(game, at, d, len, ignore, own) else { continue };
+        let Some(hit) = sample else {
+            free.push((at, d, len));
             continue;
         };
         let dist = (hit.position - at).length();
         note_touch(&mut touches, &hit, dist);
-        free.push((d, dist));
+        free.push((at, d, dist));
         if k == down_ray {
             down_gap = Some(dist);
         }
@@ -105,9 +124,13 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
             p.radius = SUNK_RADIUS;
             match down_plane {
                 Some(i) => planes[i] = p,
-                None if planes.len() < MAX_PLANES => planes.push(p),
+                None if planes.len() < MAX_PLANES => {
+                    down_plane = Some(planes.len());
+                    planes.push(p);
+                }
                 None => {
                     let last = planes.len() - 1;
+                    down_plane = Some(last);
                     planes[last] = p;
                 }
             }
@@ -119,10 +142,111 @@ pub fn probe(game: &Game<'_>, at: Vec3, velocity: Vec3, ignore: Option<&Entity<'
         }
     }
 
+    // Look for a jamb even when every centre probe sees daylight. Don't use
+    // these offset hits for centre-based triggers or take-off calibration.
+    if let Some((props, rows)) = sweep.filter(|(p, _)| (p.five_inch() || p.ducted) && speed > 0.1 && speed.is_finite()) {
+        let v = unit(velocity);
+        let range = (0.25 + speed * 0.085).min(4.0);
+        tip_tracks(props, rows, v, |offset| {
+            let from = at + offset;
+            let Ok(sample) = trace(game, from, v, range, ignore, own) else { return };
+            let Some(hit) = sample else {
+                free.push((from, v, range));
+                return;
+            };
+            free.push((from, v, from.distance(hit.position)));
+            let mut p = plane_of(&hit, v, at, now, &mut spins);
+            // Parallel rays sample a narrow strip independent of distance.
+            p.radius = 0.06;
+            if planes.len() < MAX_PLANES {
+                planes.push(p);
+            } else {
+                // A tight room can fill the bridge. Preserve straight down
+                // and all closer surfaces, even if all 48 rays hit.
+                let mut far = at.distance(hit.position);
+                let mut replace = None;
+                for (i, old) in planes.iter().enumerate() {
+                    let [x, y, z] = old.point;
+                    let d = at.distance(Vec3::new(x, y, z));
+                    if Some(i) != down_plane && d > far {
+                        far = d;
+                        replace = Some(i);
+                    }
+                }
+                if let Some(i) = replace { planes[i] = p; }
+            }
+        });
+    }
     cut(&mut planes, at, &free);
     // SAFETY: home thread only, like TRACKS.
     unsafe { *TOUCHES.0.get() = touches };
     planes
+}
+
+/// Project the swept rotor edges onto a plane through the simulated centre
+/// perpendicular to motion. Also sample fore/aft extremes on steep approaches.
+/// Keep in step with the host-ray queries in libfpv's refreshRaycastProxies.
+fn tip_tracks(p: &Props, [right, forward, up]: [Vec3; 3], v: Vec3, mut visit: impl FnMut(Vec3)) {
+    if ![right, forward, up].iter().all(|a| (0.98..=1.02).contains(&a.length())) { return; }
+    let tangent = right * v.dot(forward) - forward * v.dot(right);
+    let side = if tangent.length() > 0.01 { unit(tangent) } else { right };
+    let along = forward * side.dot(right) - right * side.dot(forward);
+    let mut tracks = [Vec3::ZERO; 14];
+    let mut n = 0;
+    let mut add = |edge: Vec3| {
+        let offset = edge - v * edge.dot(v);
+        if tracks[..n].iter().any(|t| (*t - offset).length() < 0.001) { return; }
+        tracks[n] = offset;
+        n += 1;
+        visit(offset);
+    };
+    if p.ducted {
+        // Match the libfpv duct radii, belly depth, upper rim and canopy
+        // height in metres. Two centre tracks plus at most three per motor.
+        const RIM_SPHERE: f32 = 0.004;
+        let (rim, body, top, roof) = match Airframe::candidate(p) {
+            Airframe::Air65 => (0.017_f32, 0.020, 0.024, 0.037),
+            Airframe::Meteor75 => (0.0245, 0.025, 0.025, 0.046),
+            _ => return,
+        };
+        // Use the horizontal clearance direction even during a steep descent.
+        // Project it into the frame so the rays follow the banked guards.
+        let lateral = Vec3::new(v.y, -v.x, 0.0);
+        let planar = lateral - up * lateral.dot(up);
+        let side = if planar.length() > 0.01 { unit(planar) } else { side };
+        let along = forward * side.dot(right) - right * side.dot(forward);
+        add(up * roof);
+        add(up * -body);
+        for i in 0..4 {
+            let [x, y, _] = p.motor_offset(i);
+            let hub = right * x + forward * y;
+            let edge = hub + side * rim.copysign(hub.dot(side));
+            add(edge + up * (top - RIM_SPHERE));
+            add(edge - up * (body - RIM_SPHERE));
+            if v.dot(up).abs() > 0.25 {
+                add(hub + along * rim.copysign(hub.dot(along)));
+            }
+        }
+        return;
+    }
+    // The pack and belly span 93.65 mm, more than a level prop disc.
+    // This is clearance around the physical centre, never the lens setback.
+    add(up * 0.0468);
+    add(up * -0.0468);
+    // The external mesh is a 225 mm X even on the narrower racer.
+    let arm = |a: f32| a.abs().max(0.079549514).copysign(a);
+    for i in 0..4 {
+        let [x, y, z] = p.motor_offset(i);
+        if !(0.001..0.2).contains(&x.abs()) || !(0.001..0.2).contains(&y.abs()) || !(-0.1..0.1).contains(&z) {
+            continue;
+        }
+        let hub = right * arm(x) + forward * arm(y) + up * z;
+        add(hub + side * p.radius);
+        add(hub - side * p.radius);
+        if v.dot(up).abs() > 0.25 {
+            add(hub + along * p.radius.copysign(hub.dot(along)));
+        }
+    }
 }
 
 /// What a probe of the last round hit close to the drone (war mode, war.rs).
@@ -230,6 +354,14 @@ fn note_sunk(at: Vec3, surface: f32) {
 /// ignore: with the character sitting in a car, the game ignored the car too, and the drone fell
 /// through it.
 fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&Entity<'_>>, own: usize) -> Option<RayHit<'g>> {
+    trace(game, from, d, len, ignore, own).ok().flatten()
+}
+
+/// A refused probe or a stack of self-hits is inconclusive. Only Ok(None)
+/// means the ray actually cleared the entire segment and can cut a disc.
+fn trace<'g>(
+    game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&Entity<'_>>, own: usize,
+) -> Result<Option<RayHit<'g>>, ()> {
     let player = ignore.map_or(0, |e| e.address());
     let to = from + d * len;
     let mut start = from;
@@ -243,21 +375,21 @@ fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&E
             }
             ok => ok,
         };
-        let Ok(Some(hit)) = result else { return None };
+        let Some(hit) = result.map_err(|_| ())? else { return Ok(None) };
         let skip = hit.entity.as_ref().is_some_and(|e| {
             let a = e.address();
             (own != 0 && a == own) || (player != 0 && a == player) || crate::model::spin_part(a)
         });
         if !skip {
-            return Some(hit);
+            return Ok(Some(hit));
         }
         // Cast again from just beyond it.
         start = hit.position + d * 0.01;
         if (to - start).dot(d) <= 0.0 {
-            return None;
+            return Err(());
         }
     }
-    None
+    Err(())
 }
 
 static REFUSED: AtomicU32 = AtomicU32::new(0);
@@ -324,23 +456,24 @@ const CUT_AT: f32 = 0.6;
 /// wrong there (as libfpv's own planes' cuts do, D41). The disc's edge comes back to CUT_AT of the
 /// way to that crossing: the disc first slides away from the gap, over the surface it does stand
 /// for, as far as it can while still covering its own hit, and only then shrinks.
-fn cut(planes: &mut [Plane], at: Vec3, free: &[(Vec3, f32)]) {
+fn cut(planes: &mut [Plane], at: Vec3, free: &[(Vec3, Vec3, f32)]) {
     let mut crossings: Vec<(f32, Vec3)> = Vec::new();
     for p in planes.iter_mut() {
         let hit = Vec3::new(p.point[0], p.point[1], p.point[2]);
         let n = Vec3::new(p.normal[0], p.normal[1], p.normal[2]);
-        let above = (at - hit).dot(n);
         // The centre behind the plane (sunk in, or a disc seen from behind): nothing to tell.
-        if above <= 0.01 {
+        if (at - hit).dot(n) <= 0.01 {
             continue;
         }
         let mut r = p.radius;
         crossings.clear();
-        for &(d, len) in free {
+        for &(from, d, len) in free {
             let into = d.dot(n);
             if into > -1e-3 {
                 continue;
             }
+            let above = (from - hit).dot(n);
+            if above <= 0.01 { continue; }
             let t = above / -into;
             // Only a ray that went well past the plane proves it: one that stopped at it, or a
             // little behind it (a bumpy floor, a curved car roof under its tangent), does not,
@@ -348,7 +481,7 @@ fn cut(planes: &mut [Plane], at: Vec3, free: &[(Vec3, f32)]) {
             if (len - t) * -into < CUT_DEPTH {
                 continue;
             }
-            let crossing = at + d * t;
+            let crossing = from + d * t;
             let off = (crossing - hit).length();
             if off > 1e-4 && off * CUT_AT < r {
                 crossings.push((off, crossing));

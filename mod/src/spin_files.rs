@@ -1,10 +1,10 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-v1";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-v2";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
         .fold(2166136261u32, |v, &b| (v ^ b as u32).wrapping_mul(16777619))
 }
-pub const FILES: [(&str, u64, u32, usize, u32); 5] = [
+pub const FILES: [(&str, u64, u32, usize, u32); 13] = [
     (
         "lfpv5_frame.zdr",
         0x588dc89e607718f0,
@@ -34,10 +34,66 @@ pub const FILES: [(&str, u64, u32, usize, u32); 5] = [
         0x35ec95e2,
     ),
     (
-        "lfpv5_pack.ztyp",
-        0x3f97f424e74003d7,
-        0x9172bf3a,
+        "lfpv65_frame.zdr",
+        0x3b9e2a9e9154e5c6,
+        0xd85dc51c,
+        621152,
+        0x726064ef,
+    ),
+    (
+        "lfpv65_rotor_a.zdr",
+        0x4086fea837ff7748,
+        0x37ac8ac3,
+        96864,
+        0x3829b50a,
+    ),
+    (
+        "lfpv65_rotor_b.zdr",
+        0xedaeea1a5b713c0a,
+        0x5d73d651,
+        96864,
+        0xc98d9243,
+    ),
+    (
+        "lfpv65_static.zdr",
+        0x5181d7d217f33d26,
+        0x7b61446e,
+        752224,
+        0x2b0e8c77,
+    ),
+    (
+        "lfpv75_frame.zdr",
+        0x0575c1d56fd0ea59,
+        0x648c6c7e,
+        621152,
+        0x9f4da8b,
+    ),
+    (
+        "lfpv75_rotor_a.zdr",
+        0xe6bb88ed27692543,
+        0x25ea69f3,
+        96864,
+        0xe80cb3fb,
+    ),
+    (
+        "lfpv75_rotor_b.zdr",
+        0x42e72553d05f5d55,
+        0x31d381c5,
+        96864,
+        0x7a251f8,
+    ),
+    (
+        "lfpv75_static.zdr",
+        0xe390cff61d274c03,
+        0xa3fb4474,
+        686688,
+        0x3e4ee03f,
+    ),
+    (
+        "lfpv_quads.ztyp",
+        0x8160fd9bd1e3a7ef,
+        0xf9e606c4,
         851984,
-        0xb7ba1464,
+        0x8e1c9872,
     ),
 ];

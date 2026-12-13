@@ -59,6 +59,11 @@ class Overlay extends Sprite {
 	var pR = 0.065;
 	var pBlades = 3;
 	var pDucted = false;
+	// Optional native guard section, in metres from the propeller plane.
+	var rimOuter = 0.0;
+	var rimInner = 0.0;
+	var rimTop = 0.0;
+	var rimDepth = 0.0;
 	var pBroken = 0;
 	var pAx:Array<Float> = [1, 0, 0, 0, 0, 1, 0, 1, 0]; // the drone's right, forward, up
 	var pC:Array<Float> = [0, 0, 0];
@@ -499,6 +504,25 @@ class Overlay extends Sprite {
 	/** A whoop's duct around the prop: the far half (seen from inside) before the prop, the near
 		half after it. */
 	function drawDuct(g:Graphics, m:Int, front:Bool) {
+		if (rimOuter > 0) {
+			// The inside is visible behind the propeller. The nearer wall
+			// and molded lip cover it in front. Keep the centre open.
+			var r = front ? rimOuter : rimInner;
+			var bevel = 0.00052;
+			g.beginFill(front ? 0x405D9C : 0x536FB3);
+			wall(g, m, r, rimTop, -rimDepth, 48, front);
+			g.endFill();
+			g.beginFill(front ? 0x6580C0 : 0x93A7CD);
+			wall(g, m, r, rimTop, rimTop - bevel, 48, front);
+			g.endFill();
+			if (front) {
+				g.beginFill(rimOuter < 0.02 ? 0x62B1A5 : 0xADB6D0);
+				circle(g, m, rimOuter, rimTop, 48);
+				circle(g, m, rimInner, rimTop, 48, true);
+				g.endFill();
+			}
+			return;
+		}
 		g.beginFill(front ? 0x141417 : 0x26262B, 1.0);
 		wall(g, m, pR * 1.12, pR * 0.2, -pR * 0.45, 36, front);
 		g.endFill();
@@ -945,6 +969,13 @@ class Overlay extends Sprite {
 			for (i in 0...9) pAx[i] = v[5 + i];
 			for (i in 0...3) pC[i] = v[14 + i];
 			for (i in 0...12) pHub[i] = v[17 + i];
+			rimOuter = 0.0;
+			if (pDucted && v.length >= 33 && v[29] > v[30] && v[30] > pR && v[31] > 0 && v[32] > 0) {
+				rimOuter = v[29];
+				rimInner = v[30];
+				rimTop = v[31];
+				rimDepth = v[32];
+			}
 			if (!pPosed) {
 				// at rest the props stand as mirror images left and right, like on a real quad
 				pPosed = true;
