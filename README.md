@@ -86,6 +86,10 @@ since a gamepad's throttle stick springs back to the middle.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
+- **Your own Betaflight rates:** copy rate lines (`rateprofile`, `set rates_type`, `..._rc_rate`, `..._srate`,
+  `..._expo`, `..._rate_limit`, `thr_mid`, `thr_expo`) from a Betaflight CLI `diff` and click **Paste Betaflight
+  CLI rates (clipboard)** in F4 > Fly. They're saved to `mods\LarpFPV\custom_rates.txt` under **Rates: Custom
+  (CLI)** and re-applied when you switch quads.
 - **Crashed upside down?** Press F3, use turtle mode, or hit B or Circle on a gamepad. If it then won't arm, flip your arm switch off
   and on.
 - **Parking** disarms the drone and leaves it where it lands. Throttle down and arm to fly on.
@@ -140,6 +144,7 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 | `surface_margin_mm` | `20` | How far from a surface the drone collides, in mm (0 to 100) |
 | `drone_model` | `1` | `0` hides the game's drone prop in the outside view (F1) |
 | `camera_hz` | `1000` | How many times a second the drone camera is written while flying, on an even clock (100 to 2000) |
+| `overlay_key` | *(unset)* | Sets the settings window key (`F1`–`F12`, `Insert`, `Delete`, `PageUp`, `PageDown`, or a libfpv key code, e.g. `F11`) at start; unset keeps F4 or what you picked in the window |
 
 The camera is always kept a few cm clear of walls, so it never shows what is behind them. Whether the
 drone fits through an opening depends on the quad's size and on the game's collision there: some

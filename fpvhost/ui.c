@@ -16,6 +16,8 @@
 #define UI_ACTION_BASE 0x100u
 /* The radio-only switch (g_radio_only), which is not one of the O_* options. */
 #define UI_ACTION_RADIO_ONLY 0x200u
+/* Imports Betaflight CLI rate/expo commands from the Windows clipboard into custom_rates.txt. */
+#define UI_ACTION_PASTE_RATES 0x201u
 
 typedef struct UiTexture {
     uint64_t id;
@@ -35,6 +37,8 @@ static uint32_t *g_px;     /* BGRA, premultiplied, top-down */
 static HBITMAP g_dib;
 static HDC g_dc;
 static int g_ui_interactive;
+static int g_ui_settings_key = FPV_KEY_F4;
+static char g_paste_rates_status[48];
 
 static const UiTexture *ui_texture(uint64_t id) {
     UiTexture *t = id == FPV_TEXTURE_OSD_FONT ? &g_tex[1] : &g_tex[0];
@@ -250,6 +254,29 @@ static int ui_key_from_vk(WPARAM vk, LPARAM lp) {
     }
 }
 
+static int ui_vk_from_key(int key) {
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return key;
+    if (key >= FPV_KEY_F1 && key <= FPV_KEY_F12) return VK_F1 + (key - FPV_KEY_F1);
+    switch (key) {
+    case FPV_KEY_TAB: return VK_TAB;
+    case FPV_KEY_ENTER: return VK_RETURN;
+    case FPV_KEY_ESCAPE: return VK_ESCAPE;
+    case FPV_KEY_SPACE: return VK_SPACE;
+    case FPV_KEY_LEFT: return VK_LEFT;
+    case FPV_KEY_RIGHT: return VK_RIGHT;
+    case FPV_KEY_UP: return VK_UP;
+    case FPV_KEY_DOWN: return VK_DOWN;
+    case FPV_KEY_PAGE_UP: return VK_PRIOR;
+    case FPV_KEY_PAGE_DOWN: return VK_NEXT;
+    case FPV_KEY_HOME: return VK_HOME;
+    case FPV_KEY_END: return VK_END;
+    case FPV_KEY_INSERT: return VK_INSERT;
+    case FPV_KEY_DELETE: return VK_DELETE;
+    case FPV_KEY_BACKSPACE: return VK_BACK;
+    default: return 0;
+    }
+}
+
 static LRESULT CALLBACK ui_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEMOVE:
@@ -272,8 +299,10 @@ static LRESULT CALLBACK ui_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
         int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         int key = ui_key_from_vk(wp, lp);
-        /* A held F-key (the toggle, F4 here) or Esc repeats: only its first press toggles. */
-        if (down && (lp & (1 << 30)) && ((wp >= VK_F1 && wp <= VK_F12) || wp == VK_ESCAPE)) return 0;
+        /* A held toggle key or Esc repeats: only its first press toggles. */
+        if (down && (lp & (1 << 30)) &&
+            ((wp >= VK_F1 && wp <= VK_F12) || wp == VK_ESCAPE || key == g_ui_settings_key))
+            return 0;
         if (key) fpv_input_key(key, down);
         if (wp == VK_F4 && (msg == WM_SYSKEYDOWN)) break; /* Alt+F4: WM_CLOSE below */
         return 0;
@@ -377,15 +406,105 @@ static void ui_publish_actions(void) {
         opt_text(i, text, sizeof text);
         snprintf(label, sizeof label, "%s: %s", OPTS[i].label, text);
         fpv_overlay_set_action(UI_ACTION_BASE + (uint32_t)i, label);
+        if (i == O_RATES) {
+            char paste_label[128];
+            if (g_paste_rates_status[0])
+                snprintf(paste_label, sizeof paste_label, "Paste Betaflight CLI rates (clipboard) (%s)", g_paste_rates_status);
+            else
+                snprintf(paste_label, sizeof paste_label, "Paste Betaflight CLI rates (clipboard)");
+            fpv_overlay_set_action(UI_ACTION_PASTE_RATES, paste_label);
+        }
     }
     fpv_overlay_set_action(UI_ACTION_RADIO_ONLY, g_radio_only ? "Gamepad while flying: Ignored (radio only)"
                                                               : "Gamepad while flying: Flies if no radio is set up");
+}
+
+static char *ui_read_clipboard_utf8(void) {
+    int opened = 0;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (OpenClipboard(NULL)) { opened = 1; break; }
+        Sleep(5);
+    }
+    if (!opened) {
+        logf_("custom rates: could not open the clipboard (%lu)", GetLastError());
+        return NULL;
+    }
+    char *text = NULL;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t *w = (const wchar_t *)GlobalLock(h);
+        if (w) {
+            int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+            if (need > 0 && need <= 262144) {
+                text = (char *)malloc((size_t)need);
+                if (text) WideCharToMultiByte(CP_UTF8, 0, w, -1, text, need, NULL, NULL);
+            }
+            GlobalUnlock(h);
+        }
+    } else if ((h = GetClipboardData(CF_TEXT)) != NULL) {
+        const char *s = (const char *)GlobalLock(h);
+        if (s) {
+            size_t len = strnlen(s, 262143);
+            text = (char *)malloc(len + 1);
+            if (text) {
+                memcpy(text, s, len);
+                text[len] = 0;
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return text;
+}
+
+static void ui_paste_rates(void) {
+    char *raw = ui_read_clipboard_utf8();
+    if (!raw || !raw[0]) {
+        free(raw);
+        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "clipboard empty");
+        logf_("custom rates: clipboard had no text; keeping current settings");
+        return;
+    }
+    char clean[4096];
+    int lines = fpvhost_sanitize_rates(raw, clean, sizeof clean);
+    free(raw);
+    if (lines <= 0) {
+        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "no valid rate lines");
+        logf_("custom rates: clipboard had no valid Betaflight rate lines; keeping current settings");
+        return;
+    }
+    FILE *f = _wfopen(g_custom_rates, L"wb");
+    if (!f) {
+        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "write failed");
+        logf_("custom rates: could not write custom_rates.txt");
+        return;
+    }
+    size_t clen = strlen(clean);
+    int wrote_ok = fwrite(clean, 1, clen, f) == clen && fputc('\n', f) != EOF;
+    fclose(f);
+    if (!wrote_ok) {
+        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "write failed");
+        logf_("custom rates: short write to custom_rates.txt");
+        return;
+    }
+    g_pending &= ~(1u << O_RATES);
+    g_opt[O_RATES] = RATES_CUSTOM;
+    save_settings();
+    apply_option(O_RATES, 1);
+    publish_menu();
+    snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "applied %d line%s", lines, lines == 1 ? "" : "s");
+    logf_("custom rates: saved %d rate line(s) from clipboard to custom_rates.txt", lines);
 }
 
 /* Host thread: the clicks on our buttons. */
 static void ui_poll_actions(void) {
     uint32_t id;
     while ((id = fpv_overlay_poll_action()) != 0) {
+        if (id == UI_ACTION_PASTE_RATES) {
+            ui_paste_rates();
+            ui_publish_actions();
+            continue;
+        }
         if (id == UI_ACTION_RADIO_ONLY) {
             g_radio_only = !g_radio_only;
             apply_radio_only();
@@ -395,26 +514,29 @@ static void ui_poll_actions(void) {
         }
         if (id < UI_ACTION_BASE || id >= UI_ACTION_BASE + O_COUNT) continue;
         int i = (int)(id - UI_ACTION_BASE);
+        if (i == O_RATES) g_paste_rates_status[0] = 0;
         change_option(i, 1);
         ui_publish_actions();
     }
 }
 
-/* Whether F1 is libfpv's settings key, from its settings.json (libfpv has no getter for it):
- * then the settings key wins over the mod's F1 outside view. */
-static int ui_f1_is_settings_key(void) {
+/* libfpv's settings toggle key from its settings.json (libfpv has no getter for it):
+ * when it is F1, the settings key wins over the mod's F1 outside view. */
+static int ui_settings_key(void) {
+    int fallback = g_overlay_key ? g_overlay_key : FPV_KEY_F4;
     static char text[65536];
     wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
     MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
     _snwprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir);
     FILE *f = _wfopen(path, L"rb");
-    if (!f) return 0;
+    if (!f) return fallback;
     size_t n = fread(text, 1, sizeof text - 1, f);
     fclose(f);
     text[n] = 0;
     const char *at = strstr(text, "\"overlayToggleKey\"");
     const char *colon = at ? strchr(at, ':') : NULL;
-    return colon && atoi(colon + 1) == FPV_KEY_F1;
+    int key = colon ? atoi(colon + 1) : 0;
+    return key > 0 ? key : fallback;
 }
 
 static DWORD WINAPI ui_thread(void *arg) {
@@ -439,9 +561,14 @@ static DWORD WINAPI ui_thread(void *arg) {
     ULONGLONG next_find = 0, game_since = 0;
     int held_open = 0;
     unsigned fkeys_was = 0;
+    int skey_was = 0;
     int was_open = 0, shown = 0;
-    int f1_settings = ui_f1_is_settings_key(); /* read again each time the window closes */
-    logf_("settings window: libfpv's own (F4)");
+    int settings_key = ui_settings_key(); /* read again each time the window closes */
+    g_ui_settings_key = settings_key;
+    int f1_settings = settings_key == FPV_KEY_F1;
+    char key_name[32];
+    overlay_key_name(settings_key, key_name, sizeof key_name);
+    logf_("settings window: libfpv's own (%s)", key_name);
     for (;;) {
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
@@ -504,12 +631,26 @@ static DWORD WINAPI ui_thread(void *arg) {
         int alt = GetAsyncKeyState(VK_MENU) < 0;
         for (int k = 0; k < 12; k++) {
             int down = GetAsyncKeyState(VK_F1 + k) < 0;
-            int mine = (VK_F1 + k == VK_F1 && !f1_settings) || VK_F1 + k == VK_F2 || VK_F1 + k == VK_F3;
+            int fk = FPV_KEY_F1 + k;
+            int mine = (VK_F1 + k == VK_F1 && !f1_settings) ||
+                       (VK_F1 + k == VK_F2 && settings_key != FPV_KEY_F2) ||
+                       (VK_F1 + k == VK_F3 && settings_key != FPV_KEY_F3);
             if (down && !(fkeys_was >> k & 1) && fg == g_game && !mine && !alt) {
-                fpv_input_key(FPV_KEY_F1 + k, 1);
-                fpv_input_key(FPV_KEY_F1 + k, 0);
+                fpv_input_key(fk, 1);
+                fpv_input_key(fk, 0);
             }
             fkeys_was = down ? fkeys_was | 1u << k : fkeys_was & ~(1u << k);
+        }
+        if (settings_key < FPV_KEY_F1 || settings_key > FPV_KEY_F12) {
+            int svk = ui_vk_from_key(settings_key);
+            int sdown = svk ? GetAsyncKeyState(svk) < 0 : 0;
+            if (sdown && !skey_was && fg == g_game && !alt) {
+                fpv_input_key(settings_key, 1);
+                fpv_input_key(settings_key, 0);
+            }
+            skey_was = sdown;
+        } else {
+            skey_was = 0;
         }
 
         int open = fpv_overlay_is_open();
@@ -518,9 +659,13 @@ static DWORD WINAPI ui_thread(void *arg) {
             logf_("settings window %s", open ? "opened" : "closed");
             ui_set_interactive(open);
             if (open) {
+                g_paste_rates_status[0] = 0;
                 ui_publish_actions();
             } else {
-                f1_settings = ui_f1_is_settings_key();
+                g_paste_rates_status[0] = 0;
+                settings_key = ui_settings_key();
+                g_ui_settings_key = settings_key;
+                f1_settings = settings_key == FPV_KEY_F1;
                 if (GetForegroundWindow() == g_ui) SetForegroundWindow(g_game);
             }
         }
