@@ -46,9 +46,14 @@ const FLY_KEY: i32 = 0x71;
 /// Holding F2 this long gives a fresh drone in front of the player; a shorter press parks the
 /// drone or flies on.
 const FRESH_HOLD_MS: u64 = 600;
-/// After a take-off or flying on from a parked spot, the drone waits this long at most for the
-/// world there to stream in (it would fall through ground the game has not loaded yet).
+/// After a take-off, flying on from a parked spot or a jump (JUMP_SPEED), the drone waits this long
+/// at most for the world there to stream in (it would fall through ground the game has not loaded
+/// yet).
 const SETTLE_MS: u64 = 3000;
+/// No drone covers ground this fast (m/s; JUMP_SLACK_M more for a call that came late): one that
+/// did was moved, by Respawn in libfpv's settings window, back to its take-off point.
+const JUMP_SPEED: f32 = 150.0;
+const JUMP_SLACK_M: f32 = 5.0;
 /// VK_F3: flip the drone upright.
 const FLIP_KEY: i32 = 0x72;
 /// Holding F3 this long while no drone flies saves a map spot (or removes the one nearby).
@@ -131,6 +136,8 @@ struct Flight {
     home: Vec3,
     /// Until then the drone stays paused while no surface has been found around it.
     settle_until: u64,
+    /// Where the drone was at the last call, and when: to notice a jump (JUMP_SPEED).
+    seen: Option<(Vec3, u64)>,
     /// Map contact measured before a fresh spawn, discarded permanently on departure.
     launch_floor: Option<bridge::Plane>,
     /// pilot_gear was On at take-off or flying on: the character wears the gear while flying.
@@ -440,6 +447,7 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, settle: 
         start,
         home,
         settle_until: if settle { now + SETTLE_MS } else { 0 },
+        seen: None,
         launch_floor: None,
         gear: option(bridge::OPT_PILOT_GEAR) == 1,
         custom: model.as_ref().is_some_and(|m| m.custom),
@@ -663,6 +671,27 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     let own = f.model.as_ref().map_or(0, |m| m.address());
     let player = game.player().ok();
     let ignore = player.as_ref().map(|p| p.entity());
+    // Respawn in libfpv's settings window puts the drone back at its take-off point at once. The
+    // world streams around the drone, so after a flight far away the game has no ground loaded
+    // there: the drone fell through it. Held like a take-off until surfaces show up around it,
+    // with the world streaming there from now (below).
+    let mut jumped = false;
+    if b.idle() {
+        jumped = f.seen.is_some_and(|(was, at)| {
+            was.distance(drone) > JUMP_SLACK_M + JUMP_SPEED * now.saturating_sub(at) as f32 / 1000.0
+        });
+        if jumped {
+            let from = f.seen.map_or(drone, |(was, _)| was);
+            zrox::log!(
+                "larp-fpv: the drone jumped {:.0} m to ({:.1}, {:.1}, {:.1}) (a respawn): held until the world there has loaded",
+                from.distance(drone), drone.x, drone.y, drone.z
+            );
+            f.settle_until = now + SETTLE_MS;
+            f.next_focus = now;
+            b.set_game_running(false);
+        }
+        f.seen = Some((drone, now));
+    }
     let (mut planes, water) = world::surroundings(game, drone, b.velocity(), ignore.as_ref(), own);
     if takeoff::support(&mut f.launch_floor, [drone.x, drone.y, drone.z], &mut planes) && f.probes == 0 {
         zrox::log!("larp-fpv: retaining measured take-off surface during streaming");
@@ -707,6 +736,9 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         });
         if far {
             let _ = game.set_streaming_focus(Some(drone), 2500);
+        } else if jumped {
+            // Back beside the player: the focus held for the place the drone left goes at once.
+            let _ = game.set_streaming_focus(None, 0);
         }
     }
     if now >= f.next_report {
