@@ -27,7 +27,7 @@
 #include "analog.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 12u
+#define BRIDGE_VERSION 13u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
 #define FPVHOST_VERSION "0.11.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
@@ -138,6 +138,9 @@ typedef struct FpvBridge {
     float rotation[4];        /* host -> mod: the drone's attitude, quaternion x, y, z, w (with `position`) */
     uint32_t drone_model;     /* host -> mod: larpfpv.ini drone_model: 0 none, 1 the game's drone prop */
     uint32_t view;            /* mod -> host: 0 the drone's camera, 1 the game's own camera (F1 outside view) */
+    /* mod -> host: the game's mean wind while wind_valid (m/s, the way the air moves; mod: wind.rs) */
+    float wind[3];
+    uint32_t wind_valid;
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -164,7 +167,8 @@ _Static_assert(offsetof(FpvBridge, props_seq) == 6296 + MAX_SIGNAL_LINES * SIGNA
 _Static_assert(offsetof(FpvBridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
 _Static_assert(offsetof(FpvBridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
 _Static_assert(offsetof(FpvBridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
+_Static_assert(offsetof(FpvBridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -629,6 +633,38 @@ static void store_position(uintptr_t cam, const float pos[3]) {
 
 static int finite3(const float v[3]) {
     return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
+}
+
+/* The game's wind, as the mod reads it (its mean over a few seconds): libfpv flies the drone in
+ * it and adds the gusts, the stronger wind higher up and the lee of what the probes found. The
+ * player turns it off or scales it in libfpv's window (Fly > Wind), which shows it before a
+ * flight too. Without it (another game build): still air, as before. */
+static float g_wind[3]; /* what libfpv was given last */
+static int g_have_wind = -1;
+
+static void apply_wind(void) {
+    float w[3];
+    memcpy(w, (const void *)g_bridge.wind, sizeof w);
+    int have = g_bridge.wind_valid && finite3(w);
+    if (!have) memset(w, 0, sizeof w);
+    if (have == g_have_wind && fabsf(w[0] - g_wind[0]) + fabsf(w[1] - g_wind[1]) <= 0.02f) return;
+    fpv_wind wind;
+    fpv_wind_defaults(&wind);
+    wind.velocity[0] = w[0];
+    wind.velocity[1] = w[1];
+    fpv_result r = fpv_wind_set(have ? &wind : NULL);
+    if (have != g_have_wind)
+        logf_("wind: %s: %s", have ? "the game's, from the mod" : "none from the game (still air)", r == FPV_OK ? "ok" : fpv_last_error());
+    g_have_wind = have;
+    memcpy(g_wind, w, sizeof g_wind);
+}
+
+/* Now and then in a flight: what the game gives and what the drone gets of it. */
+static void log_wind(const fpv_frame *f) {
+    if (g_have_wind != 1) return;
+    float from = atan2f(-g_wind[0], -g_wind[1]) * 57.29578f;
+    logf_("wind: the game's %.1f m/s from %.0f deg (0 north, 90 east); at the drone %.1f m/s", sqrtf(g_wind[0] * g_wind[0] + g_wind[1] * g_wind[1]),
+          from < 0.0f ? from + 360.0f : from, sqrtf(f->wind[0] * f->wind[0] + f->wind[1] * f->wind[1] + f->wind[2] * f->wind[2]));
 }
 
 /* Writes the drone camera into the game's camera object, unless the mod has let go of it. Every
@@ -2181,6 +2217,7 @@ static DWORD WINAPI host_thread(void *arg) {
         apply_pending();
         if (LIBFPV_MENU) ui_poll_actions();
         if (++idle_ticks % 100 == 0) {
+            apply_wind();
             refresh_configurator();
             if (LIBFPV_MENU) seed_new_quads();
             log_input();
@@ -2249,6 +2286,7 @@ static DWORD WINAPI host_thread(void *arg) {
                     memcpy(feet, g_bridge.pilot, sizeof feet);
                     if (finite3(feet)) fpv_drone_set_pilot_position(g_drone, feet);
                 }
+                if (ticks % 10000 == 5000) log_wind(&frame);
                 memcpy(g_bridge.position, frame.position, sizeof g_bridge.position);
                 memcpy(g_bridge.velocity, frame.velocity, sizeof g_bridge.velocity);
                 memcpy(g_bridge.rotation, frame.rotation, sizeof g_bridge.rotation);

@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 20;
@@ -118,6 +118,9 @@ pub struct Bridge {
     drone_model: u32,
     /// mod -> host: 0 the drone's camera, 1 the game's own camera (F1), for libfpv's Auto hearing.
     view: u32,
+    /// mod -> host: the game's mean wind (wind.rs), m/s, the way the air moves; with `wind_valid`.
+    wind: [f32; 3],
+    wind_valid: u32,
 }
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
@@ -197,7 +200,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
     assert!(core::mem::offset_of!(Bridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
     assert!(core::mem::offset_of!(Bridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
-    assert!(core::mem::size_of::<Bridge>() == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
+    assert!(core::mem::offset_of!(Bridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
+    assert!(core::mem::size_of::<Bridge>() == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
 };
 
 static mut BRIDGE: usize = 0;
@@ -444,6 +448,18 @@ impl Bridge {
                 write_volatile(addr_of_mut!((*p).pilot), [f.x, f.y, f.z]);
             }
             write_volatile(addr_of_mut!((*p).pilot_valid), feet.is_some() as u32);
+        }
+    }
+
+    /// The wind the drone flies in (m/s, the way the air moves; x east, y north). None: still air.
+    pub fn set_wind(&self, wind: Option<[f32; 2]>) {
+        let p = self.raw();
+        // SAFETY: plain floats; a torn read only mixes two means a tick apart.
+        unsafe {
+            if let Some([x, y]) = wind {
+                write_volatile(addr_of_mut!((*p).wind), [x, y, 0.0]);
+            }
+            write_volatile(addr_of_mut!((*p).wind_valid), wind.is_some() as u32);
         }
     }
 

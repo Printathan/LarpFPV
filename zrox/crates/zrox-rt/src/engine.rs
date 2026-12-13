@@ -515,6 +515,25 @@ pub fn clear_weather() {
     game_fn!(g::WEATHER_CLEAR_PERSIST, fn())();
 }
 
+/// The wind's velocity now, m/s (x east, y north, z up): a scripted wind while one is set, else
+/// the weather's wind with its gust; `None` before the game has a weather. Read as the game's own
+/// getter ([`g::WIND_VELOCITY`]) reads it, which does not check for that.
+pub fn wind() -> Option<[f32; 3]> {
+    // SAFETY: pinned by verified sites; the weather's air state is read only where there is one.
+    unsafe {
+        if rd::<u32>(game_addr(g::WIND_FLAGS)) >> g::WIND_KIND & 1 != 0 {
+            let (dir, speed) = (rd::<[f32; 3]>(game_addr(g::WIND_SCRIPTED)), rd::<f32>(game_addr(g::WIND_SCRIPTED_SPEED)));
+            return Some(dir.map(|d| d * speed));
+        }
+        let air = rd::<usize>(game_addr(g::WEATHER_AIR));
+        if air == 0 {
+            return None;
+        }
+        let (wind, gust) = (rd::<[f32; 3]>(air + g::WEATHER_AIR_WIND), rd::<[f32; 3]>(air + g::WEATHER_AIR_GUST));
+        Some([wind[0] + gust[0], wind[1] + gust[1], wind[2] + gust[2]])
+    }
+}
+
 /// Sets the game's time scale (1.0 normal, smaller is slower). `false` while another system owns
 /// time warping.
 pub fn set_time_scale(scale: f32) -> bool {
