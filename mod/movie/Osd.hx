@@ -97,6 +97,7 @@ class Overlay extends Sprite {
 	var values:Array<TextField> = [];
 	var footer:TextField;
 	var hint:TextField;
+	var notice:TextField;
 	var menuOn = false;
 	var menuRows:Array<Array<String>> = [];
 	var menuSel = -1;
@@ -143,6 +144,9 @@ class Overlay extends Sprite {
 		footer.multiline = true;
 		footer.wordWrap = true;
 		hint = field(menu);
+		notice = field(this);
+		notice.text = 'Please select a 5" quad for tracked LOS mode';
+		notice.visible = false;
 		apply();
 	}
 
@@ -183,7 +187,15 @@ class Overlay extends Sprite {
 		return {x: (w - bw) / 2, y: 0.0, w: bw, h: h};
 	}
 
+	public function fpv_notice(on:Bool):String {
+		notice.visible = on;
+		measure();
+		layout();
+		return "ok";
+	}
+
 	function layout() {
+		place(notice, TextFormatAlign.CENTER, w*0.05, h*0.26, w*0.9, Math.round(Math.min(h*0.031,w*0.029)), true);
 		var box = osdBox();
 		var size = Math.round(h * 0.042);
 		var left = box.x + box.w * 0.05;
@@ -453,10 +465,10 @@ class Overlay extends Sprite {
 	/** The motor's bell under the prop: its wall facing the camera and its top. */
 	function drawMotor(g:Graphics, m:Int) {
 		var rb = pR * 0.22, top = -pR * 0.05, bottom = -pR * 0.34;
-		g.beginFill(0x1E1E22, 1.0);
+		g.beginFill((five() ? 0x502078 : 0x1E1E22), 1.0);
 		wall(g, m, rb, top, bottom, 20, true);
 		g.endFill();
-		g.beginFill(0x515961, 0.95);
+		g.beginFill((five() ? 0x9961D6 : 0x515961), 0.95);
 		wall(g,m,rb,top,top-pR*0.024,24,true);
 		wall(g,m,rb,bottom+pR*0.037,bottom+pR*0.021,24,true);
 		g.endFill();
@@ -468,7 +480,7 @@ class Overlay extends Sprite {
 		g.endFill();
 		var tx = pHub[m * 3] + top * pAx[6], ty = pHub[m * 3 + 1] + top * pAx[7], tz = pHub[m * 3 + 2] + top * pAx[8];
 		if (tx * pAx[6] + ty * pAx[7] + tz * pAx[8] < 0) {
-			g.beginFill(0x34343A, 1.0);
+			g.beginFill((five() ? 0x7035AD : 0x34343A), 1.0);
 			circle(g, m, rb, top, 20);
 			g.endFill();
 		}
@@ -489,10 +501,20 @@ class Overlay extends Sprite {
 	static var station = [0.13, 0.23, 0.38, 0.56, 0.73, 0.86, 0.95, 0.99, 1.0];
 	static var chord = [0.32, 0.31, 0.255, 0.198, 0.16, 0.128, 0.09, 0.052, 0.0];
 
+	// Measured from Innerscene's CC0 5136 front-left blade, normalized by radius.
+	static var sweep5136 = [-0.012,-0.044,-0.078,-0.095,-0.128,-0.165,-0.195,-0.207,-0.21];
+	static var chord5136 = [0.224,0.275,0.233,0.170,0.120,0.087,0.065,0.040,0.0];
+	static var rise5136 = [0.021,0.058,0.050,0.039,0.027,0.019,0.015,0.009,0.0];
+	inline function five():Bool return !pDucted && pBlades == 3 && pR >= 0.060 && pR <= 0.0675;
+
 	function bladeEdge(m:Int, phase:Float, i:Int, edge:Float) {
 		var r = station[i], d = pDir[m];
 		var a = phase + d * (edge * chord[i] - 0.11*r - 0.32*r*r*r);
 		var lift = edge * chord[i] * r * (0.62 - 0.43*r);
+		if (five()) {
+			a = phase + d * (sweep5136[i] + edge * chord5136[i]);
+			lift = edge * rise5136[i];
+		}
 		pt(pHub[m*3], pHub[m*3+1], pHub[m*3+2], pR*r*Math.cos(a), pR*r*Math.sin(a), pR*lift);
 	}
 
@@ -516,8 +538,9 @@ class Overlay extends Sprite {
 		if (blur > 0) {
 			// Shutter-integrated coverage falls with blade chord / circumference.
 			for (k in 0...8) {
-				var a = pBlades * (chord[k] + chord[k+1]) / TWO_PI;
-				g.beginFill(0x151921, Math.min(0.64, a*0.89)*blur);
+				var width = five() ? chord5136 : chord;
+				var a = pBlades * (width[k] + width[k+1]) / TWO_PI;
+				g.beginFill((five() ? 0xC94A0F : 0x151921), Math.min(0.64, a*0.89)*blur);
 				circle(g, m, pR*station[k+1], 0, 36);
 				circle(g, m, pR*station[k], 0, 36, true);
 				g.endFill();
@@ -527,17 +550,17 @@ class Overlay extends Sprite {
 			var alpha = blur * (0.16 - 0.095*arc);
 			for (i in 0...4) {
 				var a = pPhase[m] - pDir[m]*arc*i/3;
-				blades(g, m, a, -1, 1, 0x161B23, alpha);
+				blades(g, m, a, -1, 1, (five() ? 0xE4560F : 0x161B23), alpha);
 			}
-			blades(g, m, pPhase[m], 0.58, 1, 0xCAD7E1, 0.09*blur);
+			blades(g, m, pPhase[m], 0.58, 1, (five() ? 0xFFBD78 : 0xCAD7E1), 0.09*blur);
 		}
 		var sharp = 1-blur;
-		blades(g, m, pPhase[m], -1, 1, 0x10151C, 0.90*sharp);
-		blades(g, m, pPhase[m], -0.18, 0.92, 0x526172, 0.38*sharp);
-		blades(g, m, pPhase[m], 0.77, 1, 0xCAD6DD, 0.55*sharp);
-		blades(g, m, pPhase[m], -1, -0.89, 0x879397, 0.29*sharp);
+		blades(g, m, pPhase[m], -1, 1, (five() ? 0xCF3808 : 0x10151C), 0.90*sharp);
+		blades(g, m, pPhase[m], -0.18, 0.92, (five() ? 0xFF801F : 0x526172), 0.38*sharp);
+		blades(g, m, pPhase[m], 0.77, 1, (five() ? 0xFFCC85 : 0xCAD6DD), 0.55*sharp);
+		blades(g, m, pPhase[m], -1, -0.89, (five() ? 0x842504 : 0x879397), 0.29*sharp);
 		// Moulded hub, bevelled locknut and exposed spindle.
-		g.beginFill(0x161A21); circle(g,m,pR*0.168,0,24); g.endFill();
+		g.beginFill((five() ? 0xDE500F : 0x161A21)); circle(g,m,pR*0.168,0,24); g.endFill();
 		g.beginFill(0x464D55); wall(g,m,pR*0.094,pR*0.062,0,12,true); g.endFill();
 		g.beginFill(0x9DA4A8); circle(g,m,pR*0.096,pR*0.062,6); g.endFill();
 		g.beginFill(0x20242A); circle(g,m,pR*0.071,pR*0.064,6); g.endFill();
@@ -969,8 +992,8 @@ class Osd {
 		// each on its own, so one the player refuses can't take the others with it; what went
 		// wrong is in fpv_diag, which fpv_props' answer carries to the mod's log
 		var diag = "";
-		var names = ["fpv_style", "fpv_grid", "fpv_osd", "fpv_menu", "fpv_video", "fpv_signal", "fpv_props"];
-		var fns:Array<Dynamic> = [o.fpv_style, o.fpv_grid, o.fpv_osd, o.fpv_menu, o.fpv_video, o.fpv_signal, o.fpv_props];
+		var names = ["fpv_style", "fpv_grid", "fpv_osd", "fpv_menu", "fpv_video", "fpv_signal", "fpv_props", "fpv_notice"];
+		var fns:Array<Dynamic> = [o.fpv_style, o.fpv_grid, o.fpv_osd, o.fpv_menu, o.fpv_video, o.fpv_signal, o.fpv_props, o.fpv_notice];
 		for (i in 0...names.length) {
 			try {
 				Reflect.setField(root, names[i], fns[i]);

@@ -1,4 +1,4 @@
-﻿//! What the drone can hit, found with the game's own line probes on the game thread. Each call
+//! What the drone can hit, found with the game's own line probes on the game thread. Each call
 //! casts rays in 26 directions around the drone and a fan along its velocity, and hands every
 //! hit to fpvhost as a small flat disc. fpvhost answers libfpv's own rays (hundreds a second)
 //! from those discs between our calls.
@@ -246,7 +246,7 @@ fn cast<'g>(game: &'g Game<'_>, from: Vec3, d: Vec3, len: f32, ignore: Option<&E
         let Ok(Some(hit)) = result else { return None };
         let skip = hit.entity.as_ref().is_some_and(|e| {
             let a = e.address();
-            (own != 0 && a == own) || (player != 0 && a == player)
+            (own != 0 && a == own) || (player != 0 && a == player) || crate::model::spin_part(a)
         });
         if !skip {
             return Some(hit);

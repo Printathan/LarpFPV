@@ -7,5 +7,6 @@
 *.gfx binary
 *.swf binary
 *.bin binary
+*.mesh binary
 *.ttf binary
 *.png binary

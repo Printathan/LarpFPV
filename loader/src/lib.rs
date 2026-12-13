@@ -1,4 +1,4 @@
-﻿//! LarpFPV.dll: a Larp mod. Larp loads every DLL in `Larp\mods` while it starts (before the
+//! LarpFPV.dll: a Larp mod. Larp loads every DLL in `Larp\mods` while it starts (before the
 //! game image is mapped). This one waits for the game image to appear in the process, links the
 //! Z-ROX mods in `Larp\mods\LarpFPV\mods\*.dll` into it, and hooks the game the way Z-ROX's
 //! injector does, but from inside the process. Nothing on disk changes and no separate tool runs.
@@ -79,6 +79,7 @@ fn own_path() -> Option<PathBuf> {
     (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])))
 }
 
+mod quad_cache;
 fn run() -> Result<(), String> {
     let me = own_path().ok_or("cannot find our own file")?;
     let ours = me.parent().ok_or("no folder")?.join(FOLDER);
@@ -137,6 +138,11 @@ fn run() -> Result<(), String> {
     write_section(base, &link)?;
     hook(base + link.hook_site as usize, &link)?;
     log!("linked and hooked after {} ms", t0.elapsed().as_millis());
+    // Already on the loader worker thread. Never delay the initial game hook.
+    match quad_cache::directory().and_then(|dir|quad_cache::prepare(&game,&dir)){
+        Ok(state)=>log!("five-inch model: {state}"),
+        Err(e)=>log!("five-inch model unavailable: {e}"),
+    }
     Ok(())
 }
 

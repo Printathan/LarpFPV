@@ -30,6 +30,14 @@ Copy-Item loader\target\release\LarpFPV.dll $m\
 Copy-Item build\fpvhost\fpvhost.dll, build\fpvhost\analog.dll, build\libfpv\libfpv.dll "$m\LarpFPV\"
 Copy-Item mod\target\x86_64-pc-windows-msvc\release\larp_fpv.dll, mod\larp_fpv.toml "$m\LarpFPV\mods\"
 Copy-Item LICENSE "$root\licenses\GPL-3.0.txt"
+Copy-Item tools\zdr\LICENSE.vicerpf "$root\licenses\vicerpf-MIT.txt"
+Copy-Item tools\quad\NOTICE.txt "$root\licenses\quad-dependencies.txt"
+Copy-Item tools\zdr\LICENSE.third-party "$root\licenses\vise-skate-MIT.txt"
+Copy-Item tools\quad\README.md "$root\licenses\quad-CC0.md"
+$expected = @('LarpFPV.dll','LarpFPV\analog.dll','LarpFPV\fpvhost.dll','LarpFPV\libfpv.dll','LarpFPV\mods\larp_fpv.dll','LarpFPV\mods\larp_fpv.toml')
+$base = (Resolve-Path $m).Path
+$actual = Get-ChildItem $base -File -Recurse -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) }
+if (Compare-Object $expected $actual) { throw "Unexpected files in the mod package" }
 Copy-Item refs\libfpv\LICENSE-MIT "$root\licenses\libfpv-MIT.txt"
 Copy-Item mod\movie\DejaVu-LICENSE "$root\licenses\DejaVu-LICENSE.txt"
 Copy-Item mod\movie\BFONT-README.md "$root\licenses\Betaflight-font.md"

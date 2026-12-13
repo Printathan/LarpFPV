@@ -51,6 +51,8 @@ struct State {
     video: i32,
     signal: i32,
     menu: Option<(String, i32, String)>,
+    notice_until: u64,
+    notice: Option<bool>,
     logged: bool,
     grid_logs: u32,
     rpm_logs: u32,
@@ -69,6 +71,8 @@ static STATE: Slot = Slot(UnsafeCell::new(State {
     video: -2,
     signal: -2,
     menu: None,
+    notice_until: 0,
+    notice: None,
     logged: false,
     grid_logs: 0,
     rpm_logs: 0,
@@ -90,7 +94,12 @@ pub fn load(game: &Game<'_>) {
     }
 }
 
+pub fn require_five(game: &Game<'_>) {
+    state().notice_until = game.now_ms().saturating_add(3200);
+}
+
 fn forget(s: &mut State) {
+    s.notice = None;
     s.simple = None;
     s.grid = None;
     s.digital = None;
@@ -104,7 +113,8 @@ fn forget(s: &mut State) {
 pub fn update(game: &Game<'_>, f: Frame<'_>) {
     let s = state();
     let Some(movie) = s.movie.as_mut() else { return };
-    let visible = f.simple.is_some() || f.grid.is_some() || f.props.is_some() || f.video.is_some() || f.menu.is_some();
+    let notice = game.now_ms() < s.notice_until;
+    let visible = notice || f.simple.is_some() || f.grid.is_some() || f.props.is_some() || f.video.is_some() || f.menu.is_some();
     if !visible {
         if s.shown {
             let _ = movie.call(game, "root.fpv_osd", &[MovieArg::Bool(false), MovieArg::Str(""), MovieArg::Str(""), MovieArg::Str("")]);
@@ -133,6 +143,9 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
     }
     let Some(movie) = s.movie.as_mut() else { return };
 
+    if s.notice!=Some(notice) && movie.call(game, "root.fpv_notice", &[MovieArg::Bool(notice)]).is_ok(){
+        s.notice=Some(notice);
+    }
     if s.digital != Some((f.digital, f.wide)) {
         let r = movie.call(game, "root.fpv_style", &[MovieArg::Bool(f.digital), MovieArg::Bool(f.wide)]);
         if !s.logged || r.is_err() {
