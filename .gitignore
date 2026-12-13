@@ -22,3 +22,12 @@ larpfpv.ini
 # Machine-specific tool paths
 tools/env.local.ps1
 sandbox-*/
+
+# Never distribute local game resources or archive extracts.
+*.zdr
+*.ztyp
+*.zbdr
+*.body
+*.rpf
+*.ttpf
+game_scarlett_master.exe

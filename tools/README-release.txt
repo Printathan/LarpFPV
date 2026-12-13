@@ -1,8 +1,11 @@
-LarpFPV v{VERSION} - FPV Visual Overhaul for Vodka and Larp
+LarpFPV v{VERSION} - Native Quad & LOS Overhaul for Vodka and Larp
+
+Choose Freestyler 5", 270 Supra or PropEater in F4 for the game-rendered
+quad with animated props. Hold F1 to track it from the pilot's viewpoint.
+Release to keep tracking and tap F1 to return to FPV.
 
 Choose Video > Analog in F4 for the DVR picture. Analog signal loss controls
-breakup separately. F1 and Digital bypass the receiver. This update also
-improves visible propellers and retries loading the outside drone model.
+breakup separately. F1 and Digital bypass the receiver.
 
 If you have graphics trouble, close the game and set analog_gpu=0 under
 [settings] in mods\LarpFPV\larpfpv.ini. Restart the game. Set it to 2
@@ -122,7 +125,13 @@ PILOT GEAR
   A change applies from the next take-off (or when a parked drone flies on).
 
 OUTSIDE VIEW
-  While flying, F1 shows the game's own camera, and the game's drone prop flies where your
+  Hold F1 for 0.6 seconds on a 5" quad to track it from the pilot's viewpoint.
+  Release F1 to stay there. Tap F1 to return to FPV. Other quads keep tap F1.
+  On first launch the loader reads the local 1.0.2.1 installation to build a 5" model
+  cache under %LOCALAPPDATA%\Printathan\QuadCache. Keep these files private.
+  The game and translator stay unchanged. Close the game before clearing the cache.
+
+  While flying, tap F1 for the game's own camera. The outside model flies where your
   drone is, so you can watch it from outside. F1 again goes back to the drone's camera. If you
   make F1 the settings window's key in F4, F1 opens that window instead. To fly without the
   prop, set drone_model=0 under [settings] in Larp\mods\LarpFPV\larpfpv.ini.
@@ -152,6 +161,7 @@ MOVING VEHICLES AND PEOPLE
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
+  You can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-v1.
 
 Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
 shared with other libfpv games in %APPDATA%\libfpv.

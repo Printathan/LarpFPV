@@ -10,7 +10,7 @@ motor sound, and the drone's props in view like on a real quad. People on the st
 step out of its way, and get hurt if you hit them. Cars and buses knock it around, and you can land on
 one and ride along.
 
-**Tested with:** Vodka 0.6.1 and Larp 1.3.0 (earlier releases also on Vodka 0.5.4 + 0.5.5 and Larp 1.2.4).
+**Tested with** Vodka 0.7.0 for the native quad and LOS changes. Earlier versions were also tested on Vodka 0.6.1 and Larp 1.3.0.
 
 **Vodka or Larp?** Vodka is recommended: it runs the game at a higher frame rate, and on Larp the drone
 camera can stutter when the frame rate drops. From now on LarpFPV is tested mainly on Vodka; Larp still
@@ -29,7 +29,13 @@ works but gets less thorough testing.
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-## FPV Visual Overhaul (v0.10.0)
+To clear the generated model files, also delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-v1` while the game is closed.
+
+## Native Quad & LOS Overhaul (v0.11.0)
+
+Select Freestyler 5″, 270 Supra or PropEater in F4 to see a game-rendered freestyle quad. Each propeller follows its own motor. Tap F1 for the outside camera or hold it for 0.6 seconds to follow the drone from the pilot’s viewpoint. Release to keep tracking, then tap F1 to return to FPV. Other presets retain the standard outside camera.
+
+## Analog video
 
 Choose **Video → Analog** in F4 for the DVR picture. The receiver softens fine detail, spreads color at edges and applies interference to the camera and OSD together. **Analog signal loss** toggles breakup independently. Distance-based breakup begins at 25 m and reaches full snow at 690 m. Digital and F1 bypass the receiver. Prop rendering follows motor movement, and the outside model retries loading if it was unavailable at takeoff.
 
@@ -43,7 +49,8 @@ For graphics issues, close the game, set `analog_gpu=0` under `[settings]` in `m
 | **F2 (hold)** | A fresh drone on the ground in front of you |
 | **F3** | Flip the drone upright |
 | **F3 (hold, not flying)** | Save an FPV spot on the map where you stand (on the pause map: at your waypoint). Hold near a spot to remove it. Spots show once your save has discovered a Top Fun Drones location. Tip: pick Drone Races in the map legend to see them easily. They're kept in `mods\LarpFPV\spots.txt`. |
-| **F1** | Switch to the standard game camera while the drone is active; F1 again for the FPV camera |
+| **Tap F1** | Switch between FPV and the standard game camera on any quad |
+| **Hold F1 for 0.6 s** | Track a 5″ quad from the pilot’s eye level. Release to stay in LOS and tap F1 to return to FPV. |
 | **F4** | Settings (radio setup, rates, tuning, OSD, quad choice, camera, sound) |
 
 ### Fly with a radio
@@ -75,6 +82,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
+- **5″ outside view** uses a [CC0 freestyle model](tools/quad/README.md) with animated props for unducted 5″ presets. The loader reads your 1.0.2.1 installation on first use and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-v1`. Keep this cache local. You can delete it with the game closed and it will regenerate. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -232,11 +240,11 @@ comment in `env.ps1`).
    gcc -O2 -Wall -Wextra -Wno-format-truncation -shared -o build\fpvhost\fpvhost.dll fpvhost\fpvhost.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc
    ```
 3. **Overlay movie:** `tools\build-movie.ps1`
-4. **Mod and loader:** `cargo build --release` in `mod/` and in `loader/`
+4. **Mod and loader:** Before the first loader build, run `git clone https://github.com/0x000NULL/vicerpf tools/dl/vicerpf-quad` and `git -C tools/dl/vicerpf-quad checkout --detach 582b5abee574c5a748728199322627dd7914d8ef` from the project root. The loader uses its MIT-licensed core crate. Players do not need the checkout. Then run `cargo build --release` in `mod/` and in `loader/`
    **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\fpvhost\smoke.exe fpvhost\smoke.c`,
    copy `libfpv.dll` next to `fpvhost.dll` in `build\fpvhost`, and run `smoke.exe` there. It takes off,
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
-5. **Release zip:** `tools\package.ps1 -Version 0.10.0`
+5. **Release zip:** `tools\package.ps1 -Version 0.11.0`
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

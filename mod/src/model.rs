@@ -16,17 +16,22 @@ use zrox_rt::layout::game as g;
 
 /// prop_am_ld_bj_drone_dzy_01a: about 29 x 20 x 6 cm, its origin at the bottom of the body.
 pub const HASH: u64 = 0x755e_adb3_8914_2843;
-/// Lowers the prop from the drone's position to its bottom: a resting drone's position is 8.8 cm
-/// above the ground (fpvhost keeps it SURFACE_MARGIN off surfaces), so the prop then sits on it.
-pub const DROP: f32 = 0.085;
+
+
+include!("spin.rs");
 
 pub struct Model {
+    pub custom: bool,
+    spin: Spin,
     obj: usize,
     slot: u32,
     /// The alpha state last set (None: set it at the next place).
     hidden: Option<bool>,
     drawn: bool,
     logged_reflection: bool,
+    drop_m: f32,
+    samples: u8,
+    last_gap: f32,
 }
 
 /// Right, forward and up (the entity matrix rows) of the rotation quaternion (x, y, z, w). The
@@ -44,20 +49,23 @@ pub fn rows(q: [f32; 4]) -> [Vec3; 3] {
 
 impl Model {
     /// Creates the prop at the pose; None (logged) if the game has no such model or refuses.
-    pub fn spawn(at: Vec3, rows: [Vec3; 3]) -> Option<Model> {
+    pub fn spawn(at: Vec3, rows: [Vec3; 3], custom:bool) -> Option<Model> {
         // As with the radio prop, the object factory is authoritative. The model
         // store may not have a streaming ID for a prop even if creation works.
-        let origin = at - rows[2] * DROP;
+        let drop_m = if custom {0.047} else {0.085};
+        let hash=if custom {crate::spin_files::FILES[3].1} else {HASH};
+        let origin = at - rows[2] * drop_m;
         if !origin.is_finite() || !rows.iter().all(|v| v.is_finite()) { return None; }
-        let known = engine::lookup_model(HASH).is_some();
-        let obj = engine::create_object(HASH, origin, 0.0);
+        let known = engine::lookup_model(hash).is_some();
+        let obj = engine::create_object(hash, origin, 0.0);
         let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
+            if !known && !custom {crate::native_quad::request_types();}
             zrox::log!("larp-fpv: drone model creation refused, lookup={known}, object={obj:#x}");
             return None;
         };
         // SAFETY: the factory returned a live object in the object pool.
         let actual = unsafe { engine::model_of(obj) };
-        if actual != HASH {
+        if actual != hash {
             zrox::log!("larp-fpv: drone model mismatch {actual:#x}, lookup={known}");
             unsafe { engine::delete_object(obj) };
             return None;
@@ -65,7 +73,26 @@ impl Model {
         zrox::log!("larp-fpv: drone model created, lookup={known}, slot={slot}");
         // Apply the full attitude immediately, including on a resumed flight.
         unsafe { set_rows(obj, rows) };
-        Some(Model { obj, slot, hidden: None, drawn: false, logged_reflection: false })
+        Some(Model { custom, spin: Spin::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, drawn: false, logged_reflection: false })
+    }
+
+    // Reuse the straight-down contact. Do not follow changing terrain in flight.
+    pub fn calibrate(&mut self, at: Vec3, up: Vec3, still: bool, planes: &[crate::bridge::Plane]) {
+        if self.samples == 6 || !self.custom { return; }
+        let gap = planes.iter().find_map(|p| {
+            let [x,y,z] = p.point;
+            let h = at.z - z;
+            (still && up.z > 0.995 && p.object == 0 && p.normal[2] > 0.995 &&
+             (x-at.x).abs() < 0.003 && (y-at.y).abs() < 0.003 && (0.025..=0.095).contains(&h)).then_some(h)
+        });
+        let Some(h) = gap else { self.samples=0; return };
+        if (h-self.last_gap).abs() > 0.001 { self.samples=0; }
+        self.last_gap=h;
+        self.samples+=1;
+        if self.samples==6 {
+            self.drop_m=h-0.002;
+            zrox::log!("native quad: resting height {:.1} mm, visual drop {:.1} mm", h*1000.0, self.drop_m*1000.0);
+        }
     }
 
     pub fn status(&self) -> &'static str {
@@ -75,7 +102,7 @@ impl Model {
     }
 
     pub fn alive(&self) -> bool {
-        Pool::Objects.slot_of(self.obj) == Some(self.slot)
+        Pool::Objects.slot_of(self.obj) == Some(self.slot) && unsafe {engine::model_of(self.obj)} == if self.custom {crate::spin_files::FILES[3].1} else {HASH}
     }
 
     /// The prop's address, to tell it apart in line probe hits.
@@ -83,15 +110,30 @@ impl Model {
         self.obj
     }
 
-    pub fn place_flight(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], fpv: bool, b: &crate::bridge::Bridge) -> bool {
+    pub fn stop_spin(&mut self) { self.spin=Spin::default(); }
+
+    pub fn place_flight(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], fpv: bool, b: &crate::bridge::Bridge, outside:bool, paused:bool) -> bool {
+        if !self.alive(){return false;}
+        if outside && self.custom {
+            if let Some(p)=self.spin.sample(b.props(),game.now_ms()) {
+                let ready=self.spin.update(game, at-rows[2]*self.drop_m,rows,&p,paused);
+                let alive=self.place(game,at,rows,ready);
+                if ready && self.hidden!=Some(true) {self.stop_spin();}
+                return alive;
+            }
+        }
+        if self.spin.parts[0].is_some(){self.stop_spin();}
         if fpv && REFLECTIONS.load(Ordering::Relaxed) {
-            if let Some(p) = b.props().filter(|p| !p.ducted && (0.060..=0.0675).contains(&p.radius)) {
+            if let Some(p) = b.props().filter(|p| p.five_inch()) {
                 // Project the model's half-extents onto the optical axis in camera space.
                 // Keep its front behind the lens without increasing the world near clip.
                 let (x, y, z) = (p.axes[2], p.axes[5], p.axes[8]);
                 let forward = rows[0] * x + rows[1] * y + rows[2] * z;
-                let front = p.center[2] + 0.15*x.abs() + 0.11*y.abs()
-                    + 0.035*z.abs() + (0.03 - DROP)*z;
+                let front = if self.custom {
+                    p.center[2] + 0.15*x.abs() + 0.15*y.abs() + 0.10*z.abs() - self.drop_m*z
+                } else {
+                    p.center[2] + 0.15*x.abs() + 0.11*y.abs() + 0.035*z.abs() + (0.03 - self.drop_m)*z
+                };
                 // The camera moves between game ticks. Allow some reverse travel, then
                 // hide instead of dragging the reflected model far from its real pose.
                 let v = b.velocity();
@@ -121,7 +163,7 @@ impl Model {
         // SAFETY: our live object (slot checked above).
         unsafe {
             set_rows(self.obj, rows);
-            set_position(self.obj, at - rows[2] * DROP);
+            set_position(self.obj, at - rows[2] * self.drop_m);
             // The alpha set before the drawable arrives may not reach it: set it again then.
             if !self.drawn && rd::<usize>(self.obj + g::ENTITY_DRAWABLE) != 0 {
                 zrox::log!("larp-fpv: drone model drawable ready, hidden={hide}");

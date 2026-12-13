@@ -1,0 +1,4 @@
+*.glb
+*.bin
+groups.json
+__pycache__/

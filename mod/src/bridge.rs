@@ -137,6 +137,13 @@ pub struct Props {
     pub broken: u32,
 }
 
+impl Props {
+    /// Live prop radius in metres. Includes 5.1-inch racers and excludes ducted whoops.
+    pub fn five_inch(&self) -> bool {
+        !self.ducted && (0.060..=0.0675).contains(&self.radius)
+    }
+}
+
 /// The menu's rows as the host published them.
 #[derive(Clone, Default, PartialEq)]
 pub struct MenuRows {
