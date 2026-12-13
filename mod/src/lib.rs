@@ -25,6 +25,7 @@ mod pad_block;
 mod peds;
 mod preset;
 mod spots;
+mod takeoff;
 mod war;
 mod world;
 
@@ -130,6 +131,8 @@ struct Flight {
     home: Vec3,
     /// Until then the drone stays paused while no surface has been found around it.
     settle_until: u64,
+    /// Map contact measured before a fresh spawn, discarded permanently on departure.
+    launch_floor: Option<bridge::Plane>,
     /// pilot_gear was On at take-off or flying on: the character wears the gear while flying.
     gear: bool,
     /// The game's drone prop where the drone is (larpfpv.ini drone_model).
@@ -437,6 +440,7 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, settle: 
         start,
         home,
         settle_until: if settle { now + SETTLE_MS } else { 0 },
+        launch_floor: None,
         gear: option(bridge::OPT_PILOT_GEAR) == 1,
         custom: model.as_ref().is_some_and(|m| m.custom),
         model,
@@ -497,24 +501,27 @@ fn take_off(game: &Game<'_>) -> Result<()> {
     let yaw = view.rotation.yaw;
     let forward = look_direction(Rotation { yaw, ..Rotation::default() });
     let target = at + forward * 2.0;
-    let ground = match game.raycast(target + Vec3::UP * 2.0, target - Vec3::UP * 10.0, Hits::MAP, Some(&player.entity()))? {
-        Some(hit) => hit.position.z,
-        None => {
-            zrox::log!("larp-fpv: no ground found ahead; using the player's feet");
-            at.z - 1.0
-        }
-    };
+    let hit = game.raycast(target + Vec3::UP * 2.0, target - Vec3::UP * 10.0, Hits::MAP, Some(&player.entity()))?
+        .filter(|h| h.position.is_finite() && h.normal.is_finite() && h.normal.z.abs() > 0.5)
+        .ok_or(Error::Refused("no solid take-off surface ahead"))?;
+    let ground = hit.position.z;
+    let n = if hit.normal.z < 0.0 { hit.normal * -1.0 } else { hit.normal };
+    let mut launch_floor = Some(bridge::Plane {
+        point: [target.x, target.y, ground],
+        normal: [n.x, n.y, n.z],
+        radius: 0.22,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        ..Default::default()
+    });
     let spawn = Vec3::new(target.x, target.y, ground + 0.02);
 
     let (camera, object) = start_camera(game, spawn + Vec3::UP * 0.05, yaw)?;
     let centre = spawn + Vec3::UP * 0.1;
-    let (planes, water) = world::surroundings(game, centre, Vec3::ZERO, Some(&player.entity()), 0);
+    let (mut planes, water) = world::surroundings(game, centre, Vec3::ZERO, Some(&player.entity()), 0);
+    takeoff::support(&mut launch_floor, [centre.x, centre.y, centre.z], &mut planes);
     b.publish_world(&planes, water);
     zrox::log!("larp-fpv: {} surfaces around the take-off point, water {:?}", planes.len(), water);
-    if planes.is_empty() {
-        // Held until surfaces show up around it (see keep_flying), as when flying on.
-        b.set_game_running(false);
-    }
+    b.set_game_running(false);
     b.spawn(spawn, yaw, ground);
     b.attach_camera(object);
     // A fresh drone: the last one's prop goes.
@@ -527,7 +534,9 @@ fn take_off(game: &Game<'_>) -> Result<()> {
         spawn.x, spawn.y, spawn.z, yaw, camera.id()
     );
     *home() = Some(spawn);
-    *flight() = Some(new_flight(game, camera, spawn + Vec3::UP * 0.1, spawn, true, model));
+    let mut fresh = new_flight(game, camera, centre, spawn, true, model);
+    fresh.launch_floor = launch_floor;
+    *flight() = Some(fresh);
     Ok(())
 }
 
@@ -654,7 +663,10 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     let own = f.model.as_ref().map_or(0, |m| m.address());
     let player = game.player().ok();
     let ignore = player.as_ref().map(|p| p.entity());
-    let (planes, water) = world::surroundings(game, drone, b.velocity(), ignore.as_ref(), own);
+    let (mut planes, water) = world::surroundings(game, drone, b.velocity(), ignore.as_ref(), own);
+    if takeoff::support(&mut f.launch_floor, [drone.x, drone.y, drone.z], &mut planes) && f.probes == 0 {
+        zrox::log!("larp-fpv: retaining measured take-off surface during streaming");
+    }
     b.publish_world(&planes, water);
     if let Some(m) = f.model.as_mut() {
         m.calibrate(drone, model::rows(rotation)[2], b.idle() && !b.armed() && b.velocity().length() < 0.04, &planes);
@@ -663,7 +675,7 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     // A take-off spot the game may not have loaded yet: the drone stays paused
     // until surfaces show up around it, or SETTLE_MS have passed.
     if f.settle_until != 0 {
-        if planes.is_empty() && now < f.settle_until {
+        if (!b.idle() || planes.is_empty()) && now < f.settle_until {
             b.set_game_running(false);
         } else {
             zrox::log!("larp-fpv: {} surfaces around the drone; flying", planes.len());

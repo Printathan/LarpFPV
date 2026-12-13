@@ -138,9 +138,13 @@ pub struct Props {
 }
 
 impl Props {
+    pub fn five_inch_or_larger(&self) -> bool {
+        !self.ducted && self.radius.is_finite() && self.radius >= 0.060
+    }
+
     /// Live prop radius in metres. Includes 5.1-inch racers and excludes ducted whoops.
     pub fn five_inch(&self) -> bool {
-        !self.ducted && (0.060..=0.0675).contains(&self.radius)
+        self.five_inch_or_larger() && self.radius <= 0.0675
     }
 }
 

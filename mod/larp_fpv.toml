@@ -45,6 +45,7 @@ peds_walk_away = 7.0
 peds_walk_away_ms = 6000
 peds_walk_cooldown_ms = 10000
 
+# Running and escape reactions apply only to unducted 5-inch and larger quads.
 # People get out of the area altogether (run peds_escape_distance metres from the drone, for at
 # most peds_escape_ms) after a pass at peds_escape_speed m/s or faster, after the drone's
 # peds_escape_buzzes-th close pass by them within peds_escape_buzz_window_ms (0: never), or when

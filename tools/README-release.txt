@@ -44,7 +44,8 @@ Then start the game with Larp or Vodka as usual.
 CONTROLS
   F2  tap: start flying; while flying, park the drone: it disarms and comes to rest (tap again
       to fly on from there; F3 flips it upright if it lies upside down)
-      hold: a fresh drone in front of your character
+      hold: a fresh drone on solid ground in front of your character. If the ground hasn't
+      loaded yet, wait a moment and try again.
   F3  flip the drone upright (can also go on a radio switch: F4 > Radio > Set up game controls)
       hold, when no drone is flying: save an FPV spot on the map (see FPV SPOTS)
   F1  while flying: watch the drone from outside (the game's camera); F1 again for the
@@ -144,13 +145,13 @@ SOUND
   - Auto: from the drone on the drone's camera, from the pilot on the outside view (F1).
 
 PEOPLE
-  People turn to look at the drone, get out of its way when it buzzes past (around walls, not
-  into them), run out of the area after a very fast pass, repeated buzzing or seeing someone
-  hurt, and get hurt when it hits
-  them: a whoop barely scratches them, a 5" at full speed takes most of their health. Only
-  drones of 250 g and up can knock someone over. Every hit is logged in
-  Larp\mods\LarpFPV\zrox.log; the numbers are in larp_fpv.toml (restart the game after a change). Story and mission characters
-  are left alone.
+  People may look at any quad or walk out of its way. Only unducted quads in the 5" class
+  or larger can make them run. A fast pass, repeated buzzing, a collision that hurts someone
+  or seeing someone get hurt can trigger a run. Story and mission characters are left alone.
+
+  A whoop barely scratches people. Only drones of 250 g and up can knock someone over.
+  Hits are logged in Larp\mods\LarpFPV\zrox.log. To adjust reactions, edit larp_fpv.toml
+  and restart the game.
 
 MOVING VEHICLES AND PEOPLE
   On by default: cars and people that move knock the drone away when they run into it, and a

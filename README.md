@@ -149,6 +149,9 @@ things that look like gaps are solid.
 
 `mods\LarpFPV\mods\larp_fpv.toml` is read when the game starts. Delete a line to get the built-in value.
 
+Pedestrians may look at any quad or walk out of its way. Only unducted quads in the 5″ class
+or larger can make them run. The mod checks prop size as you change presets.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `peds` | `true` | Pedestrian reactions on or off |
@@ -159,9 +162,9 @@ things that look like gaps are solid.
 | `peds_walk_away` | `7.0` | Metres they get away (they find a way around walls) |
 | `peds_walk_away_ms` | `6000` | How long before they go back to what they were doing |
 | `peds_walk_cooldown_ms` | `10000` | How long before the same person steps away again |
-| `peds_escape_speed` | `12.0` | m/s: a pass this fast makes people run out of the area |
-| `peds_escape_buzzes` | `3` | ...so does this many close passes by the same person (0: never) |
-| `peds_escape_buzz_window_ms` | `60000` | ...within this time |
+| `peds_escape_speed` | `12.0` | Pass speed in m/s that triggers escape |
+| `peds_escape_buzzes` | `3` | Close passes by the same person that trigger escape (0 disables this trigger) |
+| `peds_escape_buzz_window_ms` | `60000` | Time window in which those passes count |
 | `peds_escape_witness` | `15.0` | Metres: people this close to someone the drone hurts run off too (0: never) |
 | `peds_escape_distance` | `50.0` | Metres they run from the drone before calming down |
 | `peds_escape_ms` | `25000` | The longest they keep running |
