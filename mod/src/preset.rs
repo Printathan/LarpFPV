@@ -16,6 +16,11 @@ pub struct Quad {
     pub mass: f32,
 }
 
+/// Read just the file key for model selection, without walking all part files.
+pub fn selected() -> Option<String> {
+    value(&read(&alloc::format!(r"{}\settings.json", data_dir()?))?, "preset")
+}
+
 /// The quad libfpv would use now, or `None` if its files can't be read.
 pub fn current() -> Option<Quad> {
     let dir = data_dir()?;

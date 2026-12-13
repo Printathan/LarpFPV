@@ -12,17 +12,25 @@ mod manifest;
 use manifest::FILES;
 
 // Verify complete resources before the game sees them, including on warm starts.
-const DIGESTS: [&str; 5] = [
+const DIGESTS: [&str; 13] = [
     "3d6aebde6e9e17f1113dba2e956c1ca7712060ebdb3db31fbea305bad74bcade",
     "ddff6ad9c9779f737479dfa042b87a0595629b022df516b832b73261501fed06",
     "9963efa21aab2ac65c6cfcfdd2f8b7358f650bba934df8257a7ac08feb45e9df",
     "6da8dbd4e9bbfb0769097812104f2c9bd32e323bbc9e4a2c6be7902e045cf8d5",
-    "527bde05015682151549e1d0f4bd160e4369031e2ba4938087362dbc176f669c",
+    "c6bb8039dce7a10a932bb4fa52382a1d1c8dc9d26637a76f6fe21a19e47ea3d9",
+    "f10e0e15b180f5badcd6463c504a37ee1cf039cefa411fd9fcb7f1aa3f07ce71",
+    "1dc3ebdf3a0e271b5077c0d90c853d9d96cb0ed144531a400a9f36a10bcfc063",
+    "4382762c17f9d7371c06e8158200bf4670c8597e2d37b311eeaf97fa3eb21712",
+    "a43ee6c1b92569080f9d2a0d844ad2356b7b1c6fba619fc12fcd606f90859498",
+    "fc21a383f9d51f00f2e4e14e1d683be532828e86a7e91d6d2ae812593f3d0d30",
+    "7f4faf8e95e7a207eb36c5862076ba9e432d3e97a9e6fdd3b7f1b097ff4bbed4",
+    "baa2fe6f0e9e29f376e9b41ee10577658c85e5d174ba868f0c86240dd22f62a0",
+    "6c89c879f78a127459dfff33dfd7c6235e1675135fcc7b0c2a499a56abd0a9a9",
 ];
 fn verified(i: usize, data: &[u8]) -> bool {
     format!("{:x}", Sha256::digest(data)) == DIGESTS[i]
 }
-const MESHES: [(&[u8], u64); 4] = [
+const MESHES: [(&[u8], u64); 12] = [
     (
         include_bytes!("../quad/lfpv5_frame.mesh"),
         0x0a925b05dfdc4900,
@@ -38,6 +46,38 @@ const MESHES: [(&[u8], u64); 4] = [
     (
         include_bytes!("../quad/lfpv5_static.mesh"),
         0x43ca5df411b04400,
+    ),
+    (
+        include_bytes!("../quad/lfpv65_frame.mesh"),
+        0x052700222fe7b900,
+    ),
+    (
+        include_bytes!("../quad/lfpv65_rotor_a.mesh"),
+        0x5d69230f48bb7300,
+    ),
+    (
+        include_bytes!("../quad/lfpv65_rotor_b.mesh"),
+        0x2d85ba06065e7400,
+    ),
+    (
+        include_bytes!("../quad/lfpv65_static.mesh"),
+        0xbaf791b3d3b1bd00,
+    ),
+    (
+        include_bytes!("../quad/lfpv75_frame.mesh"),
+        0x677822ade71ebc00,
+    ),
+    (
+        include_bytes!("../quad/lfpv75_rotor_a.mesh"),
+        0xd850808c9fbe0100,
+    ),
+    (
+        include_bytes!("../quad/lfpv75_rotor_b.mesh"),
+        0x65cd4a142b310800,
+    ),
+    (
+        include_bytes!("../quad/lfpv75_static.mesh"),
+        0xd1fbcc5d20345d00,
     ),
 ];
 
@@ -145,10 +185,14 @@ fn drawable(src: &[u8], i: usize) -> Vec<u8> {
 fn types(mut b: Vec<u8>) -> Vec<u8> {
     const BASE: usize = 0x58e80;
     const SIZE: usize = 184;
-    short(&mut b, 0x9a180, 4);
-    short(&mut b, 0x9a182, 4);
-    w(&mut b, 0x99830 + 2 * 16 + 4, 32);
-    w(&mut b, 0x99830 + 23 * 16 + 4, 4 * SIZE as u32);
+    // The checked source already has pointers to these consecutive records.
+    // Expose only the private definitions, not the remaining unused records.
+    const N: usize = MESHES.len();
+    const _: () = assert!(N < 178 && N + 1 == FILES.len() && N.is_multiple_of(4));
+    short(&mut b, 0x9a180, N as u16);
+    short(&mut b, 0x9a182, N as u16);
+    w(&mut b, 0x99830 + 2 * 16 + 4, (N * 8) as u32);
+    w(&mut b, 0x99830 + 23 * 16 + 4, (N * SIZE) as u32);
     for (i, (mesh, _)) in MESHES.iter().enumerate() {
         let dst = BASE + i * SIZE;
         b.copy_within(BASE + 178 * SIZE..BASE + 179 * SIZE, dst);
@@ -202,14 +246,7 @@ pub fn directory() -> Result<PathBuf> {
     ensure!(path.is_absolute(), "relative local app data");
     Ok(path.join(manifest::CACHE))
 }
-pub fn prepare(game: &Path, dir: &Path) -> Result<&'static str> {
-    if FILES.iter().enumerate().all(|(i, &(name, _, _, size, _))| {
-        let path = dir.join(name);
-        fs::metadata(&path).is_ok_and(|m| m.len() == size as u64)
-            && fs::read(path).is_ok_and(|v| verified(i, &v))
-    }) {
-        return Ok("cache hit");
-    }
+fn resources(game: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
     let exe = Exe::load(game)?;
     let levels = Archive::open(
         &exe,
@@ -232,9 +269,20 @@ pub fn prepare(game: &Path, dir: &Path) -> Result<&'static str> {
         0x0ffdde521aaa4ecc,
         "ceda49422fbccd678ca4696022e337711b289a04918fa6ba717969b6d4690247",
     )?);
+    Ok((src, pack))
+}
+pub fn prepare(game: &Path, dir: &Path) -> Result<&'static str> {
+    if FILES.iter().enumerate().all(|(i, &(name, _, _, size, _))| {
+        let path = dir.join(name);
+        fs::metadata(&path).is_ok_and(|m| m.len() == size as u64)
+            && fs::read(path).is_ok_and(|v| verified(i, &v))
+    }) {
+        return Ok("cache hit");
+    }
+    let (src, pack) = resources(game)?;
     fs::create_dir_all(dir)?;
     for (i, (name, _, _, size, sum)) in FILES.into_iter().enumerate() {
-        let data = if i == 4 {
+        let data = if i == MESHES.len() {
             pack.clone()
         } else {
             drawable(&src, i)

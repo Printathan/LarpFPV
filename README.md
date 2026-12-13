@@ -16,6 +16,24 @@ one and ride along.
 camera can stutter when the frame rate drops. From now on LarpFPV is tested mainly on Vodka; Larp still
 works but gets less thorough testing.
 
+## Contributor test build
+
+This branch includes the native Air65 II and Meteor75 Pro, window reflections and revised gap
+checks. The [build steps](#building) use libfpv **v1.5.4** with all patches through
+**0014**. Rebuild and replace `libfpv.dll` along with the mod and loader. The v0.11.0 release
+predates these changes.
+
+1. Land the Air65 II, disarm and switch to Meteor75 Pro in F4 without respawning. The new quad
+   should rest on the same surface. Switch back and repeat after a short flight.
+2. Check the blue guards in FPV with props enabled and the camera at 20–30°. Tap F1 to check the
+   outside model and spinning props. Try a tight gap with each whoop.
+3. To test glass, close the game and set both `fpv_reflections` and `fpv_reflection_test` to
+   `true` in `mods\LarpFPV\mods\larp_fpv.toml`. Restart, hover close to glass that reflects
+   the 5″ quad, then hold Ctrl and tap F1 to inspect the model. Tap F1 again to return to FPV.
+
+Please report the preset, surface, camera mode and the steps that reproduce any problem.
+Keep generated model files in your local cache.
+
 ## Install
 
 1. Download the latest `LarpFPV-v*.zip` from [Releases](https://github.com/Printathan/LarpFPV/releases).
@@ -29,11 +47,15 @@ works but gets less thorough testing.
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated model files, also delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-v1` while the game is closed.
+To clear the generated model files, delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-v2` while the game is closed. Older builds use the separate `1021-v1` folder.
 
-## Native Quad & LOS Overhaul (v0.11.0)
+## Native quads and outside views
 
 Select Freestyler 5″, 270 Supra or PropEater in F4 to see a game-rendered freestyle quad. Each propeller follows its own motor. Tap F1 for the outside camera or hold it for 0.6 seconds to follow the drone from the pilot’s viewpoint. Release to keep tracking, then tap F1 to return to FPV. Other presets retain the standard outside camera.
+
+In the development build, Air65 II Freestyle and Meteor75 Pro have native models with animated props and blue guards. Tap F1 to see them or park the drone with F2. The in-camera guards follow the lens tilt and field of view when props are on. Tracked LOS remains limited to 5″ presets.
+
+For 5″ quads and both native whoops, `fpv_reflections` in `larp_fpv.toml` allows the game to reflect the model in FPV where the glass supports it. With `fpv_reflection_test` also enabled, hold Ctrl and tap F1 from FPV to inspect the model up close. Tap F1 to return. Both settings default to off.
 
 ## Analog video
 
@@ -82,7 +104,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **5″ outside view** uses a [CC0 freestyle model](tools/quad/README.md) with animated props for unducted 5″ presets. The loader reads your 1.0.2.1 installation on first use and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-v1`. Keep this cache local. You can delete it with the game closed and it will regenerate. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Outside models** use a [CC0 freestyle quad](tools/quad/README.md) and two [original whoops](tools/whoops/README.md). The loader reads your 1.0.2.1 installation on first use and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-v2`. Keep this cache local. You can delete it with the game closed and it will regenerate. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -141,9 +163,10 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 | `drone_model` | `1` | `0` hides the game's drone prop in the outside view (F1) |
 | `camera_hz` | `1000` | How many times a second the drone camera is written while flying, on an even clock (100 to 2000) |
 
-The camera is always kept a few cm clear of walls, so it never shows what is behind them. Whether the
-drone fits through an opening depends on the quad's size and on the game's collision there: some
-things that look like gaps are solid.
+The camera stays a few cm clear of walls. On the 5″ presets, extra probes follow the swept
+propeller edges and the top and bottom of the frame through openings. The shared 5″ model spans
+about 29 cm level and square to a gap, or 35 cm at 45° yaw. The angle of approach, surface
+margin and the game's collision geometry all affect clearance.
 
 ### Pedestrian settings (larp_fpv.toml)
 
@@ -244,6 +267,14 @@ comment in `env.ps1`).
    ```
 3. **Overlay movie:** `tools\build-movie.ps1`
 4. **Mod and loader:** Before the first loader build, run `git clone https://github.com/0x000NULL/vicerpf tools/dl/vicerpf-quad` and `git -C tools/dl/vicerpf-quad checkout --detach 582b5abee574c5a748728199322627dd7914d8ef` from the project root. The loader uses its MIT-licensed core crate. Players do not need the checkout. Then run `cargo build --release` in `mod/` and in `loader/`
+
+   **Offline clearance test** — run `.\tools\gaps\run.ps1` from the project root after building libfpv
+   and the mod. It uses a synthetic wall, the actual mod probes, the host ray callback and the built
+   simulator. It checks level, angled and off-centre passes, low slots and two whoop presets.
+   Run `.\tools\gaps\run.ps1 -Whoops` for guard clearance and 12 in-place preset changes.
+   These cover both directions on a steady floor, with one missed ground reading and in
+   free flight. During controller calibration the flight clock and body stay at the last actual step.
+
    **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\fpvhost\smoke.exe fpvhost\smoke.c`,
    copy `libfpv.dll` next to `fpvhost.dll` in `build\fpvhost`, and run `smoke.exe` there. It takes off,
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.

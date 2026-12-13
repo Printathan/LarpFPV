@@ -146,6 +146,12 @@ impl Props {
     pub fn five_inch(&self) -> bool {
         self.five_inch_or_larger() && self.radius <= 0.0675
     }
+
+    /// Undo the camera-space transform. The flight model and the contact
+    /// probes both use body axes, independently of the pilot's camera tilt.
+    pub fn motor_offset(&self, i: usize) -> [f32; 3] {
+        [0, 3, 6].map(|a| (0..3).map(|k| (self.hubs[4 * i + k] - self.center[k]) * self.axes[a + k]).sum())
+    }
 }
 
 /// The menu's rows as the host published them.

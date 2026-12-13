@@ -1,0 +1,66 @@
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -219,6 +219,33 @@
+                     sweep(hub + along * std::copysign(span, dot(hub, along)));
+             }
+         }
++        // Sample the outside of each guard at both rim heights. Project the
++        // horizontal clearance direction into the tilted frame as in world.rs.
++        if (whoopRim(preset) && length2(s.vel) > 0.01f) {
++            const Vec3 v = normalize(s.vel), up = rotate(s.rot, {0, 1, 0});
++            const Vec3 lateral = cross(Vec3{0, 1, 0}, v);
++            const Vec3 planar = lateral - up * dot(lateral, up);
++            const Vec3 side = length2(planar) > 0.0001f ? normalize(planar)
++                                                        : normalize(cross(up, v), rotate(s.rot, {1, 0, 0}));
++            const Vec3 along = cross(side, up);
++            const float distance = std::min(4.0f, 0.25f + length(s.vel) * 0.085f);
++            auto sweep = [&](Vec3 offset) {
++                cast(s.pos + (offset - v * dot(offset, v)), distance, v, true);
++            };
++            const auto &c = preset.collision;
++            sweep(up * (c.canopyOffset.y + c.canopyRadius));
++            sweep(up * -c.bodyRadius);
++            for (int i = 0; i < 4; ++i) {
++                const Vec3 &m = preset.physics.quadMotorPos[i];
++                const float top = std::max(c.bodyRadius, m.y + kPropDiscHalfThickness + kPropNutHeight);
++                const Vec3 hub = rotate(s.rot, {m.x, 0, m.z});
++                const Vec3 edge = hub + side * std::copysign(c.motorRadius, dot(hub, side));
++                sweep(edge + up * (top - kRimSphereRadius));
++                sweep(edge - up * (c.bodyRadius - kRimSphereRadius));
++                if (std::fabs(dot(v, up)) > 0.25f)
++                    sweep(hub + along * std::copysign(c.motorRadius, dot(hub, along)));
++            }
++        }
+         static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (api.cpp, t_lastError)
+         buildDroneShape(preset, shape);
+         float extent = 0;
+diff --git a/src/shared/world/drone_shape.cpp b/src/shared/world/drone_shape.cpp
+--- a/src/shared/world/drone_shape.cpp
++++ b/src/shared/world/drone_shape.cpp
+@@ -73,6 +73,10 @@
+         }
+     }
+     out.push_back({c.canopyOffset, c.canopyRadius, -1});
++    // A low opening can clear the canopy centre while clipping its crown.
++    // Stay 1 mm inside the existing surface to preserve resting height.
++    if (whoopRim(p) && c.canopyRadius > 0.008f)
++        out.push_back({c.canopyOffset + Vec3{0, c.canopyRadius - 0.008f, 0}, 0.007f, -1, true});
+ }
+
+ }  // namespace fpv
+diff --git a/src/shared/world/drone_shape.h b/src/shared/world/drone_shape.h
+--- a/src/shared/world/drone_shape.h
++++ b/src/shared/world/drone_shape.h
+@@ -31,6 +31,11 @@
+ inline bool fiveInchRim(const DronePreset &p) {
+     return p.physics.ductThrustGain <= 0 && p.collision.propRadius >= 0.060f && p.collision.propRadius <= 0.0675f;
+ }
++// Only the two native ducted presets have matching guard tracks in the mod.
++inline bool whoopRim(const DronePreset &p) {
++    return p.physics.ductThrustGain > 0 &&
++           (p.fileName == "betafpv-air65-ii" || p.fileName == "betafpv-meteor75-pro");
++}
+ Vec3 contactHub(const DronePreset &p, int motor);
+ constexpr float kPropNutHeight = 0.006f;  // motor top above the prop disc
+ // A hit faster than this (relative normal speed, m/s) damages the video
