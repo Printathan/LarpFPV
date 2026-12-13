@@ -24,11 +24,12 @@
 #include <string.h>
 
 #include "libfpv.h"
+#include "analog.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 12u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.9.0"
+#define FPVHOST_VERSION "0.10.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -820,6 +821,81 @@ static int g_opt[O_COUNT];
 static uint32_t g_pending;      /* options waiting to be applied (bit per O_*) */
 static ULONGLONG g_pending_at;
 static wchar_t g_ini[MAX_PATH * 2];
+static AnalogPublish analog_publish;
+
+static void start_analog(const wchar_t *folder) {
+    /* Use the packaged receiver by default. Mode 0 skips DXGI entirely. */
+    int mode = GetPrivateProfileIntW(L"settings", L"analog_gpu", 2, g_ini);
+    if (mode != 1 && mode != 2) return;
+    wchar_t path[MAX_PATH * 2];
+    if (_snwprintf(path, MAX_PATH * 2, L"%ls\\analog.dll", folder) < 0) return;
+    HMODULE dll = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) {
+        logf_("analog: optional receiver unavailable (%lu)", GetLastError());
+        return;
+    }
+    FARPROC proc = GetProcAddress(dll, "analog_start_v2");
+    AnalogStart start = NULL;
+    memcpy(&start, &proc, sizeof(start));
+    /* Keep the module resident for the lifetime of the translator. */
+    if (start) analog_publish = start(logf_, mode);
+    else logf_("analog: incompatible receiver, reinstall the matching analog.dll");
+}
+
+static int send_analog(const fpv_frame *frame) {
+    const fpv_video_feed *v = frame ? &frame->video_feed : NULL;
+    static int previous;
+    int on = v && g_opt[O_VIDEO] == 0 && !g_bridge.view && !(g_bridge.overlay_open & 1) &&
+             g_bridge.state == STATE_FLYING && g_bridge.camera && !g_parked && !fpv_is_paused();
+    if (on != previous) {
+        previous = on;
+        logf_("analog: %s", on ? "FPV active" : "bypass");
+    }
+    if (!on) { analog_publish(NULL); return 0; }
+    /* F4 selects analog independently of the preset's own transmitter. */
+    int pal = v->system == FPV_VIDEO_PAL;
+    int valid = v->system != FPV_VIDEO_DIGITAL && v->luma_cycles >= 40 && v->luma_cycles <= 360 &&
+                v->chroma_cycles >= 10 && v->chroma_cycles <= 180;
+    AnalogFeed a = {pal ? 576u : 480u, valid ? v->field : (unsigned)(GetTickCount64() / 17),
+                    g_opt[O_ASPECT] != 0, valid ? v->luma_cycles : 205.f, valid ? v->chroma_cycles : 52.66f,
+                    valid && v->sharpening >= 0 && v->sharpening <= 1 ? v->sharpening : .55f, {0}};
+    if (!g_opt[O_SIGNAL_LOSS] && valid && (v->flags & FPV_VIDEO_FEED_NOISE) &&
+        v->line_count >= a.height/2 && v->line_count <= sizeof(a.link.lines)/8) {
+        a.link.count = v->line_count;
+        a.link.roll = v->roll;
+        a.link.boost = v->chroma_boost;
+        a.link.sweep = v->hue_sweep;
+        memcpy(a.link.tint, v->chroma_tint, sizeof a.link.tint);
+        memcpy(a.link.lines, v->lines, 8 * v->line_count);
+    }
+    // F4 owns the visual effect even when the shared profile disables line data.
+    // Keep the close picture clean and let actual link fades exceed the range curve.
+    float pilot[3];
+    memcpy(pilot, g_bridge.pilot, sizeof pilot);
+    if (!g_bridge.pilot_valid || !finite3(pilot)) memcpy(pilot, g_bridge.spawn, sizeof pilot);
+    float x=frame->position[0]-pilot[0], y=frame->position[1]-pilot[1], z=frame->position[2]-pilot[2];
+    float distance=sqrtf(x*x+y*y+z*z);
+    if (!g_opt[O_SIGNAL_LOSS]) {
+        // Start at 25 m, build to 15% by 100 m, then meet the original curve at 300 m.
+        float range = distance < 100.f ? fmaxf(0.f, (distance-25.f)*.002f)
+                    : distance < 300.f ? .15f + (distance-100.f)*.00113f
+                    : (distance-65.f)/625.f;
+        float fade=fmaxf(0.f,(frame->video.noise-.06f)/.94f);
+        a.link.loss=fminf(1.f,fmaxf(range,fade));
+        if (!a.link.count && a.link.loss>0) a.field=(unsigned)(GetTickCount64()/17);
+    }
+    static int prev_mode=-1;
+    static ULONGLONG next_log;
+    int mode=g_opt[O_SIGNAL_LOSS] ? 0 : a.link.count ? 2 : 1;
+    ULONGLONG now=GetTickCount64();
+    if (mode!=prev_mode || now>=next_log) {
+        prev_mode=mode;
+        next_log=now+3000;
+        logf_("analog: link=%s lines=%u distance=%.0fm noise=%.3f loss=%.3f",
+              mode==2 ? "native+range" : mode ? "local" : "off",a.link.count,distance,frame->video.noise,a.link.loss);
+    }
+    return analog_publish(&a) && mode;
+}
 static const char *const RATE_NAMES[5] = {"Keep current", "Beginner", "Betaflight default", "Freestyle", "Racing"};
 /* Betaflight "Actual" rates: centre sensitivity / 10, max rate / 10, expo in %. */
 static const int RATE_SET[5][3] = {{0, 0, 0}, {10, 45, 30}, {7, 67, 0}, {20, 75, 50}, {25, 85, 40}};
@@ -965,7 +1041,7 @@ static void apply_option(int i, int changed) {
     case O_BEEP_VOL: fpv_audio_set_beep_volume(0.1f * v); break;
     case O_WIND_VOL: fpv_audio_set_wind_noise_volume(0.1f * v); break;
     case O_SIGNAL_LOSS: {
-        /* Drawn by the overlay from libfpv's analog signal (publish_signal); nothing to tell
+        /* Drawn by the receiver or fallback overlay from libfpv's analog signal (publish_signal); nothing to tell
          * libfpv. Its radio link simulation (the drone losing control far away) is not offered,
          * so keep it off, also for players whose libfpv settings had it on. */
         fpv_rc_link_config c;
@@ -1561,11 +1637,12 @@ static void publish_osd(const fpv_frame *f) {
 /* The analog field libfpv computed (fpv_video_feed.lines), boiled down for the overlay to
  * SIGNAL_BYTES per line: grain amplitude, sparkle density, picture (0 = all snow .. 255),
  * horizontal shift (signed, 127 = a quarter of the width), luma offset (128 = none). */
-static void publish_signal(const fpv_frame *f) {
+static void publish_signal(const fpv_frame *f, int gpu_signal) {
     static uint32_t last_field = 0xFFFFFFFFu;
     const fpv_video_feed *v = &f->video_feed;
     uint32_t n = v->line_count;
-    if (!(v->flags & FPV_VIDEO_FEED_NOISE) || v->system == FPV_VIDEO_DIGITAL || n == 0 || g_opt[O_SIGNAL_LOSS]) {
+    if (gpu_signal || !(v->flags & FPV_VIDEO_FEED_NOISE) || v->system == FPV_VIDEO_DIGITAL || n == 0 || g_opt[O_SIGNAL_LOSS]) {
+        last_field = 0xFFFFFFFFu;
         if (g_bridge.video_line_count != 0) {
             InterlockedIncrement(&g_bridge.video_seq);
             MemoryBarrier();
@@ -1604,7 +1681,9 @@ static void publish_signal(const fpv_frame *f) {
  * the lower corners, at a wide one the motors and arms come into view too. The frame is rigid, so
  * only the rpm changes in flight; the overlay spins the blades itself every frame. */
 static void publish_props(const fpv_frame *f, const fpv_camera *c) {
-    int on = g_opt[O_PROPS] == 0 && f->struct_size >= offsetof(fpv_frame, prop_ducted) + sizeof f->prop_ducted &&
+    /* FPV reflections need the frame dimensions even with the overlay props disabled.
+     * The Rust overlay still honors O_PROPS independently. */
+    int on = (g_opt[O_PROPS] == 0 || g_bridge.drone_model) && f->struct_size >= offsetof(fpv_frame, prop_ducted) + sizeof f->prop_ducted &&
              f->prop_radius > 0.0f && finite3(c->forward);
     if (!on && g_bridge.prop_count == 0) return;
     InterlockedIncrement(&g_bridge.props_seq);
@@ -2160,10 +2239,11 @@ static DWORD WINAPI host_thread(void *arg) {
                 clear_camera(frame.camera.position);
                 write_camera(&frame.camera);
                 publish_osd(&frame);
-                publish_signal(&frame);
+                int gpu_signal = analog_publish && send_analog(&frame);
+                publish_signal(&frame, gpu_signal);
                 publish_props(&frame, &on_frame);
                 g_bridge.flags = frame.flags;
-                g_bridge.video_noise = g_opt[O_SIGNAL_LOSS] ? 0.0f : frame.video.noise;
+                g_bridge.video_noise = (gpu_signal || g_opt[O_SIGNAL_LOSS]) ? 0.0f : frame.video.noise;
                 if (g_bridge.pilot_valid && ticks % 25 == 0) {
                     float feet[3];
                     memcpy(feet, g_bridge.pilot, sizeof feet);
@@ -2195,6 +2275,7 @@ static DWORD WINAPI host_thread(void *arg) {
             }
         }
 
+        if (analog_publish && !g_drone) send_analog(NULL);
         LARGE_INTEGER end;
         QueryPerformanceCounter(&end);
         LONGLONG wait_100ns;
@@ -2239,6 +2320,7 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     set_message("starting");
     g_bridge.magic = BRIDGE_MAGIC;
     logf_("fpvhost " FPVHOST_VERSION ", bridge at %p", (void *)&g_bridge);
+    start_analog(folder);
     HANDLE t = CreateThread(NULL, 0, host_thread, NULL, 0, NULL);
     if (!t) {
         logf_("could not start the host thread (%lu)", GetLastError());

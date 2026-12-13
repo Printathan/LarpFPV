@@ -1,4 +1,12 @@
-LarpFPV v{VERSION} - FPV drone mod for Vodka 0.5.4 to 0.6.1 and Larp 1.2.2 to 1.3.0
+LarpFPV v{VERSION} - FPV Visual Overhaul for Vodka and Larp
+
+Choose Video > Analog in F4 for the DVR picture. Analog signal loss controls
+breakup separately. F1 and Digital bypass the receiver. This update also
+improves visible propellers and retries loading the outside drone model.
+
+If you have graphics trouble, close the game and set analog_gpu=0 under
+[settings] in mods\LarpFPV\larpfpv.ini. Restart the game. Set it to 2
+to restore the default. Keep analog.dll and fpvhost.dll from the same ZIP.
 
 VODKA OR LARP? Vodka is recommended: it runs the game at a higher frame rate, and on Larp the
 drone camera can stutter when the frame rate drops. LarpFPV is now tested mainly on Vodka;
@@ -22,6 +30,7 @@ replaced with the new one: if you changed it, copy your changes over again.
 
 You should end up with:
   Larp\mods\LarpFPV.dll
+  Larp\mods\LarpFPV\analog.dll
   Larp\mods\LarpFPV\fpvhost.dll
   Larp\mods\LarpFPV\libfpv.dll
   Larp\mods\LarpFPV\mods\larp_fpv.dll

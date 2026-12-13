@@ -29,6 +29,12 @@ works but gets less thorough testing.
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
+## FPV Visual Overhaul (v0.10.0)
+
+Choose **Video → Analog** in F4 for the DVR picture. The receiver softens fine detail, spreads color at edges and applies interference to the camera and OSD together. **Analog signal loss** toggles breakup independently. Distance-based breakup begins at 25 m and reaches full snow at 690 m. Digital and F1 bypass the receiver. Prop rendering follows motor movement, and the outside model retries loading if it was unavailable at takeoff.
+
+For graphics issues, close the game, set `analog_gpu=0` under `[settings]` in `mods\LarpFPV\larpfpv.ini` and restart. Remove that line or set it to `2` to restore the default. See [receiver diagnostics](fpvhost/ANALOG.md).
+
 ## Controls
 
 | Key | What it does |
@@ -101,6 +107,7 @@ Everything below is for changing how LarpFPV behaves or working on its code.
 
 ```
 mods\LarpFPV.dll                     loader, picked up by Larp or Vodka
+mods\LarpFPV\analog.dll              analog video receiver
 mods\LarpFPV\fpvhost.dll             runs libfpv, camera, sound, the F4 window
 mods\LarpFPV\libfpv.dll              the simulator and Betaflight SITL
 mods\LarpFPV\mods\larp_fpv.dll       the in-game mod
@@ -198,13 +205,14 @@ only. [tools/zdr/README.md](tools/zdr/README.md) has the whole route.
 | `larp_fpv.dll` | `mod/` | Rust, inside the game: collision probes, flight keys, overlay (OSD, props, video look), input blocking, pedestrians (`peds.rs`) |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`) |
 | `fpvhost.dll` | `fpvhost/` | C: runs libfpv on its own thread (1 kHz while flying), writes the game camera, plays sound, draws the F4 window (`ui.c`), owns `larpfpv.ini` |
+| `analog.dll` | `fpvhost/` | D3D12 analog video receiver and signal effects |
 | `libfpv.dll` | `patches/` | Built from libfpv with LarpFPV's patches |
 
 `zrox/` is the Z-ROX SDK (GPL-3.0-or-later) the mod is built on.
 
 ### Building
 
-Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc, CMake, Ninja, Git and Haxe 4.3.
+Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 headers, CMake, Ninja, Git and Haxe 4.3.
 `tools/env.ps1` puts portable copies on PATH; say where they are in `tools/env.local.ps1` (see the
 comment in `env.ps1`).
 
@@ -218,8 +226,9 @@ comment in `env.ps1`).
    cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release
    cmake --build build/libfpv --parallel
    ```
-2. **fpvhost:**
+2. **fpvhost and analog receiver** (PowerShell)
    ```
+   .\fpvhost\build-analog.ps1 -Test
    gcc -O2 -Wall -Wextra -Wno-format-truncation -shared -o build\fpvhost\fpvhost.dll fpvhost\fpvhost.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc
    ```
 3. **Overlay movie:** `tools\build-movie.ps1`
@@ -227,7 +236,7 @@ comment in `env.ps1`).
    **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\fpvhost\smoke.exe fpvhost\smoke.c`,
    copy `libfpv.dll` next to `fpvhost.dll` in `build\fpvhost`, and run `smoke.exe` there. It takes off,
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
-5. **Release zip:** `tools\package.ps1 -Version 0.9.0`
+5. **Release zip:** `tools\package.ps1 -Version 0.10.0`
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

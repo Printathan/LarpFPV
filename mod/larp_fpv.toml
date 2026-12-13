@@ -4,6 +4,9 @@
 
 [mod]
 
+# Experimental five-inch reflection prop. Window reflections are unconfirmed.
+fpv_reflections = false
+
 # --- FPV spots on the map -----------------------------------------------------------------
 # Good places to fly, as named markers on the game's map. They are kept in spots.txt in the
 # LarpFPV folder (one per line: x y z name). Hold F3 when no drone is flying to save a spot where

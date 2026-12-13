@@ -115,6 +115,8 @@ struct Flight {
     camera: Camera,
     started: u64,
     next_report: u64,
+    next_model_check: u64,
+    model_attempts: u32,
     recoveries: u32,
     /// World probe rounds since the last report.
     probes: u32,
@@ -182,6 +184,7 @@ fn register(module: &mut Mod) {
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
     peds::configure(module);
+    model::configure(module);
     spots::configure(module);
     war::configure(module);
     module.on_unload(|game| {
@@ -404,6 +407,8 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, settle: 
         camera,
         started: now,
         next_report: now + 3000,
+        next_model_check: now + 500,
+        model_attempts: 0,
         recoveries: 0,
         probes: 0,
         next_focus: now,
@@ -558,13 +563,26 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     if !drone.is_finite() {
         return None;
     }
-    // Hidden while the FPV camera shows: that camera sits inside it.
-    let hide = !f.outside && game.cameras_rendering() && f.camera.is_rendering();
+    // Only the render prop may move behind the lens. All probes still use the actual position.
+    let fpv_view = !f.outside && game.cameras_rendering() && f.camera.is_rendering();
     let rotation = b.rotation();
+    // The prop's archetype may be missing at takeoff. Probe only on the game
+    // thread, without creating a second entity while a drawable streams in.
+    if f.model.is_none() && !paused && b.drone_model() != 0 && b.idle()
+        && b.state() == bridge::STATE_FLYING && now >= f.next_model_check
+        && rotation.iter().all(|v| v.is_finite())
+    {
+        f.model_attempts += 1;
+        f.next_model_check = now + match f.model_attempts { 1 => 1500, 2 => 3000, _ => 15000 };
+        f.model = model::Model::spawn(drone, model::rows(rotation));
+        if f.model.is_some() {
+            zrox::log!("larp-fpv: drone model recovered after {} checks", f.model_attempts);
+        }
+    }
     if let Some(m) = f.model.as_mut() {
         // Until fpvhost has handled the spawn the prop stays where it was created; a non-finite
         // rotation would write NaN rows into the live prop: skip this tick.
-        if b.idle() && rotation.iter().all(|v| v.is_finite()) && !m.place(game, drone, model::rows(rotation), hide) {
+        if b.idle() && rotation.iter().all(|v| v.is_finite()) && !m.place_flight(game, drone, model::rows(rotation), fpv_view, b) {
             f.model = None;
             zrox::log!("larp-fpv: drone model: the game removed it; flying on without it");
         }
@@ -669,13 +687,17 @@ fn toggle_view(game: &Game<'_>, f: &mut Flight) {
     }
     if f.outside {
         camera_guard::release();
+        if f.model.is_none() {
+            f.next_model_check = game.now_ms();
+        }
         let _ = game.stop_rendering_cameras(0);
     } else {
         camera_guard::renew(game.now_ms() + HOLD_MS);
         // A failure here is retried by keep_flying's take-back.
         let _ = game.render_cameras(&f.camera, 0);
     }
-    zrox::log!("larp-fpv: view: {}", if f.outside { "outside (the game's camera)" } else { "FPV" });
+    zrox::log!("larp-fpv: view: {}, drone model: {}", if f.outside { "outside (the game's camera)" } else { "FPV" },
+        f.model.as_ref().map_or("absent", |m| m.status()));
 }
 
 /// The flying drone's position and velocity, while people should react to it.
