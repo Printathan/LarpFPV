@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "libfpv.h"
 #include "analog.h"
@@ -838,7 +839,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"osd", "OSD", 3, 0},
     {L"camera_angle", "Camera angle", 14, 0},
     {L"fov", "Field of view", 10, 0},
-    {L"rates", "Rates", 5, 0},
+    {L"rates", "Rates", 6, 0},
     {L"throttle_expo", "Throttle expo", 5, 0},
     {L"hear_from", "Hear the drone from", 2, 0},
     {L"motor_volume", "Motor volume", 21, 10},
@@ -857,6 +858,10 @@ static int g_opt[O_COUNT];
 static uint32_t g_pending;      /* options waiting to be applied (bit per O_*) */
 static ULONGLONG g_pending_at;
 static wchar_t g_ini[MAX_PATH * 2];
+static wchar_t g_custom_rates[MAX_PATH * 2];
+static int g_overlay_key;       /* optional larpfpv.ini overlay_key (fpv_key, 0 = unset) */
+static char g_active_preset[128];
+static int g_active_preset_known;
 static AnalogPublish analog_publish;
 
 static void start_analog(const wchar_t *folder) {
@@ -932,7 +937,8 @@ static int send_analog(const fpv_frame *frame) {
     }
     return analog_publish(&a) && mode;
 }
-static const char *const RATE_NAMES[5] = {"Keep current", "Beginner", "Betaflight default", "Freestyle", "Racing"};
+#define RATES_CUSTOM 5
+static const char *const RATE_NAMES[6] = {"Keep current", "Beginner", "Betaflight default", "Freestyle", "Racing", "Custom (CLI)"};
 /* Betaflight "Actual" rates: centre sensitivity / 10, max rate / 10, expo in %. */
 static const int RATE_SET[5][3] = {{0, 0, 0}, {10, 45, 30}, {7, 67, 0}, {20, 75, 50}, {25, 85, 40}};
 static const char *const EXPO_NAMES[5] = {"Keep (Configurator)", "0", "0.20", "0.40", "0.60"};
@@ -1018,6 +1024,254 @@ static void cli(const char *commands) {
 }
 
 static void war_apply(void);
+static void apply_option(int i, int changed);
+static int current_preset(char *out, size_t n);
+static void seed_new_quads(void);
+
+static int ascii_tolower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+static int ascii_strncasecmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        int ca = ascii_tolower((unsigned char)a[i]);
+        int cb = ascii_tolower((unsigned char)b[i]);
+        if (ca != cb || ca == 0) return ca - cb;
+    }
+    return 0;
+}
+
+static int ascii_strcasecmp(const char *a, const char *b) {
+    while (*a && *b) {
+        int ca = ascii_tolower((unsigned char)*a++);
+        int cb = ascii_tolower((unsigned char)*b++);
+        if (ca != cb) return ca - cb;
+    }
+    return ascii_tolower((unsigned char)*a) - ascii_tolower((unsigned char)*b);
+}
+
+/* Parses and sanitizes Betaflight CLI rate/expo lines from `in` into `out` (newline-separated,
+ * NUL-terminated, without a trailing `save`). Returns the count of valid rate lines, or 0 if
+ * empty or invalid. */
+__declspec(dllexport) int fpvhost_sanitize_rates(const char *in, char *out, size_t out_size) {
+    /* Limits from the Betaflight build bundled with libfpv 1.5.4. */
+    static const struct { const char *name; int min_value, max_value; } keys[] = {
+        {"rates_type", 0, 0},
+        {"roll_rc_rate", 1, 255}, {"pitch_rc_rate", 1, 255}, {"yaw_rc_rate", 1, 255},
+        {"roll_srate", 0, 255}, {"pitch_srate", 0, 255}, {"yaw_srate", 0, 255},
+        {"roll_expo", 0, 100}, {"pitch_expo", 0, 100}, {"yaw_expo", 0, 100},
+        {"roll_rate_limit", 200, 1998}, {"pitch_rate_limit", 200, 1998}, {"yaw_rate_limit", 200, 1998},
+        {"thr_mid", 0, 100}, {"thr_expo", 0, 100}
+    };
+    static const char *const rate_types[] = {"ACTUAL", "BETAFLIGHT", "RACEFLIGHT", "KISS", "QUICK"};
+    if (out && out_size > 0) out[0] = 0;
+    if (!in || !out || out_size < 2) return 0;
+    if ((unsigned char)in[0] == 0xEF && (unsigned char)in[1] == 0xBB && (unsigned char)in[2] == 0xBF) in += 3;
+
+    size_t used = 0;
+    int count = 0;
+    const char *p = in;
+    while (*p) {
+        const char *ls = p;
+        while (*p && *p != '\r' && *p != '\n') p++;
+        const char *le = p;
+        while (*p == '\r' || *p == '\n') p++;
+
+        const char *ce = le;
+        for (const char *c = ls; c < le; c++) {
+            if (*c == '#') {
+                ce = c;
+                break;
+            }
+        }
+        while (ls < ce && (*ls == ' ' || *ls == '\t')) ls++;
+        while (ce > ls && (ce[-1] == ' ' || ce[-1] == '\t')) ce--;
+        if (ls == ce) continue;
+
+        int clean_ascii = 1;
+        for (const char *c = ls; c < ce; c++) {
+            unsigned char u = (unsigned char)*c;
+            if (u != '\t' && (u < 0x20 || u > 0x7E)) {
+                clean_ascii = 0;
+                break;
+            }
+        }
+
+        char canon[96];
+        canon[0] = 0;
+        size_t len = (size_t)(ce - ls);
+        if (len >= 11 && ascii_strncasecmp(ls, "rateprofile", 11) == 0 &&
+            (len == 11 || ls[11] == ' ' || ls[11] == '\t')) {
+            if (!clean_ascii || len == 11) { out[0] = 0; return 0; }
+            const char *v = ls + 11;
+            while (v < ce && (*v == ' ' || *v == '\t')) v++;
+            if (v == ce || ce - v > 2) { out[0] = 0; return 0; }
+            int idx = 0;
+            for (const char *d = v; d < ce; d++) {
+                if (*d < '0' || *d > '9') { out[0] = 0; return 0; }
+                idx = idx * 10 + (*d - '0');
+            }
+            if (idx > 3) { out[0] = 0; return 0; }
+            snprintf(canon, sizeof canon, "rateprofile %d", idx);
+        } else if (len > 3 && ascii_strncasecmp(ls, "set", 3) == 0 && (ls[3] == ' ' || ls[3] == '\t')) {
+            const char *ks = ls + 3;
+            while (ks < ce && (*ks == ' ' || *ks == '\t')) ks++;
+            const char *ke = ks;
+            while (ke < ce && ((*ke >= 'a' && *ke <= 'z') || (*ke >= 'A' && *ke <= 'Z') ||
+                               (*ke >= '0' && *ke <= '9') || *ke == '_')) {
+                ke++;
+            }
+            size_t klen = (size_t)(ke - ks);
+            int matched = -1;
+            for (size_t k = 0; k < sizeof keys / sizeof keys[0]; k++) {
+                if (strlen(keys[k].name) == klen && ascii_strncasecmp(ks, keys[k].name, klen) == 0) {
+                    matched = (int)k;
+                    break;
+                }
+            }
+            if (matched < 0) continue;
+            if (!clean_ascii) { out[0] = 0; return 0; }
+            const char *eq = ke;
+            while (eq < ce && (*eq == ' ' || *eq == '\t')) eq++;
+            if (eq == ce || *eq != '=') { out[0] = 0; return 0; }
+            const char *vs = eq + 1;
+            while (vs < ce && (*vs == ' ' || *vs == '\t')) vs++;
+            if (vs == ce) { out[0] = 0; return 0; }
+            size_t vlen = (size_t)(ce - vs);
+            if (matched == 0) {
+                const char *rt = NULL;
+                for (size_t t = 0; t < sizeof rate_types / sizeof rate_types[0]; t++) {
+                    if (strlen(rate_types[t]) == vlen && ascii_strncasecmp(vs, rate_types[t], vlen) == 0) {
+                        rt = rate_types[t];
+                        break;
+                    }
+                }
+                if (!rt) { out[0] = 0; return 0; }
+                snprintf(canon, sizeof canon, "set rates_type = %s", rt);
+            } else {
+                if (vlen > 4) { out[0] = 0; return 0; }
+                int val = 0;
+                for (const char *d = vs; d < ce; d++) {
+                    if (*d < '0' || *d > '9') { out[0] = 0; return 0; }
+                    val = val * 10 + (*d - '0');
+                }
+                if (val < keys[matched].min_value || val > keys[matched].max_value) { out[0] = 0; return 0; }
+                snprintf(canon, sizeof canon, "set %s = %d", keys[matched].name, val);
+            }
+        } else {
+            continue;
+        }
+
+        size_t clen = strlen(canon);
+        size_t need = (used ? 1 : 0) + clen + 1;
+        if (used + need > out_size) { out[0] = 0; return 0; }
+        if (used) out[used++] = '\n';
+        memcpy(out + used, canon, clen + 1);
+        used += clen;
+        count++;
+    }
+    if (!count) out[0] = 0;
+    return count;
+}
+
+/* The transport can return FPV_OK with an error in Betaflight's reply.
+ * Check the whole import before saving anything to the quad's EEPROM. */
+static const char *rate_command(const char *script, int saving) {
+    char *out = NULL;
+    fpv_result r = fpv_cli_exec(script, &out);
+    const char *error = NULL;
+    if (r == FPV_ERROR_BUSY) error = "close Configurator CLI and retry";
+    else if (r != FPV_OK || !out || !*out || strstr(out, "###ERROR") || strstr(out, "# refused:") ||
+             strstr(out, "Unknown command") || (saving && !strstr(out, "# saving")))
+        error = saving ? "Betaflight save failed" : "Betaflight rejected rates";
+    if (out) fpv_free(out);
+    return error;
+}
+
+static const char *write_rates(const char *commands) {
+    const char *error = rate_command(commands, 0);
+    return error ? error : rate_command("save", 1);
+}
+
+static const char *apply_custom_rates_file(void) {
+    FILE *f = _wfopen(g_custom_rates, L"rb");
+    if (!f) return "custom_rates.txt unavailable";
+    char raw[16384], clean[4096];
+    size_t n = fread(raw, 1, sizeof raw, f);
+    int bad = ferror(f) || n == sizeof raw || memchr(raw, 0, n);
+    fclose(f);
+    if (bad) return "invalid custom_rates.txt";
+    raw[n] = 0;
+    int lines = fpvhost_sanitize_rates(raw, clean, sizeof clean);
+    if (!lines) return "no valid saved rates";
+    const char *error = write_rates(clean);
+    if (!error) logf_("custom rates: applied %d line(s) from custom_rates.txt", lines);
+    return error;
+}
+
+static const char *apply_rates(int choice) {
+    if (!choice) return NULL; /* Keep current */
+    if (choice == RATES_CUSTOM) return apply_custom_rates_file();
+    const int *s = RATE_SET[choice];
+    char cmd[512];
+    snprintf(cmd, sizeof cmd,
+             "set rates_type = ACTUAL\nset roll_rc_rate = %d\nset pitch_rc_rate = %d\nset yaw_rc_rate = %d\n"
+             "set roll_srate = %d\nset pitch_srate = %d\nset yaw_srate = %d\n"
+             "set roll_expo = %d\nset pitch_expo = %d\nset yaw_expo = %d",
+             s[0], s[0], s[0], s[1], s[1], s[1], s[2], s[2], s[2]);
+    return write_rates(cmd);
+}
+
+/* Keep the previous selection on disk until the debounced click succeeds. */
+static int g_saved_rates;
+static char g_rate_target[128];
+static int g_rate_target_known;
+static char g_paste_rates_status[48];
+static void ui_publish_actions(void);
+static void save_settings(void);
+
+static void rates_status(const char *error) {
+    snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "%s", error ? error : "");
+    if (error) logf_("rates: %s", error);
+    publish_menu();
+    if (LIBFPV_MENU) ui_publish_actions();
+}
+
+static void keep_quad_rates(void) {
+    g_pending &= ~(1u << O_RATES);
+    g_opt[O_RATES] = g_saved_rates = 0;
+    save_settings();
+    rates_status(NULL);
+}
+
+static void rates_on_switch(void) {
+    /* Don't write a delayed selection to the wrong quad. A click made on
+     * the new preset before the poll caught up still belongs to it. */
+    if (g_pending & (1u << O_RATES)) {
+        if (g_rate_target_known && g_active_preset_known && !strcmp(g_rate_target, g_active_preset)) return;
+        keep_quad_rates();
+        return;
+    }
+    /* Only an explicit Custom choice follows the pilot. Built-ins are
+     * one-shot writes to the selected quad, so show Keep current again. */
+    if (g_opt[O_RATES] == RATES_CUSTOM) {
+        rates_status(apply_custom_rates_file());
+    } else if (g_opt[O_RATES]) {
+        keep_quad_rates();
+    }
+}
+
+static void note_preset_switched(const char *preset_file) {
+    if (preset_file && preset_file[0]) {
+        snprintf(g_active_preset, sizeof g_active_preset, "%s", preset_file);
+        g_active_preset_known = 1;
+    } else {
+        g_active_preset_known = current_preset(g_active_preset, sizeof g_active_preset);
+    }
+    if (LIBFPV_MENU) seed_new_quads();
+    rates_on_switch();
+    if (!LIBFPV_MENU && g_opt[O_THR_EXPO]) apply_option(O_THR_EXPO, 1);
+}
 
 /* Applies option i to libfpv. `changed`: the player just changed it (rates and expo are written
  * into Betaflight only then; Betaflight keeps them itself). */
@@ -1029,6 +1283,7 @@ static void apply_option(int i, int changed) {
         if (changed && g_drone && preset_name(v)) {
             fpv_result r = fpv_drone_set_preset(g_drone, preset_name(v));
             logf_("preset \"%s\": %s", preset_name(v), r == FPV_OK ? "ok" : fpv_last_error());
+            if (r == FPV_OK) note_preset_switched(NULL);
         }
         break;
     case O_FOV: fpv_camera_set_fov(v ? 60.0f + 10.0f * v : 0.0f); break;
@@ -1047,17 +1302,6 @@ static void apply_option(int i, int changed) {
         }
         break;
     }
-    case O_RATES:
-        if (changed && v) {
-            const int *s = RATE_SET[v];
-            snprintf(cmd, sizeof cmd,
-                     "set rates_type = ACTUAL\nset roll_rc_rate = %d\nset pitch_rc_rate = %d\nset yaw_rc_rate = %d\n"
-                     "set roll_srate = %d\nset pitch_srate = %d\nset yaw_srate = %d\n"
-                     "set roll_expo = %d\nset pitch_expo = %d\nset yaw_expo = %d\nsave",
-                     s[0], s[0], s[0], s[1], s[1], s[1], s[2], s[2], s[2]);
-            cli(cmd);
-        }
-        break;
     case O_THR_EXPO:
         if (changed && v) {
             snprintf(cmd, sizeof cmd, "set thr_expo = %d\nsave", EXPO_SET[v]);
@@ -1096,7 +1340,7 @@ static void apply_option(int i, int changed) {
 
 static void save_settings(void) {
     for (int i = 0; i < O_COUNT; i++) {
-        if (i == O_CONFIGURATOR) continue;
+        if (i == O_CONFIGURATOR || (i == O_RATES && (g_pending & (1u << O_RATES)))) continue;
         wchar_t text[128];
         if (i == O_PRESET) {
             const char *name = preset_name(g_opt[i]);
@@ -1120,6 +1364,7 @@ static void load_settings(void) {
         if (v < 0 || v >= opt_count(i)) v = OPTS[i].def;
         g_opt[i] = v;
     }
+    g_saved_rates = g_opt[O_RATES];
     g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
     g_radio_only = GetPrivateProfileIntW(L"settings", L"radio_only_flying", 1, g_ini) != 0;
     g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 1, g_ini) != 0;
@@ -1476,9 +1721,15 @@ static void change_option(int i, int delta) {
     char text[64];
     opt_text(i, text, sizeof text);
     logf_("option %s: %s", OPTS[i].label, text);
+    if (i == O_RATES && !g_opt[i]) {
+        /* Stop following Custom immediately, even during a rapid switch. */
+        keep_quad_rates();
+        return;
+    }
     if (i == O_PRESET || i == O_RATES || i == O_THR_EXPO || i == O_PHYSICS || i == O_WAR_MODE) {
         /* Switching quads reboots Betaflight and rates are written into it: wait until the
          * player stops on a value, so stepping through the list writes nothing on the way. */
+        if (i == O_RATES) g_rate_target_known = current_preset(g_rate_target, sizeof g_rate_target);
         g_pending |= 1u << i;
         g_pending_at = GetTickCount64() + 1200;
     } else {
@@ -1490,8 +1741,28 @@ static void change_option(int i, int delta) {
 
 static void apply_pending(void) {
     if (!g_pending || GetTickCount64() < g_pending_at) return;
-    for (int i = 0; i < O_COUNT; i++)
-        if (g_pending & (1u << i)) apply_option(i, 1);
+    for (int i = 0; i < O_COUNT; i++) {
+        if (!(g_pending & (1u << i))) continue;
+        if (i != O_RATES) {
+            apply_option(i, 1);
+            continue;
+        }
+        char now[128];
+        int same = g_rate_target_known && current_preset(now, sizeof now) && !strcmp(now, g_rate_target);
+        if (!same) {
+            keep_quad_rates();
+            rates_status("check quad and retry");
+            continue;
+        }
+        const char *error = apply_rates(g_opt[i]);
+        g_pending &= ~(1u << O_RATES);
+        if (error) g_opt[i] = g_saved_rates;
+        else {
+            g_saved_rates = g_opt[i];
+            save_settings();
+        }
+        rates_status(error);
+    }
     g_pending = 0;
 }
 
@@ -1760,6 +2031,127 @@ static void publish_props(const fpv_frame *f, const fpv_camera *c) {
     InterlockedIncrement(&g_bridge.props_seq);
 }
 
+static int ui_vk_from_key(int key); /* ui.c */
+
+/* F1 explicitly cedes LOS to the overlay. F2/F3 remain flight controls,
+ * and the game uses F5 through F10. Numeric and named keys obey the same rules. */
+static int valid_overlay_key(int key) {
+    return key != FPV_KEY_ESCAPE && key != FPV_KEY_F2 && key != FPV_KEY_F3 &&
+           !(key >= FPV_KEY_F5 && key <= FPV_KEY_F10) && ui_vk_from_key(key) != 0;
+}
+
+__declspec(dllexport) int fpvhost_parse_overlay_key(const char *text) {
+    if (!text) return 0;
+    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') text++;
+    size_t len = strlen(text);
+    while (len > 0 && (text[len - 1] == ' ' || text[len - 1] == '\t' || text[len - 1] == '\r' || text[len - 1] == '\n'))
+        len--;
+    if (!len || len >= 32) return 0;
+    char buf[32];
+    memcpy(buf, text, len);
+    buf[len] = 0;
+
+    if ((buf[0] == 'F' || buf[0] == 'f') && len >= 2 && len <= 3) {
+        int n = 0, digits = 1;
+        for (size_t i = 1; i < len; i++) {
+            if (buf[i] < '0' || buf[i] > '9') { digits = 0; break; }
+            n = n * 10 + (buf[i] - '0');
+        }
+        if (digits && n >= 1 && n <= 12) {
+            int key = FPV_KEY_F1 + n - 1;
+            return valid_overlay_key(key) ? key : 0;
+        }
+    }
+    if (ascii_strcasecmp(buf, "Insert") == 0) return FPV_KEY_INSERT;
+    if (ascii_strcasecmp(buf, "Delete") == 0) return FPV_KEY_DELETE;
+    if (ascii_strcasecmp(buf, "PageUp") == 0 || ascii_strcasecmp(buf, "Page_Up") == 0) return FPV_KEY_PAGE_UP;
+    if (ascii_strcasecmp(buf, "PageDown") == 0 || ascii_strcasecmp(buf, "Page_Down") == 0) return FPV_KEY_PAGE_DOWN;
+
+    if (len <= 4) {
+        int code = 0;
+        for (size_t i = 0; i < len; i++) {
+            if (buf[i] < '0' || buf[i] > '9') return 0;
+            code = code * 10 + (buf[i] - '0');
+        }
+        return valid_overlay_key(code) ? code : 0;
+    }
+    return 0;
+}
+
+static void overlay_key_name(int key, char *out, size_t n) {
+    if (key >= FPV_KEY_F1 && key <= FPV_KEY_F12) {
+        snprintf(out, n, "F%d", key - FPV_KEY_F1 + 1);
+        return;
+    }
+    switch (key) {
+    case FPV_KEY_INSERT: snprintf(out, n, "Insert"); return;
+    case FPV_KEY_DELETE: snprintf(out, n, "Delete"); return;
+    case FPV_KEY_PAGE_UP: snprintf(out, n, "PageUp"); return;
+    case FPV_KEY_PAGE_DOWN: snprintf(out, n, "PageDown"); return;
+    case FPV_KEY_HOME: snprintf(out, n, "Home"); return;
+    case FPV_KEY_END: snprintf(out, n, "End"); return;
+    case FPV_KEY_BACKSPACE: snprintf(out, n, "Backspace"); return;
+    case FPV_KEY_TAB: snprintf(out, n, "Tab"); return;
+    case FPV_KEY_ENTER: snprintf(out, n, "Enter"); return;
+    case FPV_KEY_SPACE: snprintf(out, n, "Space"); return;
+    case FPV_KEY_LEFT: snprintf(out, n, "Left"); return;
+    case FPV_KEY_RIGHT: snprintf(out, n, "Right"); return;
+    case FPV_KEY_UP: snprintf(out, n, "Up"); return;
+    case FPV_KEY_DOWN: snprintf(out, n, "Down"); return;
+    default:
+        if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) snprintf(out, n, "%c", key);
+        else snprintf(out, n, "key %d", key);
+        return;
+    }
+}
+
+/* libfpv owns settings.json. Apply the INI override after the full profile loads. */
+static void apply_ini_overlay_key(void) {
+    wchar_t wide[64];
+    char raw[128];
+    DWORD n = GetPrivateProfileStringW(L"settings", L"overlay_key", L"", wide, 64, g_ini);
+    g_overlay_key = 0;
+    if (n && n < 63 && WideCharToMultiByte(CP_UTF8, 0, wide, -1, raw, sizeof raw, NULL, NULL))
+        g_overlay_key = fpvhost_parse_overlay_key(raw);
+    if (n && !g_overlay_key) logf_("overlay_key: unsupported or reserved key, ignoring override");
+    if (g_overlay_key) {
+        fpv_overlay_set_toggle_key(g_overlay_key);
+    } else if (!GetPrivateProfileIntW(L"settings", L"settings_key_f4", 0, g_ini)) {
+        fpv_overlay_set_toggle_key(FPV_KEY_F4);
+        WritePrivateProfileStringW(L"settings", L"settings_key_f4", L"1", g_ini);
+    }
+}
+
+/* libfpv writes one setting per line. Don't stop at 64 KiB in a large profile. */
+static int read_lib_setting(const char *key, char *value, size_t size) {
+    wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
+    if (!MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2)) return 0;
+    if (swprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir) < 0) return 0;
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return 0;
+    char line[1024];
+    int ok = 0;
+    while (fgets(line, sizeof line, f)) {
+        const char *p = strstr(line, key);
+        if (!p) continue;
+        p += strlen(key);
+        p += strspn(p, " \t");
+        if (*p++ != ':') continue;
+        p += strspn(p, " \t");
+        int quoted = *p == '"';
+        if (quoted) p++;
+        size_t len = strcspn(p, quoted ? "\"" : ",} \t\r\n");
+        if (len < size && p[len] && (!quoted || p[len] == '"')) {
+            memcpy(value, p, len);
+            value[len] = 0;
+            ok = 1;
+        }
+        break;
+    }
+    fclose(f);
+    return ok;
+}
+
 #include "ui.c"
 
 /* With libfpv's own window, it owns the settings it has itself (the quad, camera, rates, sound,
@@ -1891,22 +2283,7 @@ static void write_war_preset(void) {
 
 /* The quad libfpv flies now: "preset" (its file name) in libfpv's settings.json. */
 static int current_preset(char *out, size_t n) {
-    static char text[65536];
-    wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
-    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
-    _snwprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir);
-    FILE *f = _wfopen(path, L"rb");
-    if (!f) return 0;
-    size_t got = fread(text, 1, sizeof text - 1, f);
-    fclose(f);
-    text[got] = 0;
-    const char *at = strstr(text, "\"preset\"");
-    const char *q = at ? strchr(at + 8, '"') : NULL;
-    const char *e = q ? strchr(q + 1, '"') : NULL;
-    if (!e || (size_t)(e - q - 1) >= n) return 0;
-    memcpy(out, q + 1, (size_t)(e - q - 1));
-    out[e - q - 1] = 0;
-    return 1;
+    return read_lib_setting("\"preset\"", out, n);
 }
 
 /* The quad to fly after war mode: the one kept when it started. */
@@ -1947,6 +2324,17 @@ static void war_apply(void) {
     fpv_result r = fpv_drone_set_preset(g_drone, want);
     logf_("war mode %s: the drone is now \"%s\": %s", g_opt[O_WAR_MODE] ? "on" : "off", want,
           r == FPV_OK ? "ok" : fpv_last_error());
+    if (r == FPV_OK) note_preset_switched(want);
+}
+
+static void sync_preset_rates(void) {
+    char now[128];
+    if (!current_preset(now, sizeof now)) return;
+    if (g_active_preset_known && strcmp(now, g_active_preset) == 0) return;
+    int had_prev = g_active_preset_known;
+    snprintf(g_active_preset, sizeof g_active_preset, "%s", now);
+    g_active_preset_known = 1;
+    if (had_prev) rates_on_switch();
 }
 
 /* About once a second in war mode: libfpv's window may have switched to another quad. */
@@ -2006,14 +2394,10 @@ static int init_libfpv(void) {
         apply_option(O_WIND_VOL, 0);
         WritePrivateProfileStringW(L"settings", L"libfpv_menu_volumes", L"1", g_ini);
     }
-    if (LIBFPV_MENU && !GetPrivateProfileIntW(L"settings", L"settings_key_f4", 0, g_ini)) {
-        /* Once: F4 opens the window, not libfpv's F8, which Larp uses in vehicles (camera
-         * auto-center). A key the player picks later in the window stays theirs. */
-        fpv_overlay_set_toggle_key(FPV_KEY_F4);
-        WritePrivateProfileStringW(L"settings", L"settings_key_f4", L"1", g_ini);
-    }
+    if (LIBFPV_MENU) apply_ini_overlay_key();
     if (LIBFPV_MENU) seed_new_quads();
     else seed_osd();
+    g_active_preset_known = current_preset(g_active_preset, sizeof g_active_preset);
     refresh_configurator();
     /* libfpv's websocket now sends each reply whole (patches/betaflightext-0001), so the
      * Configurator connects straight to the address libfpv's window shows; the recording relay
@@ -2219,7 +2603,10 @@ static DWORD WINAPI host_thread(void *arg) {
         if (++idle_ticks % 100 == 0) {
             apply_wind();
             refresh_configurator();
-            if (LIBFPV_MENU) seed_new_quads();
+            if (LIBFPV_MENU) {
+                seed_new_quads();
+                sync_preset_rates();
+            }
             log_input();
             if (idle_ticks % 500 == 0) war_keep();
         }
@@ -2347,9 +2734,12 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     _snwprintf(path, MAX_PATH * 2, L"%ls\\fpvhost.log", folder);
     g_log = _wfopen(path, L"w");
     _snwprintf(g_ini, MAX_PATH * 2, L"%ls\\larpfpv.ini", folder);
+    _snwprintf(g_custom_rates, MAX_PATH * 2, L"%ls\\custom_rates.txt", folder);
     /* The folder every libfpv game shares (%APPDATA%\libfpv): the pilot's radio mapping and
      * Betaflight tune come along from the libfpv test app and other libfpv games. */
-    if (fpv_shared_data_dir(g_data_dir, sizeof g_data_dir) != FPV_OK) {
+    /* Allow a test installation to keep its rates and key bindings private. */
+    if (GetPrivateProfileIntW(L"settings", L"local_profile", 0, g_ini) == 1 ||
+        fpv_shared_data_dir(g_data_dir, sizeof g_data_dir) != FPV_OK) {
         _snwprintf(path, MAX_PATH * 2, L"%ls\\data", folder);
         WideCharToMultiByte(CP_UTF8, 0, path, -1, g_data_dir, sizeof g_data_dir, NULL, NULL);
     }

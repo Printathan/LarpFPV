@@ -86,6 +86,13 @@ since a gamepad's throttle stick springs back to the middle.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
+- **Your own Betaflight rates:** copy rate lines (`rateprofile`, `set rates_type`, `..._rc_rate`, `..._srate`,
+  `..._expo`, `..._rate_limit`, `thr_mid`, `thr_expo`) from a Betaflight CLI `diff` and click **Paste Betaflight
+  CLI rates (clipboard)** in F4 > Fly. They're saved to `mods\LarpFPV\custom_rates.txt` under **Rates: Custom
+  (CLI)**. Only Custom applies your saved rates to each quad you switch to. It overwrites the
+  corresponding Betaflight values on that quad. Choose **Keep current** before switching to keep
+  individual tunes. Built-in rates apply once to the selected quad. Profiles 0–3 are supported.
+  Close the Configurator CLI before pasting. Invalid rates leave the last good import in place.
 - **Crashed upside down?** Press F3, use turtle mode, or hit B or Circle on a gamepad. If it then won't arm, flip your arm switch off
   and on.
 - **Parking** disarms the drone and leaves it where it lands. Throttle down and arm to fly on.
@@ -142,6 +149,8 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 | `surface_margin_mm` | `20` | How far from a surface the drone collides, in mm (0 to 100) |
 | `drone_model` | `1` | `0` hides the game's drone prop in the outside view (F1) |
 | `camera_hz` | `1000` | How many times a second the drone camera is written while flying, on an even clock (100 to 2000) |
+| `overlay_key` | *(unset)* | Choose `F11`, `F12`, `F4`, `Insert`, `Delete`, `PageUp`, `PageDown` or a supported numeric libfpv key. `F1` takes over outside view. F2, F3 and F5–F10 are reserved. The override is applied on startup through libfpv. |
+| `local_profile` | `0` | Set to `1` to isolate this installation's radio, tunes and settings in `mods\LarpFPV\data`. Otherwise it uses the shared libfpv profile. |
 
 The camera is always kept a few cm clear of walls, so it never shows what is behind them. Whether the
 drone fits through an opening depends on the quad's size and on the game's collision there: some
@@ -249,6 +258,8 @@ comment in `env.ps1`).
    **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\fpvhost\smoke.exe fpvhost\smoke.c`,
    copy `libfpv.dll` next to `fpvhost.dll` in `build\fpvhost`, and run `smoke.exe` there. It takes off,
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
+   For the rate import tests, build `gcc -O2 -o build\fpvhost\rates-test.exe fpvhost\rates_test.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc`
+   and run it beside the DLLs. Both tests create private profiles in their working directory.
 5. **Release zip:** `tools\package.ps1 -Version 0.11.0`
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
