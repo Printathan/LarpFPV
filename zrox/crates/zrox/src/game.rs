@@ -476,6 +476,14 @@ impl<'r> Game<'r> {
         self.state.borrow_mut().world.weather = None;
     }
 
+    /// The wind now, as a velocity in m/s (x east, y north): a scripted wind while one is set,
+    /// else the weather's wind with its gust, which comes and goes over a few seconds. Its length
+    /// is the game's own wind speed. `None` before the game has a weather.
+    pub fn wind(&self) -> Option<Vec3> {
+        let [x, y, z] = engine::wind()?;
+        Some(Vec3::new(x, y, z)).filter(|w| w.is_finite())
+    }
+
     /// Slow motion: `Some(scale)` slows the game down (0.05 to 1.0; 0.3 is a common choice), `None`
     /// restores normal speed. Held until switched off.
     pub fn set_slow_motion(&self, scale: Option<f32>) -> Result<()> {

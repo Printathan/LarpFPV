@@ -27,6 +27,7 @@ mod preset;
 mod spots;
 mod takeoff;
 mod war;
+mod wind;
 mod world;
 
 use core::cell::UnsafeCell;
@@ -329,6 +330,9 @@ fn register(module: &mut Mod) {
             let settling = flight().as_ref().is_some_and(|f| f.settle_until != 0);
             if let Ok(b) = bridge::get() {
                 b.set_game_running(!paused && !settling);
+                // The game's wind, every tick: for the drone, and for libfpv's window before a
+                // flight too (F4 > Fly > Wind turns it off or scales it).
+                b.set_wind(wind::mean(game, now));
             }
             let altitude = if flight().is_some() {
                 keep_flying(game, paused)

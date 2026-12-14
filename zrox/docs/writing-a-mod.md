@@ -356,6 +356,7 @@ held rain level stays until cleared, a blend runs to its end).
 | `g.weather_types()` | `Vec<(u32, &str)>`: every weather type (hash, known name or "") |
 | `g.set_weather(hash)`, `g.held_weather()`, `g.clear_weather()` | changes the weather at once and holds it / lets it cycle again |
 | `g.blend_weather(hash, seconds)`, `g.set_weather_state(from, to, blend)`, `g.weather_state()` | blends and the blend now (`WeatherState`); names in `zrox::weather` |
+| `g.wind()` | `Option<Vec3>`: the wind's velocity now in m/s (x east, y north), gust included; `None` before the game has a weather |
 | `g.set_rain_level(Some(l))`, `g.set_snow_level(Some(l))` | holds rain or snow (0 to 1) whatever the weather; `None` lets the weather decide |
 | `g.lightning_flash()` | the weather's lightning flashes once |
 | `g.set_traffic_density(Some(d))`, `g.set_parked_vehicle_density(Some(d))` | fewer moving / parked vehicles (0 to 1), held until `None` |

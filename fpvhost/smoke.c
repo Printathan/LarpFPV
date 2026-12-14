@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The start of fpvhost.c's FpvBridge, as far as this test uses it (bridge version 12). */
+/* The start of fpvhost.c's FpvBridge, as far as this test uses it (bridge version 13). */
 typedef struct {
     uint32_t magic, version;
     volatile LONG request, done;
@@ -32,7 +32,7 @@ _Static_assert(offsetof(Bridge, message) == 80, "bridge layout");
 _Static_assert(offsetof(Bridge, world_seq) == 252, "bridge layout");
 _Static_assert(offsetof(Bridge, game_alive) == 268, "bridge layout");
 
-enum { MAGIC = 0x56504C46, VERSION = 12, CMD_SPAWN = 1, CMD_DESPAWN = 2, STATE_READY = 1, STATE_FLYING = 2 };
+enum { MAGIC = 0x56504C46, VERSION = 13, CMD_SPAWN = 1, CMD_DESPAWN = 2, STATE_READY = 1, STATE_FLYING = 2 };
 /* fpvhost.c's camera object offsets (CAM_*), in floats. */
 enum { RIGHT = 8, FORWARD = 12, UP = 16, POS = 20, FOV = 28 };
 

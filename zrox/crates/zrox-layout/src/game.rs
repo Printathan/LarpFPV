@@ -856,6 +856,45 @@ site!(
     WEATHER_CLEAR_PERSIST, 0x0237_0E70, [0x48 0x83 0xec 0x28 0xc5 0xf0 0x57 0xc9 0xb9 0xff 0xff 0xff 0xff 0x41 0xb0 0x01 0xc7 0x05 0x42 0x53 0x7d 0x08 0xff 0xff]);
 /// `i32` index of the persisting weather type, -1 when the weather cycles.
 pub const WEATHER_PERSIST: u32 = 0x0AB4_61CC;
+
+site!(
+    /// `void Wind_GetVelocity(Vec4* out, u32 kind)`: the wind's velocity, m/s, x east, y north.
+    /// While bit `kind` of the wind flags is set it is a scripted wind, direction times speed
+    /// (`mov eax, [rip+X]; bt eax, edx; jae ..; vbroadcastss xmm0, [rip+Y]`, X = [`WIND_FLAGS`],
+    /// Y = [`WIND_SCRIPTED_SPEED`], then [`WIND_SCRIPTED_READ`]); else it goes on to
+    /// [`WIND_WEATHER_READ`]. Kind [`WIND_KIND`] is what the script command for the wind's speed
+    /// takes the length of.
+    ///
+    /// **To confirm in the game:** that this is the way the air moves and not where it comes
+    /// from (fair weather gives 0.6 to 2 m/s toward the north-west).
+    WIND_VELOCITY, 0x04F2_2960, [0x8b 0x05 0x4e 0xd6 0x0c 0x05 0x0f 0xa3 0xd0 0x0f 0x83 0x61 0xfa 0x44 0xfd 0xc4 0xe2 0x79 0x18 0x05 0x54 0xd6 0x0c 0x05]);
+pub const WIND_KIND: u32 = 7;
+/// `u32`: a bit per kind of wind that is scripted now.
+pub const WIND_FLAGS: u32 = 0x09FE_FFB4;
+/// `f32` speed (m/s) of the scripted wind.
+pub const WIND_SCRIPTED_SPEED: u32 = 0x09FE_FFCC;
+site!(
+    /// In [`WIND_VELOCITY`]: `vmulps xmm0, xmm0, [rip+X]; vmovaps [rcx], xmm0; ret`,
+    /// X = [`WIND_SCRIPTED`].
+    WIND_SCRIPTED_READ, 0x04F2_2978, [0xc5 0xf8 0x59 0x05 0x40 0xd6 0x0c 0x05 0xc5 0xf8 0x29 0x01 0xc3]);
+/// `Vec4` direction of the scripted wind.
+pub const WIND_SCRIPTED: u32 = 0x09FE_FFC0;
+site!(
+    /// The weather's wind, where [`WIND_VELOCITY`] goes without a scripted one: `mov r8, rcx; mov
+    /// rcx, [rip+X]; xor edx, edx; jmp` [`WEATHER_WIND_READ`], X = [`WEATHER_AIR`]. The pointer is
+    /// not checked there.
+    WIND_WEATHER_READ, 0x0237_23E0, [0x49 0x89 0xc8 0x48 0x8b 0x0d 0x1e 0x2b 0xad 0x07 0x31 0xd2 0xe9 0x5f 0xb0 0x79 0xfe]);
+/// `*(u64*)`: the weather's air state (0 before there is one).
+pub const WEATHER_AIR: u32 = 0x09E4_4F08;
+site!(
+    /// `void (air*, u32 index, Vec4* out)`: `out = air[index].wind + air[index].gust`, 64 bytes an
+    /// index: `mov eax, edx; shl rax, 6; vmovaps xmm0, [rcx+rax+X]`, X = [`WEATHER_AIR_WIND`].
+    WEATHER_WIND_READ, 0x00B0_D450, [0x89 0xd0 0x48 0xc1 0xe0 0x06 0xc5 0xf8 0x28 0x84 0x01 0x70 0x01 0x00 0x00 0xc4 0xc1 0x78 0x29 0x00]);
+pub const WEATHER_AIR_WIND: usize = 0x170;
+site!(
+    /// In [`WEATHER_WIND_READ`]: `vaddps xmm0, xmm0, [rcx+rax+X]`, X = [`WEATHER_AIR_GUST`].
+    WEATHER_GUST_READ, 0x00B0_D469, [0xc5 0xf8 0x58 0x84 0x01 0x80 0x01 0x00 0x00]);
+pub const WEATHER_AIR_GUST: usize = 0x180;
 /// Weather type names, by their joaat hash: the names the game's code and weather data use (each
 /// matched to a type in the table or its name map; the game maps several to its own variants, so
 /// [`WEATHER_INDEX`] may land on another type).
@@ -3149,6 +3188,11 @@ pub const SUPPORTED: Build = Build {
         WEATHER_RESET_FORCED,
         WEATHER_SET_NOW_PERSIST,
         WEATHER_CLEAR_PERSIST,
+        WIND_VELOCITY,
+        WIND_SCRIPTED_READ,
+        WIND_WEATHER_READ,
+        WEATHER_WIND_READ,
+        WEATHER_GUST_READ,
         TIME_SCALE_SET,
         WAYPOINT_MGR_READ,
         GROUND_Z,
