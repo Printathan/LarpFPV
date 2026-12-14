@@ -31,6 +31,7 @@ mod wind;
 mod world;
 
 use core::cell::UnsafeCell;
+use takeoff::Settle;
 
 use zrox::controls::{self, Control};
 use zrox::query::Hits;
@@ -47,9 +48,6 @@ const FLY_KEY: i32 = 0x71;
 /// Holding F2 this long gives a fresh drone in front of the player; a shorter press parks the
 /// drone or flies on.
 const FRESH_HOLD_MS: u64 = 600;
-/// After a take-off or flying on from a parked spot, the drone waits this long at most for the
-/// world there to stream in (it would fall through ground the game has not loaded yet).
-const SETTLE_MS: u64 = 3000;
 /// VK_F3: flip the drone upright.
 const FLIP_KEY: i32 = 0x72;
 /// Holding F3 this long while no drone flies saves a map spot (or removes the one nearby).
@@ -130,9 +128,11 @@ struct Flight {
     start: Vec3,
     /// The take-off point of this drone: the OSD altitude is the height above it.
     home: Vec3,
-    /// Until then the drone stays paused while no surface has been found around it.
-    settle_until: u64,
-    /// Map contact measured before a fresh spawn, discarded permanently on departure.
+    /// Whether physics is waiting for collision at a launch, resume or F4 respawn.
+    settle: Settle,
+    /// Where the drone was at the last call, and when, to notice a jump home.
+    seen: Option<(Vec3, u64)>,
+    /// Map contact measured at launch or respawn, discarded on departure.
     launch_floor: Option<bridge::Plane>,
     /// pilot_gear was On at take-off or flying on: the character wears the gear while flying.
     gear: bool,
@@ -288,10 +288,8 @@ fn register(module: &mut Mod) {
                 let result = take_off(game);
                 // No fresh drone after all: the one that flew would fly on with no camera (and its
                 // sound) until the next F2, so park it where it is.
-                if result.is_err() && ended {
-                    if let Ok(b) = bridge::get() {
-                        b.park();
-                    }
+                if let Some(settle) = ended.filter(|_| result.is_err()) {
+                    park_drone(settle);
                 }
                 result
             } else if !down && was_down && !held && focused {
@@ -325,9 +323,9 @@ fn register(module: &mut Mod) {
             }
             was_paused = paused;
             // A flight still waiting for the world around it stays held: keep_flying lets it go
-            // once surfaces show up. Saying "running" here first would let the drone fly (and
+            // once the ground is ready. Saying "running" here first would let the drone fly (and
             // fall) for the few ms the probes take, every tick.
-            let settling = flight().as_ref().is_some_and(|f| f.settle_until != 0);
+            let settling = flight().as_ref().is_some_and(|f| f.settle != Settle::Flying);
             if let Ok(b) = bridge::get() {
                 b.set_game_running(!paused && !settling);
                 // The game's wind, every tick: for the drone, and for libfpv's window before a
@@ -430,7 +428,7 @@ fn start_camera(game: &Game<'_>, at: Vec3, yaw: f32) -> Result<(Camera, usize)> 
     Ok((camera, object))
 }
 
-fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, settle: bool, model: Option<model::Model>) -> Flight {
+fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, model: Option<model::Model>) -> Flight {
     let now = game.now_ms();
     Flight {
         camera,
@@ -443,7 +441,8 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, settle: 
         next_focus: now,
         start,
         home,
-        settle_until: if settle { now + SETTLE_MS } else { 0 },
+        settle: Settle::start(now),
+        seen: None,
         launch_floor: None,
         gear: option(bridge::OPT_PILOT_GEAR) == 1,
         custom: model.as_ref().is_some_and(|m| m.custom),
@@ -490,7 +489,7 @@ fn fly_on(game: &Game<'_>) -> Result<()> {
         drone.x, drone.y, drone.z, planes.len(), camera.id()
     );
     let start_home = home().unwrap_or(drone);
-    *flight() = Some(new_flight(game, camera, drone, start_home, true, model));
+    *flight() = Some(new_flight(game, camera, drone, start_home, model));
     Ok(())
 }
 
@@ -510,14 +509,8 @@ fn take_off(game: &Game<'_>) -> Result<()> {
         .ok_or(Error::Refused("no solid take-off surface ahead"))?;
     let ground = hit.position.z;
     let n = if hit.normal.z < 0.0 { hit.normal * -1.0 } else { hit.normal };
-    let mut launch_floor = Some(bridge::Plane {
-        point: [target.x, target.y, ground],
-        normal: [n.x, n.y, n.z],
-        radius: 0.22,
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        ..Default::default()
-    });
-    let spawn = Vec3::new(target.x, target.y, ground + 0.02);
+    let mut launch_floor = Some(takeoff::map_floor([target.x, target.y, ground], [n.x, n.y, n.z]));
+    let spawn = Vec3::new(target.x, target.y, ground + takeoff::SPAWN_LIFT);
 
     let (camera, object) = start_camera(game, spawn + Vec3::UP * 0.05, yaw)?;
     let centre = spawn + Vec3::UP * 0.1;
@@ -538,7 +531,7 @@ fn take_off(game: &Game<'_>) -> Result<()> {
         spawn.x, spawn.y, spawn.z, yaw, camera.id()
     );
     *home() = Some(spawn);
-    let mut fresh = new_flight(game, camera, centre, spawn, true, model);
+    let mut fresh = new_flight(game, camera, centre, spawn, model);
     fresh.launch_floor = launch_floor;
     *flight() = Some(fresh);
     Ok(())
@@ -591,15 +584,32 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     // the character back, with fpvhost's reason, rather than a camera nothing moves.
     if b.idle() && b.state() == bridge::STATE_READY {
         let why = b.message();
-        end_flight(game, "fpvhost has no drone");
+        let _ = end_flight(game, "fpvhost has no drone");
         zrox::log!("larp-fpv: no drone: {why}");
         let _ = game.notify(&alloc::format!("LarpFPV: {why} (see fpvhost.log)"));
         return None;
     }
     // Until fpvhost has handled the spawn, its position is still the last flight's (or zero).
-    let drone = if b.idle() { b.position() } else { f.start };
+    let idle = b.idle();
+    let drone = if idle { b.position() } else { f.start };
     if !drone.is_finite() {
         return None;
+    }
+    // F4 returns to libfpv's original launch point. Hold before any model work or probes.
+    let at = [drone.x, drone.y, drone.z];
+    let mut jumped = false;
+    if idle {
+        if let Some((was, when)) = f.seen.replace((drone, now)) {
+            let distance = was.distance(drone);
+            jumped = takeoff::returned_home(distance, now.saturating_sub(when), at, [f.home.x, f.home.y, f.home.z]);
+            if jumped {
+                b.set_game_running(false);
+                f.settle = Settle::respawn(now);
+                f.launch_floor = None;
+                f.next_focus = now;
+                zrox::log!("larp-fpv: respawn after a jump of {distance:.0} m; waiting for launch floor");
+            }
+        }
     }
     // Defer selection until the host publishes this flight's geometry.
     if b.idle() && b.state()==bridge::STATE_FLYING && !paused {
@@ -667,8 +677,21 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
     let own = f.model.as_ref().map_or(0, |m| m.address());
     let player = game.player().ok();
     let ignore = player.as_ref().map(|p| p.entity());
+    if idle && matches!(f.settle, Settle::Respawn { .. }) {
+        // Only the map at the launch elevation can release F4. Cast from above so a
+        // centre that dipped slightly into the ground still gets a front-face hit.
+        let origin = Vec3::new(drone.x, drone.y, f.home.z);
+        let reach = Vec3::UP * 0.20;
+        f.launch_floor = game.raycast(origin + reach, origin - reach, Hits::MAP, ignore.as_ref())
+            .ok().flatten().filter(|hit| hit.entity.is_none())
+            .map(|hit| {
+                let (p, n) = (hit.position, hit.normal);
+                takeoff::map_floor([p.x, p.y, p.z], [n.x, n.y, n.z])
+            })
+            .filter(|floor| takeoff::confirms_floor(at, f.home.z - takeoff::SPAWN_LIFT, floor));
+    }
     let (mut planes, water) = world::surroundings(game, drone, b.velocity(), ignore.as_ref(), own);
-    if takeoff::support(&mut f.launch_floor, [drone.x, drone.y, drone.z], &mut planes) && f.probes == 0 {
+    if takeoff::support(&mut f.launch_floor, at, &mut planes) && f.probes == 0 {
         zrox::log!("larp-fpv: retaining measured take-off surface during streaming");
     }
     b.publish_world(&planes, water);
@@ -676,16 +699,14 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         m.calibrate(drone, model::rows(rotation)[2], b.idle() && !b.armed() && b.velocity().length() < 0.04, &planes);
     }
     f.probes += 1;
-    // A take-off spot the game may not have loaded yet: the drone stays paused
-    // until surfaces show up around it, or SETTLE_MS have passed.
-    if f.settle_until != 0 {
-        if (!b.idle() || planes.is_empty()) && now < f.settle_until {
-            b.set_game_running(false);
-        } else {
-            zrox::log!("larp-fpv: {} surfaces around the drone; flying", planes.len());
-            f.settle_until = 0;
-            b.set_game_running(!paused);
+    // Publish the measured floor before allowing the next physics step.
+    if f.settle != Settle::Flying && f.settle.ready(now, idle, &planes, f.launch_floor.as_ref()) {
+        if matches!(f.settle, Settle::Respawn { .. }) {
+            zrox::log!("larp-fpv: respawn floor confirmed at launch elevation");
         }
+        zrox::log!("larp-fpv: {} surfaces around the drone; flying", planes.len());
+        f.settle = Settle::Flying;
+        b.set_game_running(!paused);
     }
     // The drone is heard from the character's feet when the player chose so.
     b.set_pilot(player.as_ref().and_then(|p| p.position().ok()));
@@ -711,6 +732,9 @@ fn keep_flying(game: &Game<'_>, paused: bool) -> Option<f32> {
         });
         if far {
             let _ = game.set_streaming_focus(Some(drone), 2500);
+        } else if jumped {
+            // Back beside the player: the focus held for the place the drone left goes at once.
+            let _ = game.set_streaming_focus(None, 0);
         }
     }
     if now >= f.next_report {
@@ -789,7 +813,7 @@ fn toggle_view(game: &Game<'_>, f: &mut Flight) {
 fn reacting_drone() -> Option<(Vec3, Vec3)> {
     let f = flight().as_ref()?;
     let b = bridge::get().ok()?;
-    (f.settle_until == 0 && b.idle() && b.state() == bridge::STATE_FLYING).then(|| (b.position(), b.velocity()))
+    (f.settle == Settle::Flying && b.idle() && b.state() == bridge::STATE_FLYING).then(|| (b.position(), b.velocity()))
 }
 
 /// Puts the menu, the OSD and the props on screen as the options and the flight want them.
@@ -803,7 +827,16 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>) {
     let mut cells = [0u8; bridge::OSD_CELLS];
     let mut frame = overlay::Frame { simple: None, grid: None, digital: value(bridge::OPT_VIDEO) == 1, wide: value(bridge::OPT_ASPECT) == 1, props: None, video: None, signal: None, menu: view };
     let mut signal = alloc::vec::Vec::new();
-    if let (Some(b), Some(alt)) = (b, altitude) {
+    if flight().as_ref().is_some_and(|f| f.settle.show_help(game.now_ms())) {
+        // The game's own hints are hidden in flight. Show recovery even with OSD off.
+        cells.fill(b' ');
+        for (row, text) in [(7, "WAITING FOR GROUND"), (9, "HOLD F2 FOR A FRESH DRONE")] {
+            let start = row * bridge::OSD_COLS + (bridge::OSD_COLS - text.len()) / 2;
+            cells[start..start + text.len()].copy_from_slice(text.as_bytes());
+        }
+        // Normal grid updates always use even sequence numbers.
+        frame.grid = Some((-1, &cells, 16));
+    } else if let (Some(b), Some(alt)) = (b, altitude) {
         let osd_off = b.flags() & bridge::FLAG_OSD_DISABLED != 0;
         match value(bridge::OPT_OSD) {
             0 if !osd_off => {
@@ -860,16 +893,29 @@ fn detonate(game: &Game<'_>, blast: Vec3, incoming: Vec3) {
 
 /// Parks the drone (fpvhost disarms it, and it comes to rest) and gives the normal camera back.
 fn park(game: &Game<'_>, reason: &str) {
-    if end_flight(game, reason) {
-        if let Ok(b) = bridge::get() {
-            b.park();
-        }
+    if let Some(settle) = end_flight(game, reason) {
+        park_drone(settle);
     }
 }
 
-/// Gives the normal camera back; the drone itself stays with fpvhost. Whether a flight ended.
-fn end_flight(game: &Game<'_>, reason: &str) -> bool {
-    let Some(f) = flight().take() else { return false };
+fn park_drone(settle: Settle) {
+    let Ok(b) = bridge::get() else { return };
+    if matches!(settle, Settle::Respawn { .. }) {
+        // Parking resumes gravity. Cancel an unsupported respawn instead of
+        // leaving a falling drone for the next F2 to resume below the map.
+        if let Some(m) = parked_model().take() {
+            m.remove();
+        }
+        b.despawn();
+        zrox::log!("larp-fpv: cancelled respawn while waiting for ground");
+    } else {
+        b.park();
+    }
+}
+
+/// Return the camera to the player and tell the caller how the flight ended.
+fn end_flight(game: &Game<'_>, reason: &str) -> Option<Settle> {
+    let f = flight().take()?;
     // The prop stays where the drone rests, shown now that the FPV camera is gone.
     if let Some(mut m) = f.model {
         m.stop_spin();
@@ -896,5 +942,5 @@ fn end_flight(game: &Game<'_>, reason: &str) -> bool {
         (game.now_ms() - f.started) / 1000,
         f.recoveries
     );
-    true
+    Some(f.settle)
 }
