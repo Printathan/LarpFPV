@@ -150,7 +150,7 @@ class Overlay extends Sprite {
 		footer.wordWrap = true;
 		hint = field(menu);
 		notice = field(this);
-		notice.text = 'Please select a 5" quad for tracked LOS mode';
+		notice.text = 'Please switch to a 5" and the Air65 or Meteor75 for tracked LOS';
 		notice.visible = false;
 		apply();
 	}
@@ -210,7 +210,7 @@ class Overlay extends Sprite {
 	}
 
 	function layout() {
-		place(notice, TextFormatAlign.CENTER, w*0.05, h*0.26, w*0.9, Math.round(Math.min(h*0.031,w*0.029)), true);
+		place(notice, TextFormatAlign.CENTER, w*0.05, h*0.26, w*0.9, Math.round(Math.min(h*0.031,w*0.023)), true);
 		var box = osdBox();
 		var size = Math.round(h * 0.042);
 		var left = box.x + box.w * 0.05;

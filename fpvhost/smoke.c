@@ -19,7 +19,7 @@ typedef struct {
     float origin[3], velocity[3], rotation[4], angular[3];
 } WorldPlane;
 
-/* The start of fpvhost.c's FpvBridge, as far as this test uses it (bridge version 13). */
+/* The start of fpvhost.c's FpvBridge, plus the profile at the end (bridge version 14). */
 typedef struct {
     uint32_t magic, version;
     volatile LONG request, done;
@@ -45,6 +45,8 @@ typedef struct {
     int32_t opt_values[MAX_OPTIONS];
     char opt_labels[MAX_OPTIONS][24];
     char opt_texts[MAX_OPTIONS][40];
+    uint8_t unused[8080 - 4904 - MAX_OPTIONS * 40];
+    char data_dir[MAX_PATH * 3];
 } Bridge;
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
 _Static_assert(offsetof(Bridge, camera) == 40, "bridge layout");
@@ -58,9 +60,10 @@ _Static_assert(offsetof(Bridge, opt_request) == 4320, "bridge layout");
 _Static_assert(offsetof(Bridge, opt_values) == 4344, "bridge layout");
 _Static_assert(offsetof(Bridge, opt_labels) == 4424, "bridge layout");
 _Static_assert(offsetof(Bridge, opt_texts) == 4904, "bridge layout");
+_Static_assert(offsetof(Bridge, data_dir) == 8080, "bridge layout");
 
 enum {
-    MAGIC = 0x56504C46, VERSION = 13,
+    MAGIC = 0x56504C46, VERSION = 14,
     CMD_SPAWN = 1, CMD_DESPAWN = 2,
     STATE_READY = 1, STATE_FLYING = 2,
     O_RATES_INDEX = 6
@@ -277,6 +280,11 @@ int main(void) {
     b = start(dir);
     CHECK(b && b->magic == MAGIC && b->version == VERSION, "bridge magic %#x version %u, want %#x version %u\n",
           b ? b->magic : 0, b ? b->version : 0, MAGIC, VERSION);
+    /* Whoop models and guard probes must read the private preset even when the
+     * shared profile points at a five-inch quad. This path is available immediately. */
+    char profile[MAX_PATH * 3];
+    CHECK(WideCharToMultiByte(CP_UTF8, 0, data_dir, -1, profile, sizeof profile, NULL, NULL) &&
+          strncmp(b->data_dir, profile, sizeof profile) == 0, "wrong bridge profile for local_profile=1\n");
     for (int i = 0; i < 1500 && b->state == 0; i++) Sleep(20);
     CHECK(b->state == STATE_READY, "state %ld after start, want %d (ready)\n", b->state, STATE_READY);
     printf("ready: %s\n", b->message);

@@ -8,10 +8,11 @@ use crate::airframe::Airframe;
 use zrox::{Game, ScriptHandle, Vec3};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-static REFLECTIONS: AtomicBool = AtomicBool::new(false);
+const DEFAULT_REFLECTIONS: bool = true;
+static REFLECTIONS: AtomicBool = AtomicBool::new(DEFAULT_REFLECTIONS);
 static INSPECT: AtomicBool = AtomicBool::new(false);
 pub fn configure(module: &mut zrox::Mod) {
-    let enabled = module.setting_bool("fpv_reflections").unwrap_or(false);
+    let enabled = module.setting_bool("fpv_reflections").unwrap_or(DEFAULT_REFLECTIONS);
     REFLECTIONS.store(enabled, Ordering::Relaxed);
     let inspect = enabled && module.setting_bool("fpv_reflection_test").unwrap_or(false);
     INSPECT.store(inspect, Ordering::Relaxed);
@@ -125,7 +126,31 @@ impl Model {
         self.obj
     }
 
-    pub fn stop_spin(&mut self) { self.spin=Spin::default(); }
+    fn stop_spin(&mut self) { self.spin=Spin::default(); }
+
+    fn reflective_whoop(&self) -> bool {
+        self.kind.preset_key().is_some() && REFLECTIONS.load(Ordering::Relaxed)
+    }
+
+    pub fn park(&mut self, game: &Game<'_>) {
+        if self.reflective_whoop() && self.alive() && self.spin.park(game) {
+            zrox::log!("native spin: {:?} parked frame and rotors", self.kind);
+        } else {
+            self.stop_spin();
+        }
+        self.set_hidden(game, false);
+    }
+
+    /// Held F2 starts a fresh simulation. Keep only the render objects. The
+    /// usual live geometry and preset check will replace a mismatched model.
+    pub fn relaunch(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3]) -> bool {
+        if !self.reflective_whoop() || !self.spin.parked { return false; }
+        self.drop_m = self.kind.drop_m();
+        self.samples = 0;
+        self.last_gap = 0.0;
+        self.glass_mode = "";
+        self.place(game, at, rows, true)
+    }
 
     pub fn place_flight(
         &mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], fpv: Option<zrox::Camera>,
@@ -158,7 +183,7 @@ impl Model {
                 return alive;
             }
         }
-        if self.spin.parts[0].is_some() { self.stop_spin(); }
+        if !self.spin.parked && self.spin.parts[0].is_some() { self.stop_spin(); }
         // During camera handoff a missing FPV camera does not mean the user
         // selected the outside view. Keep the fallback clear of the lens too.
         let alive = self.place(game, at, rows, fpv.is_some() || (self.kind != Airframe::Stock && !outside));

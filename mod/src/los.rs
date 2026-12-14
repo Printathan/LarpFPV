@@ -51,13 +51,7 @@ fn pose(player: Vec3, drone: Vec3) -> Option<(Vec3, Vec3)> {
 #[derive(Clone, Copy)]
 pub struct Tracking {
     cam: Camera,
-    pub(super) inspect: bool,
-}
-
-/// A Ctrl+F1 inspection can show a confirmed whoop. Ordinary tracking still
-/// belongs to the five-inch class, including while switching presets.
-pub fn permits(p: &bridge::Props, kind: Airframe, inspect: bool) -> bool {
-    p.five_inch() || (inspect && kind.preset_key().is_some() && Airframe::candidate(p) == kind)
+    inspect: bool,
 }
 
 // Look past one side of the actual drone at the pane. Keep the horizon level so the
@@ -124,7 +118,7 @@ pub fn enter(game: &Game<'_>, f: &mut Flight, inspect: bool) -> Result<()> {
     if inspect {
         zrox::log!("glass: inspection camera {} on, native outside pose, kind={:?}", cam.id(), f.kind);
     } else {
-        zrox::log!("larp-fpv: LOS tracking on, camera {}, pilot eye +0.70m, 55 deg vertical", cam.id());
+        zrox::log!("larp-fpv: LOS tracking on, camera {}, pilot eye +0.70m, 55 deg vertical, kind={:?}", cam.id(), f.kind);
     }
     Ok(())
 }

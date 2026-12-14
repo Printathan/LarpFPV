@@ -28,7 +28,7 @@
 #include "analog.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 13u
+#define BRIDGE_VERSION 14u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
 #define FPVHOST_VERSION "0.11.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
@@ -142,6 +142,9 @@ typedef struct FpvBridge {
     /* mod -> host: the game's mean wind while wind_valid (m/s, the way the air moves; mod: wind.rs) */
     float wind[3];
     uint32_t wind_valid;
+    /* UTF-8 directory passed to libfpv. Set once before publishing the bridge.
+     * The game-side preset check must follow local_profile and the shared-path fallback. */
+    char data_dir[MAX_PATH * 3];
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -169,7 +172,8 @@ _Static_assert(offsetof(FpvBridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNA
 _Static_assert(offsetof(FpvBridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
 _Static_assert(offsetof(FpvBridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
 _Static_assert(offsetof(FpvBridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
+_Static_assert(offsetof(FpvBridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 8864, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -202,7 +206,6 @@ static int g_camera_hz = 1000;
 
 static FpvBridge g_bridge;
 static FILE *g_log;
-static char g_data_dir[MAX_PATH * 3];
 static fpv_drone *g_drone;
 static int g_parked; /* the drone is parked (STATE_PARKED): idle sticks, silent, not drawn into any camera */
 static float g_ground;
@@ -1812,7 +1815,7 @@ static unsigned char g_layout_pending[OSD_LAYOUT_COUNT]; /* the quad has no conf
 
 static void eeprom_path(const char *stem, wchar_t *out, size_t n) {
     wchar_t dir[MAX_PATH * 2], w[64];
-    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
+    MultiByteToWideChar(CP_UTF8, 0, g_bridge.data_dir, -1, dir, MAX_PATH * 2);
     MultiByteToWideChar(CP_UTF8, 0, stem, -1, w, 64);
     _snwprintf(out, n, L"%ls\\eeprom\\%ls.eeprom", dir, w);
 }
@@ -2138,7 +2141,7 @@ static void apply_ini_overlay_key(void) {
 /* libfpv writes one setting per line. Don't stop at 64 KiB in a large profile. */
 static int read_lib_setting(const char *key, char *value, size_t size) {
     wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
-    if (!MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2)) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, g_bridge.data_dir, -1, dir, MAX_PATH * 2)) return 0;
     if (swprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir) < 0) return 0;
     FILE *f = _wfopen(path, L"rb");
     if (!f) return 0;
@@ -2268,7 +2271,7 @@ static const char WAR_PRESET_JSON[] =
  * <libfpv data>\presets\quad, when it is missing or differs. */
 static void write_war_preset(void) {
     wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
-    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
+    MultiByteToWideChar(CP_UTF8, 0, g_bridge.data_dir, -1, dir, MAX_PATH * 2);
     CreateDirectoryW(dir, NULL);
     wcscat(dir, L"\\presets");
     CreateDirectoryW(dir, NULL);
@@ -2361,7 +2364,7 @@ static void war_keep(void) {
 static int init_libfpv(void) {
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
-    cfg.data_dir = g_data_dir;
+    cfg.data_dir = g_bridge.data_dir;
     /* The game: X east (right), Y north (forward), Z up, metres. */
     cfg.coords.right = FPV_AXIS_POS_X;
     cfg.coords.up = FPV_AXIS_POS_Z;
@@ -2418,7 +2421,7 @@ static int init_libfpv(void) {
      * is only for our own menu's link. */
     if (!LIBFPV_MENU) start_relay();
     publish_menu();
-    logf_("libfpv %s started, data in %s; %u presets", fpv_version_string(), g_data_dir, fpv_preset_count());
+    logf_("libfpv %s started, data in %s; %u presets", fpv_version_string(), g_bridge.data_dir, fpv_preset_count());
     for (uint32_t i = 0; i < fpv_preset_count(); i++) logf_("  preset: %s", fpv_preset_name(i));
     log_input();
     return 1;
@@ -2753,9 +2756,13 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
      * Betaflight tune come along from the libfpv test app and other libfpv games. */
     /* Allow a test installation to keep its rates and key bindings private. */
     if (GetPrivateProfileIntW(L"settings", L"local_profile", 0, g_ini) == 1 ||
-        fpv_shared_data_dir(g_data_dir, sizeof g_data_dir) != FPV_OK) {
-        _snwprintf(path, MAX_PATH * 2, L"%ls\\data", folder);
-        WideCharToMultiByte(CP_UTF8, 0, path, -1, g_data_dir, sizeof g_data_dir, NULL, NULL);
+        fpv_shared_data_dir(g_bridge.data_dir, sizeof g_bridge.data_dir) != FPV_OK) {
+        int n = swprintf(path, MAX_PATH * 2, L"%ls\\data", folder);
+        if (n < 0 || n >= MAX_PATH * 2 ||
+            !WideCharToMultiByte(CP_UTF8, 0, path, -1, g_bridge.data_dir, sizeof g_bridge.data_dir, NULL, NULL)) {
+            logf_("cannot resolve local libfpv profile directory");
+            return NULL;
+        }
     }
     g_bridge.version = BRIDGE_VERSION;
     g_bridge.state = STATE_STARTING;

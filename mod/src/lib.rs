@@ -276,12 +276,11 @@ fn register(module: &mut Mod) {
             if let Some(action) = view_key.poll(view_down, allowed, game.now_ms()) {
                 if let Some(f) = flight().as_mut() {
                     let inspect = glass_chord && !f.outside;
-                    let inspect_tap = inspect && matches!(action, los::Action::Tap);
                     match action {
                         los::Action::Tap if !inspect => toggle_view(game, f),
                         _ if !bridge::get().ok().filter(|b| b.idle() && b.state()==bridge::STATE_FLYING)
-                            .and_then(|b| b.props()).is_some_and(|p| los::permits(&p, f.kind, inspect_tap)) => {
-                            overlay::require_five(game);
+                            .and_then(|b| b.props()).is_some_and(|p| f.kind.supports_los(&p)) => {
+                            overlay::unsupported_los(game);
                         }
                         _ => if let Err(e)=los::enter(game,f,inspect) {
                             zrox::log!("larp-fpv: could not enter LOS: {e}");
@@ -538,11 +537,15 @@ fn take_off(game: &Game<'_>) -> Result<()> {
     b.set_game_running(false);
     b.spawn(spawn, yaw, ground);
     b.attach_camera(object);
-    // A fresh drone: the last one's prop goes.
-    if let Some(m) = parked_model().take() {
+    // Avoid destroying a complete whoop and creating a temporary stock drone
+    // in the same tick that switches cameras and replaces the physics body.
+    let rows = zrox_rt::math::basis(yaw);
+    let enabled = b.drone_model() != 0;
+    let model = parked_model().take().and_then(|mut m| {
+        if enabled && m.relaunch(game, centre, rows) { return Some(m); }
         m.remove();
-    }
-    let model = if b.drone_model() != 0 { model::Model::spawn(centre, zrox_rt::math::basis(yaw), Airframe::Stock) } else { None };
+        None
+    }).or_else(|| enabled.then(|| model::Model::spawn(centre, rows, Airframe::Stock)).flatten());
     zrox::log!(
         "larp-fpv: take-off at ({:.2}, {:.2}, {:.2}) heading {:.3}, camera {} object {object:#x}",
         spawn.x, spawn.y, spawn.z, yaw, camera.id()
@@ -646,9 +649,9 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
                     Airframe::Stock
                 };
             }
-            if f.los.is_some_and(|view| !los::permits(&p, f.kind, view.inspect)) {
+            if f.los.is_some() && !f.kind.supports_los(&p) {
                 toggle_view(game,f);
-                overlay::require_five(game);
+                overlay::unsupported_los(game);
             }
             if f.model.as_ref().is_some_and(|m| m.kind != f.kind) {
                 if let Some(old) = f.model.take() { old.remove(); }
@@ -945,8 +948,7 @@ fn end_flight(game: &Game<'_>, reason: &str) -> Option<Settle> {
     let f = flight().take()?;
     // The prop stays where the drone rests, shown now that the FPV camera is gone.
     if let Some(mut m) = f.model {
-        m.stop_spin();
-        m.set_hidden(game, false);
+        m.park(game);
         *parked_model() = Some(m);
     }
     let mut released = true;

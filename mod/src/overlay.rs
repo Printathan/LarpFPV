@@ -95,7 +95,7 @@ pub fn load(game: &Game<'_>) {
     }
 }
 
-pub fn require_five(game: &Game<'_>) {
+pub fn unsupported_los(game: &Game<'_>) {
     state().notice_until = game.now_ms().saturating_add(3200);
 }
 

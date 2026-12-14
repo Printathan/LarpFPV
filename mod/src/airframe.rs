@@ -42,6 +42,13 @@ impl Airframe {
         if seen == 15 { kind } else { Self::Stock }
     }
 
+    /// Both pilot tracking and glass inspection use the same native frames.
+    /// A whoop must match the confirmed preset and the live motor geometry.
+    pub fn supports_los(self, p: &Props) -> bool {
+        p.five_inch()
+            || (matches!(self, Self::Air65 | Self::Meteor75) && Self::candidate(p) == self)
+    }
+
     pub fn preset_key(self) -> Option<&'static str> {
         match self {
             Self::Air65 => Some("betafpv-air65-ii"),

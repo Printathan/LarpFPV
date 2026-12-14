@@ -1,4 +1,4 @@
-// The outside camera and opt-in FPV reflections share one assembly. The
+// The outside camera and FPV reflections share one assembly. The
 // complete private drone remains available while individual pieces stream.
 use core::sync::atomic::AtomicUsize;
 static PARTS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
@@ -67,6 +67,7 @@ impl Drop for Part {
 #[derive(Default)]
 struct Spin {
     parts: [Option<Part>; 5],
+    parked: bool,
     angle: [f32; 4],
     last: u64,
     retry: u64,
@@ -114,6 +115,22 @@ fn hub(kind: Airframe, rows: [Vec3; 3], k: usize) -> Vec3 {
         + rows[2] * z
 }
 impl Spin {
+    // Keep the five streamed objects together across the F2 camera handoff.
+    // The complete quad is the only visible object while parked.
+    fn park(&mut self, game: &Game<'_>) -> bool {
+        for slot in &mut self.parts {
+            let Some(part) = slot.as_mut().filter(|p| p.drawable && p.valid()) else { return false };
+            if !part.visible(game, false) { return false; }
+        }
+        self.parked = true;
+        self.shown = false;
+        self.drift = 0;
+        self.sample_cache = None;
+        self.last = 0;
+        self.next_report = 0;
+        true
+    }
+
     // A racing bridge read can fail for one tick. Keep rotating the same
     // objects, using the live aircraft pose even during that short gap.
     fn sample(
@@ -133,6 +150,7 @@ impl Spin {
     }
     fn clear(&mut self, now: u64) {
         self.parts = Default::default();
+        self.parked = false;
         self.shown = false;
         self.drift = 0;
         self.retry = now + 2500;
@@ -148,6 +166,18 @@ impl Spin {
         draw: bool,
     ) -> bool {
         let now = game.now_ms();
+        if self.parked {
+            // A temporary gap in geometry or camera ownership can span several ticks.
+            if !draw || paused { return false; }
+            self.parked = false;
+            if !self.parts.iter().all(|p| p.as_ref().is_some_and(Part::valid)) {
+                zrox::log!("native spin: {kind:?} parked parts streamed out, using complete quad");
+                self.clear(now);
+                return false;
+            }
+            self.deadline = now + 6000;
+            zrox::log!("native spin: {kind:?} reusing frame and rotors after F2");
+        }
         let report = now >= self.next_report;
         if report {
             self.next_report = now + 5000;

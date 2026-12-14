@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 20;
@@ -121,6 +121,8 @@ pub struct Bridge {
     /// mod -> host: the game's mean wind (wind.rs), m/s, the way the air moves; with `wind_valid`.
     wind: [f32; 3],
     wind_valid: u32,
+    /// NUL-terminated UTF-8 profile directory, immutable after host startup.
+    data_dir: [u8; 260 * 3],
 }
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
@@ -207,7 +209,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
     assert!(core::mem::offset_of!(Bridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
     assert!(core::mem::offset_of!(Bridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
-    assert!(core::mem::size_of::<Bridge>() == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
+    assert!(core::mem::offset_of!(Bridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
+    assert!(core::mem::size_of::<Bridge>() == 8864);
 };
 
 static mut BRIDGE: usize = 0;
@@ -226,14 +229,20 @@ pub fn get() -> Result<&'static Bridge> {
     }
     // SAFETY: the loader got this address from fpvhost, which keeps the block for the process'
     // life. Fields the host writes are only read through atomics or volatile reads.
-    let b = unsafe { &*(at as *const Bridge) };
-    if unsafe { read_volatile(addr_of!(b.magic)) } != MAGIC || unsafe { read_volatile(addr_of!(b.version)) } != VERSION {
+    // Check the common header before borrowing the full block. Older hosts have a shorter tail.
+    let b = at as *const Bridge;
+    if unsafe { read_volatile(addr_of!((*b).magic)) } != MAGIC || unsafe { read_volatile(addr_of!((*b).version)) } != VERSION {
         return Err(Error::Refused("fpvhost.dll is a different version than this mod"));
     }
-    Ok(b)
+    Ok(unsafe { &*b })
 }
 
 impl Bridge {
+    pub fn data_dir(&self) -> Option<&str> {
+        let dir = core::ffi::CStr::from_bytes_until_nul(&self.data_dir).ok()?.to_str().ok()?;
+        (!dir.is_empty()).then_some(dir)
+    }
+
     fn raw(&self) -> *mut Bridge {
         self as *const Bridge as *mut Bridge
     }
