@@ -1,8 +1,8 @@
 /* Offline check of fpvhost.dll: verifies CLI rate sanitization and overlay_key parsing, starts
  * the host with overlay_key + custom_rates.txt, takes off, lets it write a fake camera object,
  * lets go of the camera and removes the drone. Exits 1 at the first thing that is wrong, 0 if all
- * is well. Run it in a folder with fpvhost.dll and libfpv.dll (it writes fpvhost.log,
- * larpfpv.ini and custom_rates.txt there). Build: gcc -O2 -o smoke.exe fpvhost\smoke.c */
+ * is well. Run next to fpvhost.dll and libfpv.dll. Data goes in a new test folder.
+ * Build: gcc -O2 -o smoke.exe fpvhost\smoke.c */
 #include <windows.h>
 #include <math.h>
 #include <stddef.h>
@@ -196,6 +196,18 @@ static int test_helpers(HMODULE m) {
     CHECK(sanitize("set roll_rc_rate = abc\n", out, sizeof out) == 0, "non-numeric rc_rate should fail\n");
     CHECK(sanitize("set roll_rc_rate =\n", out, sizeof out) == 0, "missing rate value should fail\n");
     CHECK(sanitize("set roll_rc_rate = 5000\n", out, sizeof out) == 0, "out-of-range rate value should fail\n");
+    CHECK(sanitize("set roll_rc_rate = 0\n", out, sizeof out) == 0, "RC rate starts at 1\n");
+    CHECK(sanitize("set yaw_srate = 256\n", out, sizeof out) == 0, "srate ends at 255\n");
+    CHECK(sanitize("set thr_mid = 101", out, sizeof out) == 0, "midpoint ends at 100\n");
+    CHECK(sanitize("set thr_expo = 101", out, sizeof out) == 0, "throttle expo ends at 100\n");
+    CHECK(sanitize("set roll_expo = 17\nset yaw_expo = 500", out, sizeof out) == 0 && !out[0],
+          "invalid expo must reject the whole batch\n");
+    CHECK(!sanitize("set pitch_rate_limit = 199", out, sizeof out) &&
+          !sanitize("set yaw_rate_limit = 1999", out, sizeof out), "rate limit must be 200-1998\n");
+    CHECK(sanitize("rateprofile 3\nset yaw_rate_limit = 200\nset yaw_expo = 100\nset pitch_rc_rate = 255",
+                   out, sizeof out) == 4, "valid rate boundaries\n");
+    CHECK(!sanitize("rateprofile 4", out, sizeof out) && !sanitize("rateprofile 5", out, sizeof out),
+          "this firmware supports profiles 0 through 3\n");
     CHECK(sanitize("set rates_type = BOGUS\n", out, sizeof out) == 0, "unknown rates_type should fail\n");
     CHECK(sanitize("rateprofile 9\n", out, sizeof out) == 0, "out-of-range rateprofile should fail\n");
     CHECK(sanitize("rateprofile \n", out, sizeof out) == 0, "empty rateprofile should fail\n");
@@ -211,6 +223,11 @@ static int test_helpers(HMODULE m) {
     CHECK(parse_key("PageUp") == 260, "PageUp key code mismatch\n");
     CHECK(parse_key("PageDown") == 261, "PageDown key code mismatch\n");
     CHECK(parse_key("283") == 283 && parse_key("264") == 264, "integer overlay_key code mismatch\n");
+    CHECK(!parse_key("F2") && !parse_key("F3") && !parse_key("274") && !parse_key("275"),
+          "reserve flight keys by name and number\n");
+    CHECK(!parse_key("F5") && !parse_key("F10") && !parse_key("277") && !parse_key("282"),
+          "reserve game function keys\n");
+    CHECK(!parse_key("267") && !parse_key("272"), "unsupported modifiers must not hide settings\n");
     CHECK(parse_key("") == 0 && parse_key("   ") == 0, "empty overlay_key should return 0\n");
     CHECK(parse_key("0") == 0 && parse_key("-1") == 0 && parse_key("27") == 0, "disallowed integer keys should return 0\n");
     CHECK(parse_key("F0") == 0 && parse_key("F13") == 0 && parse_key("9999") == 0 &&
@@ -220,13 +237,14 @@ static int test_helpers(HMODULE m) {
 }
 
 int main(void) {
-    wchar_t dir[MAX_PATH], data_dir[MAX_PATH * 2];
-    GetCurrentDirectoryW(MAX_PATH, dir);
-    if (!GetEnvironmentVariableW(L"LIBFPV_DATA_DIR", data_dir, MAX_PATH * 2)) {
-        _snwprintf(data_dir, MAX_PATH * 2, L"%ls\\smoke-data", dir);
-        CreateDirectoryW(data_dir, NULL);
-        SetEnvironmentVariableW(L"LIBFPV_DATA_DIR", data_dir);
-    }
+    wchar_t cwd[MAX_PATH], dir[MAX_PATH], data_dir[MAX_PATH * 2];
+    DWORD n = GetCurrentDirectoryW(MAX_PATH, cwd);
+    CHECK(n && n < MAX_PATH - 70, "working directory too long\n");
+    _snwprintf(dir, MAX_PATH, L"%ls\\smoke-%lu-%llu", cwd, GetCurrentProcessId(), GetTickCount64());
+    _snwprintf(data_dir, MAX_PATH * 2, L"%ls\\data", dir);
+    CHECK(CreateDirectoryW(dir, NULL) && CreateDirectoryW(data_dir, NULL), "create test profile\n");
+    /* A second private folder catches an unintended fallback to the shared path. */
+    SetEnvironmentVariableW(L"LIBFPV_DATA_DIR", dir);
 
     /* Seed larpfpv.ini (overlay_key=F11, rates=4) and custom_rates.txt before starting fpvhost. */
     wchar_t ini_path[MAX_PATH * 2], rates_path[MAX_PATH * 2], settings_json[MAX_PATH * 2], log_path[MAX_PATH * 2];
@@ -235,6 +253,14 @@ int main(void) {
     _snwprintf(settings_json, MAX_PATH * 2, L"%ls\\settings.json", data_dir);
     _snwprintf(log_path, MAX_PATH * 2, L"%ls\\fpvhost.log", dir);
 
+    CHECK(WritePrivateProfileStringW(L"settings", L"local_profile", L"1", ini_path), "local profile\n");
+    /* Regression: the old override truncated a valid profile at 65,535 bytes. */
+    FILE *json = _wfopen(settings_json, L"wb");
+    CHECK(json, "create large profile\n");
+    fputs("{\"overlayToggleKey\":276,\"hintsSeen\":[\"", json);
+    for (int k = 0; k < 70000; k++) fputc('x', json);
+    fputs("end-of-large-hint\"],\"cameraFov\":113}", json);
+    CHECK(!fclose(json), "write large profile\n");
     WritePrivateProfileStringW(L"settings", L"overlay_key", L"F11", ini_path);
     WritePrivateProfileStringW(L"settings", L"rates", L"4", ini_path);
     FILE *rf = _wfopen(rates_path, L"wb");
@@ -255,9 +281,11 @@ int main(void) {
     CHECK(b->state == STATE_READY, "state %ld after start, want %d (ready)\n", b->state, STATE_READY);
     printf("ready: %s\n", b->message);
 
-    /* Verify overlay_key=F11 updated <data_dir>\settings.json before libfpv loaded it. */
-    static char json_buf[65536];
+    /* The host applies overlay_key=F11 through libfpv after initialization. */
+    static char json_buf[131072];
     CHECK(read_file_text(settings_json, json_buf, sizeof json_buf), "could not read %ls\n", settings_json);
+    CHECK(strstr(json_buf, "end-of-large-hint") && strstr(json_buf, "\"cameraFov\": 113"),
+          "large profile lost unrelated settings\n");
     const char *otk = strstr(json_buf, "\"overlayToggleKey\"");
     const char *colon = otk ? strchr(otk, ':') : NULL;
     CHECK(colon && atoi(colon + 1) == 283, "settings.json overlayToggleKey was not set to 283 (F11): %s\n", json_buf);

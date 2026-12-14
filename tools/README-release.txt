@@ -53,6 +53,14 @@ CONTROLS
   F4  settings window: radio and controller setup, the quad, rates, OSD layout, Betaflight CLI
       and more (use the mouse; F4 or Esc closes it). LarpFPV's own settings (video look, OSD
       style, rate presets...) are buttons in its Fly tab.
+      To change the key, set overlay_key=F11 under [settings] in larpfpv.ini and restart.
+      Use local_profile=1 for a separate libfpv profile in mods\LarpFPV\data.
+  Rates
+      Copy rate lines from a Betaflight CLI diff and use Paste Betaflight CLI rates in Fly.
+      Close the Configurator CLI first. This version supports rate profiles 0 through 3.
+      A successful paste selects Custom (CLI) and saves custom_rates.txt. Custom applies
+      those values to each quad you switch to, replacing its saved rates. Select Keep current
+      before switching to preserve individual tunes. Built-in presets affect one quad only.
   Radio: an EdgeTX radio plugged in by USB (joystick mode). Set it up in F4 > Radio.
          A 3-position switch can be one channel with three positions: in the Radio setup, leave
          the switch at its low end for the rest step and flip it high for the Angle step (so the

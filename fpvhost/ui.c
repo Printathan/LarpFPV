@@ -38,7 +38,7 @@ static HBITMAP g_dib;
 static HDC g_dc;
 static int g_ui_interactive;
 static int g_ui_settings_key = FPV_KEY_F4;
-static char g_paste_rates_status[48];
+static volatile LONG g_refresh_actions; /* the host thread owns labels and rate status */
 
 static const UiTexture *ui_texture(uint64_t id) {
     UiTexture *t = id == FPV_TEXTURE_OSD_FONT ? &g_tex[1] : &g_tex[0];
@@ -299,6 +299,7 @@ static LRESULT CALLBACK ui_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
         int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         int key = ui_key_from_vk(wp, lp);
+        if (key == FPV_KEY_F2 || key == FPV_KEY_F3) return 0;
         /* A held toggle key or Esc repeats: only its first press toggles. */
         if (down && (lp & (1 << 30)) &&
             ((wp >= VK_F1 && wp <= VK_F12) || wp == VK_ESCAPE || key == g_ui_settings_key))
@@ -434,7 +435,9 @@ static char *ui_read_clipboard_utf8(void) {
     if (h) {
         const wchar_t *w = (const wchar_t *)GlobalLock(h);
         if (w) {
-            int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+            size_t capacity = GlobalSize(h) / sizeof *w;
+            size_t limit = capacity < 262144 ? capacity : 262144;
+            int need = wmemchr(w, 0, limit) ? WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL) : 0;
             if (need > 0 && need <= 262144) {
                 text = (char *)malloc((size_t)need);
                 if (text) WideCharToMultiByte(CP_UTF8, 0, w, -1, text, need, NULL, NULL);
@@ -444,11 +447,12 @@ static char *ui_read_clipboard_utf8(void) {
     } else if ((h = GetClipboardData(CF_TEXT)) != NULL) {
         const char *s = (const char *)GlobalLock(h);
         if (s) {
-            size_t len = strnlen(s, 262143);
-            text = (char *)malloc(len + 1);
-            if (text) {
-                memcpy(text, s, len);
-                text[len] = 0;
+            size_t capacity = GlobalSize(h);
+            size_t limit = capacity < 262144 ? capacity : 262144;
+            size_t len = strnlen(s, limit);
+            if (len < limit) {
+                text = (char *)malloc(len + 1);
+                if (text) memcpy(text, s, len + 1);
             }
             GlobalUnlock(h);
         }
@@ -457,47 +461,59 @@ static char *ui_read_clipboard_utf8(void) {
     return text;
 }
 
-static void ui_paste_rates(void) {
-    char *raw = ui_read_clipboard_utf8();
-    if (!raw || !raw[0]) {
-        free(raw);
-        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "clipboard empty");
-        logf_("custom rates: clipboard had no text; keeping current settings");
-        return;
-    }
+/* Stage the file beside its destination. A failed or busy CLI must never
+ * discard the previous import or select Custom. */
+static const char *import_rates(const char *raw, int *applied) {
+    *applied = 0;
+    if (!raw || !*raw) return "clipboard empty or too large";
     char clean[4096];
     int lines = fpvhost_sanitize_rates(raw, clean, sizeof clean);
-    free(raw);
-    if (lines <= 0) {
-        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "no valid rate lines");
-        logf_("custom rates: clipboard had no valid Betaflight rate lines; keeping current settings");
-        return;
-    }
-    FILE *f = _wfopen(g_custom_rates, L"wb");
-    if (!f) {
-        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "write failed");
-        logf_("custom rates: could not write custom_rates.txt");
-        return;
-    }
-    size_t clen = strlen(clean);
-    int wrote_ok = fwrite(clean, 1, clen, f) == clen && fputc('\n', f) != EOF;
-    fclose(f);
-    if (!wrote_ok) {
-        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "write failed");
-        logf_("custom rates: short write to custom_rates.txt");
-        return;
+    if (!lines) return "invalid rates or profile (0-3)";
+
+    DWORD attrs = GetFileAttributesW(g_custom_rates);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))
+        return "cannot replace rates file";
+    wchar_t tmp[MAX_PATH * 2 + 32];
+    swprintf(tmp, MAX_PATH * 2 + 32, L"%ls.%lu.tmp", g_custom_rates, GetCurrentProcessId());
+    FILE *f = _wfopen(tmp, L"wb");
+    if (!f) return "cannot stage rates file";
+    int written = fputs(clean, f) >= 0 && fputc('\n', f) != EOF;
+    if (fclose(f)) written = 0;
+    const char *error = written ? write_rates(clean) : "rates file write failed";
+    if (!error && !MoveFileExW(tmp, g_custom_rates, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        error = "quad updated, file replacement failed";
+    if (error) {
+        DeleteFileW(tmp);
+        return error;
     }
     g_pending &= ~(1u << O_RATES);
-    g_opt[O_RATES] = RATES_CUSTOM;
+    g_saved_rates = g_opt[O_RATES] = RATES_CUSTOM;
     save_settings();
-    apply_option(O_RATES, 1);
     publish_menu();
-    snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "applied %d line%s", lines, lines == 1 ? "" : "s");
+    *applied = lines;
     logf_("custom rates: saved %d rate line(s) from clipboard to custom_rates.txt", lines);
+    return NULL;
+}
+
+static void ui_paste_rates(void) {
+    char *raw = ui_read_clipboard_utf8();
+    int lines;
+    const char *error = import_rates(raw, &lines);
+    free(raw);
+    if (error) {
+        logf_("custom rates: %s", error);
+        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "%s", error);
+    } else {
+        snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "applied %d line%s", lines, lines == 1 ? "" : "s");
+    }
 }
 
 /* Host thread: the clicks on our buttons. */
 static void ui_poll_actions(void) {
+    if (InterlockedExchange(&g_refresh_actions, 0)) {
+        g_paste_rates_status[0] = 0;
+        ui_publish_actions();
+    }
     uint32_t id;
     while ((id = fpv_overlay_poll_action()) != 0) {
         if (id == UI_ACTION_PASTE_RATES) {
@@ -524,19 +540,13 @@ static void ui_poll_actions(void) {
  * when it is F1, the settings key wins over the mod's F1 outside view. */
 static int ui_settings_key(void) {
     int fallback = g_overlay_key ? g_overlay_key : FPV_KEY_F4;
-    static char text[65536];
-    wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
-    MultiByteToWideChar(CP_UTF8, 0, g_data_dir, -1, dir, MAX_PATH * 2);
-    _snwprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir);
-    FILE *f = _wfopen(path, L"rb");
-    if (!f) return fallback;
-    size_t n = fread(text, 1, sizeof text - 1, f);
-    fclose(f);
-    text[n] = 0;
-    const char *at = strstr(text, "\"overlayToggleKey\"");
-    const char *colon = at ? strchr(at, ':') : NULL;
-    int key = colon ? atoi(colon + 1) : 0;
-    return key > 0 ? key : fallback;
+    char text[32];
+    if (!read_lib_setting("\"overlayToggleKey\"", text, sizeof text)) return fallback;
+    int key = fpvhost_parse_overlay_key(text);
+    if (key) return key;
+    /* Also recover an unsupported binding from an older shared profile. */
+    fpv_overlay_set_toggle_key(fallback);
+    return fallback;
 }
 
 static DWORD WINAPI ui_thread(void *arg) {
@@ -563,7 +573,7 @@ static DWORD WINAPI ui_thread(void *arg) {
     unsigned fkeys_was = 0;
     int skey_was = 0;
     int was_open = 0, shown = 0;
-    int settings_key = ui_settings_key(); /* read again each time the window closes */
+    int settings_key = g_overlay_key ? g_overlay_key : ui_settings_key(); /* read again when the window closes */
     g_ui_settings_key = settings_key;
     int f1_settings = settings_key == FPV_KEY_F1;
     char key_name[32];
@@ -632,9 +642,7 @@ static DWORD WINAPI ui_thread(void *arg) {
         for (int k = 0; k < 12; k++) {
             int down = GetAsyncKeyState(VK_F1 + k) < 0;
             int fk = FPV_KEY_F1 + k;
-            int mine = (VK_F1 + k == VK_F1 && !f1_settings) ||
-                       (VK_F1 + k == VK_F2 && settings_key != FPV_KEY_F2) ||
-                       (VK_F1 + k == VK_F3 && settings_key != FPV_KEY_F3);
+            int mine = (fk == FPV_KEY_F1 && !f1_settings) || fk == FPV_KEY_F2 || fk == FPV_KEY_F3;
             if (down && !(fkeys_was >> k & 1) && fg == g_game && !mine && !alt) {
                 fpv_input_key(fk, 1);
                 fpv_input_key(fk, 0);
@@ -659,10 +667,8 @@ static DWORD WINAPI ui_thread(void *arg) {
             logf_("settings window %s", open ? "opened" : "closed");
             ui_set_interactive(open);
             if (open) {
-                g_paste_rates_status[0] = 0;
-                ui_publish_actions();
+                InterlockedExchange(&g_refresh_actions, 1);
             } else {
-                g_paste_rates_status[0] = 0;
                 settings_key = ui_settings_key();
                 g_ui_settings_key = settings_key;
                 f1_settings = settings_key == FPV_KEY_F1;
