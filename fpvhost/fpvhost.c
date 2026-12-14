@@ -638,7 +638,7 @@ static int finite3(const float v[3]) {
 
 /* The game's wind, as the mod reads it (its mean over a few seconds): libfpv flies the drone in
  * it and adds the gusts, the stronger wind higher up and the lee of what the probes found. The
- * player turns it off or scales it in libfpv's window (Fly > Wind), which shows it before a
+ * player enables it or scales it in libfpv's window (Fly > Wind), which shows it before a
  * flight too. Without it (another game build): still air, as before. */
 static float g_wind[3]; /* what libfpv was given last */
 static int g_have_wind = -1;
@@ -863,6 +863,19 @@ static int g_overlay_key;       /* optional larpfpv.ini overlay_key (fpv_key, 0 
 static char g_active_preset[128];
 static int g_active_preset_known;
 static AnalogPublish analog_publish;
+
+/* The shared libfpv setting used to default to on even when the host supplied
+ * no wind. Only an explicit choice in this installation should enable it. */
+static void save_wind_switch(int enabled) {
+    if (!WritePrivateProfileStringW(L"settings", L"wind_enabled", enabled ? L"1" : L"0", g_ini))
+        logf_("wind: could not save wind_enabled in larpfpv.ini (%lu)", GetLastError());
+}
+
+static void load_wind_switch(void) {
+    int enabled = GetPrivateProfileIntW(L"settings", L"wind_enabled", 0, g_ini) == 1;
+    fpv_wind_use_host_switch(enabled, save_wind_switch);
+    logf_("wind simulation: %s (larpfpv.ini)", enabled ? "on" : "off");
+}
 
 static void start_analog(const wchar_t *folder) {
     /* Use the packaged receiver by default. Mode 0 skips DXGI entirely. */
@@ -2375,6 +2388,7 @@ static int init_libfpv(void) {
         set_message(text);
         return 0;
     }
+    load_wind_switch();
     fpv_world_set_raycast_callback_ex(raycast_ex, NULL);
     fpv_material grip = {MOVING_RESTITUTION, MOVING_FRICTION, 0};
     if (fpv_material_set(MOVING_MATERIAL, &grip) != FPV_OK) logf_("moving surface material: %s", fpv_last_error());

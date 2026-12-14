@@ -108,6 +108,11 @@ FPV SPOTS
   seconds. The spots aren't listed in the map legend; pick Drone Races there to hide most
   other markers and see your spots easily. spots = false in larp_fpv.toml hides them.
 
+WIND
+  Wind simulation starts off on new installs and upgrades from v0.11.0 or
+  earlier. Use F4 > Fly > Wind to enable it or adjust its strength. The switch is saved
+  in this installation's larpfpv.ini. Wind noise volume only changes sound.
+
 PROPS IN VIEW
   The camera shows the drone's own props, spinning at each motor's speed. On by default;
   F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that

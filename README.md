@@ -118,8 +118,10 @@ since a gamepad's throttle stick springs back to the middle.
 - **Crashed upside down?** Press F3, use turtle mode, or hit B or Circle on a gamepad. If it then won't arm, flip your arm switch off
   and on.
 - **Parking** disarms the drone and leaves it where it lands. Throttle down and arm to fly on.
-- **Wind:** the drone flies in the game's wind, with gusts, more of it higher up and calmer air
-  close behind walls. Turn it off or change its strength in F4 > Fly > Wind.
+- **Wind simulation** starts off on new installs and upgrades from v0.11.0 or earlier,
+  even if another libfpv game has wind enabled. Turn it on in **F4 → Fly → Wind** to fly in the game's
+  weather, with gusts, stronger wind at altitude and shelter behind walls. LarpFPV saves
+  the switch in `larpfpv.ini` as `wind_enabled`. The wind noise volume is a separate audio setting.
 - **Pilot gear** (off by default): your character wears goggles and holds a radio while you fly. Turn
   it on in F4 > Fly > Pilot gear.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
