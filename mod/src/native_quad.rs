@@ -103,6 +103,19 @@ use zrox_rt::engine;
 static TYPES: AtomicU32 = AtomicU32::new(u32::MAX);
 const UNAVAILABLE: u32 = u32::MAX - 1;
 
+/// Creation can fail even for known definitions. Count occupied slots only
+/// on a failure, at most once per five seconds across drone and pilot props.
+pub fn report_refusal(source: &str, hash: u64, known: bool, obj: usize) {
+    use core::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = sys::now_us();
+    if now < NEXT.load(Ordering::Relaxed) { return; }
+    NEXT.store(now + 5_000_000, Ordering::Relaxed);
+    let pool = engine::Pool::Objects;
+    zrox::log!("larp-fpv: {source} creation refused, model={hash:#x}, lookup={known}, object={obj:#x}, objects={}/{}",
+        pool.count(), pool.capacity());
+}
+
 pub fn request_types() {
     if TYPES.load(Ordering::Relaxed) != u32::MAX {
         return;
@@ -166,8 +179,8 @@ fn spin_register() -> Status {
     Ok(pack)
 }
 
-pub fn spin_ready(kind: crate::airframe::Airframe, report: bool) -> bool {
-    let Some(base) = kind.base() else { return false; };
+// Shared by the drone assemblies and pilot gear, including stock-frame flights.
+fn request_pack() -> Option<u32> {
     let mut id = SPIN.load(Ordering::Relaxed);
     if id == u32::MAX {
         SPIN.store(UNAVAILABLE, Ordering::Relaxed);
@@ -179,18 +192,29 @@ pub fn spin_ready(kind: crate::airframe::Airframe, report: bool) -> bool {
             }
             Err("missing spin asset") => {
                 SPIN.store(u32::MAX, Ordering::Relaxed);
-                return false;
+                return None;
             }
             Err(e) => {
                 zrox::log!("native spin: static fallback ({e})");
-                return false;
+                return None;
             }
-            _ => return false,
+            _ => return None,
         }
     }
     if id >= UNAVAILABLE {
-        return false;
+        return None;
     }
+    Some(id)
+}
+
+pub fn gear_ready(key: u64) -> bool {
+    request_pack().is_some_and(engine::streaming_object_loaded)
+        && engine::lookup_model(key).is_some()
+}
+
+pub fn spin_ready(kind: crate::airframe::Airframe, report: bool) -> bool {
+    let Some(base) = kind.base() else { return false; };
+    let Some(id) = request_pack() else { return false; };
     let loaded = engine::streaming_object_loaded(id);
     let ready = loaded
         && crate::spin_files::FILES[base..base + 4]

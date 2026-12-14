@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod airframe;
+mod boxer;
 mod bridge;
 mod camera_guard;
 mod gear;
@@ -145,9 +146,12 @@ struct Flight {
     outside: bool,
     /// Pilot tracking or the optional glass inspection view. The host keeps its FPV camera.
     los: Option<los::Tracking>,
+    /// Confirmed flight geometry, independent of which render object we got.
     kind: Airframe,
     candidate: Airframe,
     next_selection: u64,
+    render_kind: Airframe,
+    retry_native_at: u64,
 }
 
 /// The take-off point of the parked drone, kept for when it flies on.
@@ -184,10 +188,14 @@ fn flight() -> &'static mut Option<Flight> {
     unsafe { &mut *FLIGHT.0.get() }
 }
 
-/// Option row `i` as fpvhost last published it (bridge::OPT_*); 0 (off) before the first publish.
-fn option(i: usize) -> i32 {
+/// A missing row means the host has not published yet or predates that option.
+fn menu_value(i: usize) -> Option<i32> {
     // SAFETY: home thread only, see `MenuSlot`; no `&mut` to MENU is live across this call.
-    unsafe { &*MENU.0.get() }.values().get(i).copied().unwrap_or(0)
+    unsafe { &*MENU.0.get() }.values().get(i).copied()
+}
+
+fn option(i: usize) -> i32 {
+    menu_value(i).unwrap_or(0)
 }
 
 zrox::register!(register);
@@ -200,11 +208,12 @@ fn register(module: &mut Mod) {
     }
     peds::configure(module);
     model::configure(module);
+    boxer::configure(module);
     spots::configure(module);
     war::configure(module);
     module.on_unload(|game| {
         war::unload(game);
-        gear::unload();
+        gear::unload(game);
         spots::unload(game);
         // Nothing of ours outlives the mod: the game's sound back to the camera, the drone props gone.
         listener::set_player(None);
@@ -376,9 +385,12 @@ fn register(module: &mut Mod) {
             }
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
-            peds::update(game, if paused { None } else { reacting_drone() });
+            let reactions = menu_value(bridge::OPT_NPC_REACTIONS).map(|v| v == 1);
+            peds::update(game, if paused { None } else { reacting_drone() }, reactions);
             // Goggles on while a flight is on (take_off/fly_on), off once end_flight (or park) ends it.
-            gear::tick(game, flight().as_ref().is_some_and(|f| f.gear));
+            let pilot = flight().as_ref();
+            let tracking = pilot.and_then(|f| f.los).is_some_and(|v| !v.inspect);
+            gear::tick(game, pilot.is_some_and(|f| f.gear), paused, tracking);
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
             game_hud::update(game, (flight().is_some() || cinematic) && !paused);
             pad_block::set((flight().is_some() || cinematic) && !paused, settings_open);
@@ -460,7 +472,9 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, model: O
         seen: None,
         launch_floor: None,
         gear: option(bridge::OPT_PILOT_GEAR) == 1,
-        kind: model.as_ref().map_or(Airframe::Stock, |m| m.kind),
+        kind: Airframe::Stock,
+        render_kind: model.as_ref().map_or(Airframe::Stock, |m| m.kind),
+        retry_native_at: 0,
         candidate: Airframe::Stock,
         model,
         outside: false,
@@ -484,12 +498,10 @@ fn fly_on(game: &Game<'_>) -> Result<()> {
     }
     let yaw = game.gameplay_camera().rotation.yaw;
     let (camera, object) = start_camera(game, drone, yaw)?;
-    // The prop left where the drone was parked, or a new one there.
-    let model = parked_model().take().or_else(|| {
-        let r = b.rotation();
-        let rows = if r.iter().all(|v| v.is_finite()) { model::rows(r) } else { zrox_rt::math::basis(yaw) };
-        (b.drone_model() != 0).then(|| model::Model::spawn(drone, rows, Airframe::Stock)).flatten()
-    });
+    // Reuse a parked model. For a new one, wait for the flight's geometry
+    // instead of allocating a temporary stock prop and immediately deleting it.
+    let model = parked_model().take();
+    if model.is_none() && b.drone_model() != 0 { native_quad::request_types(); }
     let own = model.as_ref().map_or(0, |m| m.address());
     let ignore = player.as_ref().map(|p| p.entity());
     let (planes, water) = world::surroundings(game, drone, Vec3::ZERO, ignore.as_ref(), own, None);
@@ -545,7 +557,8 @@ fn take_off(game: &Game<'_>) -> Result<()> {
         if enabled && m.relaunch(game, centre, rows) { return Some(m); }
         m.remove();
         None
-    }).or_else(|| enabled.then(|| model::Model::spawn(centre, rows, Airframe::Stock)).flatten());
+    });
+    if enabled && model.is_none() { native_quad::request_types(); }
     zrox::log!(
         "larp-fpv: take-off at ({:.2}, {:.2}, {:.2}) heading {:.3}, camera {} object {object:#x}",
         spawn.x, spawn.y, spawn.z, yaw, camera.id()
@@ -641,19 +654,34 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
                 f.next_selection = now + 500;
                 let matches_preset = candidate.preset_key()
                     .is_none_or(|key| preset::selected().as_deref() == Some(key));
-                *probe_kind = if matches_preset { candidate } else { Airframe::Stock };
-                f.kind = if b.drone_model() != 0 && matches_preset && (candidate == f.kind || candidate == Airframe::Stock
-                    || native_quad::spin_ready(candidate, false)) {
-                    candidate
-                } else {
-                    Airframe::Stock
-                };
+                let confirmed = if matches_preset { candidate } else { Airframe::Stock };
+                if confirmed != f.kind {
+                    f.retry_native_at = 0;
+                    f.model_attempts = 0;
+                }
+                f.kind = confirmed;
+                *probe_kind = confirmed;
+                // A refusal to create a prop must never revoke LOS eligibility.
+                // Retry the native model independently of preset revalidation.
+                let render = if b.drone_model() != 0 && confirmed != Airframe::Stock
+                    && now >= f.retry_native_at
+                    && (confirmed == f.render_kind || native_quad::spin_ready(confirmed, false))
+                { confirmed } else { Airframe::Stock };
+                if render != f.render_kind {
+                    f.render_kind = render;
+                    f.model_attempts = 0;
+                    f.next_model_check = now;
+                }
             }
             if f.los.is_some() && !f.kind.supports_los(&p) {
+                zrox::log!("larp-fpv: leaving LOS after preset/geometry change, kind={:?}", f.kind);
                 toggle_view(game,f);
                 overlay::unsupported_los(game);
             }
-            if f.model.as_ref().is_some_and(|m| m.kind != f.kind) {
+            // Keep a usable stock fallback until its replacement exists.
+            // A different private frame, however, belongs to the old preset.
+            if f.model.as_ref().is_some_and(|m| b.drone_model() == 0
+                || (m.kind != Airframe::Stock && m.kind != f.render_kind)) {
                 if let Some(old) = f.model.take() { old.remove(); }
                 f.next_model_check = now;
                 f.model_attempts = 0;
@@ -675,22 +703,27 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     let fpv_view = !f.outside && game.cameras_rendering() && f.camera.is_rendering();
     // The prop's archetype may be missing at takeoff. Probe only on the game
     // thread, without creating a second entity while a drawable streams in.
-    if f.model.is_none() && !paused && b.drone_model() != 0 && b.idle()
+    if f.model.as_ref().is_none_or(|m| m.kind != f.render_kind)
+        && !paused && b.drone_model() != 0 && b.idle()
         && b.state() == bridge::STATE_FLYING && now >= f.next_model_check
         && rotation.iter().all(|v| v.is_finite())
     {
         f.model_attempts += 1;
         if f.model_attempts<=3 || f.model_attempts%10==0 {native_quad::report_types();}
-        f.next_model_check = now + if f.model_attempts<=6 {500} else {2000};
-        f.model = model::Model::spawn(drone, model::rows(rotation), f.kind);
-        if f.model.is_none() && f.kind != Airframe::Stock && f.model_attempts >= 3 {
-            // Avoid leaving an invisible drone if the factory rejects a private type.
-            f.kind = Airframe::Stock;
-            f.next_selection = now + 10000;
-            f.model = model::Model::spawn(drone, model::rows(rotation), Airframe::Stock);
-        }
-        if f.model.is_some() {
+        f.next_model_check = now + if f.model_attempts <= 6 || f.outside { 500 } else { 1500 };
+        if let Some(next) = model::Model::spawn(drone, model::rows(rotation), f.render_kind) {
+            if let Some(old) = f.model.replace(next) { old.remove(); }
             zrox::log!("larp-fpv: drone model recovered after {} checks", f.model_attempts);
+            f.model_attempts = 0;
+        } else if f.model.is_none() && f.render_kind != Airframe::Stock && f.model_attempts % 10 == 3 {
+            // Prefer the correct quad on every retry. Only back off if the
+            // fallback actually exists, never when both creations failed.
+            if let Some(stock) = model::Model::spawn(drone, model::rows(rotation), Airframe::Stock) {
+                f.model = Some(stock);
+                f.render_kind = Airframe::Stock;
+                f.retry_native_at = now + 10000;
+                f.model_attempts = 0;
+            }
         }
     }
     if let Some(m) = f.model.as_mut() {
@@ -698,6 +731,7 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
         // rotation would write NaN rows into the live prop: skip this tick.
         if b.idle() && rotation.iter().all(|v| v.is_finite()) && !m.place_flight(game, drone, model::rows(rotation), fpv_view.then_some(f.camera), b, f.outside, paused) {
             f.model = None;
+            f.next_model_check = now;
             zrox::log!("larp-fpv: drone model: the game removed it; flying on without it");
         }
     }
@@ -866,6 +900,16 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>, confirmed
         }
         // Normal grid updates always use even sequence numbers.
         frame.grid = Some((-1, &cells, 16));
+    } else if flight().as_ref().is_some_and(|f| f.los.is_some() && f.model.is_none()
+        && f.model_attempts >= 3) && b.is_some_and(|b| b.drone_model() != 0) {
+        // Tracking is latched while the game is declining new props. Give the
+        // pilot a reason for the empty view and a way back to the flight.
+        cells.fill(b' ');
+        for (row, text) in [(12, "WAITING FOR DRONE MODEL"), (13, "TAP F1 FOR FPV")] {
+            let start = row * bridge::OSD_COLS + (bridge::OSD_COLS - text.len()) / 2;
+            cells[start..start + text.len()].copy_from_slice(text.as_bytes());
+        }
+        frame.grid = Some((-3, &cells, 16));
     } else if let (Some(b), Some(alt)) = (b, altitude) {
         let osd_off = b.flags() & bridge::FLAG_OSD_DISABLED != 0;
         match value(bridge::OPT_OSD) {

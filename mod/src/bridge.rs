@@ -177,6 +177,7 @@ pub const OPT_CONFIGURATOR: usize = 15;
 pub const OPT_PILOT_GEAR: usize = 17;
 /// War mode: the war drone only, and it explodes on vehicles and people (war.rs).
 pub const OPT_WAR_MODE: usize = 18;
+pub const OPT_NPC_REACTIONS: usize = 19;
 /// fpv_drone_flags: the pilot's OSD disable switch is on.
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
 /// fpv_drone_flags: libfpv hears the drone from the pilot (its "Hear the drone from" setting and

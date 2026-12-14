@@ -4,6 +4,14 @@
 
 [mod]
 
+# F4 > Fly > Pilot gear equips the radio and headset at takeoff or resume.
+# The two-handed hold fits the radio to the settled hands. 0 for goggles only.
+boxer_pose = 1
+# Leave wrist correction off for the measured grip.
+boxer_wrist_fit = 0
+# Use the custom FPV headset. 0 selects the original clothing goggles.
+boxer_visor = 1
+
 # Let glass see native 5-inch, Air65 II and Meteor75 Pro models in FPV. Support varies by scene.
 fpv_reflections = true
 # Optional inspection view for testing glass. Ctrl+F1 from FPV, tap F1 to return.
@@ -28,8 +36,8 @@ spots_style = "none"
 spots_sprite = "auto"
 
 # --- Pedestrians and the drone -------------------------------------------------------------
-# People turn to look at the drone, step away when it buzzes past, and get hurt when it hits
-# them. false switches all of it off.
+# Initial value for F4 > Fly > NPC reactions. Once changed in Fly, the saved
+# npc_reactions choice in larpfpv.ini takes priority, including after a restart.
 peds = true
 
 # People this close (metres) who can see the drone turn to look at it, at most once per

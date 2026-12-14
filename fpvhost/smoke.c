@@ -66,7 +66,7 @@ enum {
     MAGIC = 0x56504C46, VERSION = 14,
     CMD_SPAWN = 1, CMD_DESPAWN = 2,
     STATE_READY = 1, STATE_FLYING = 2,
-    O_RATES_INDEX = 6
+    O_RATES_INDEX = 6, O_NPC_REACTIONS_INDEX = 19
 };
 /* fpvhost.c's camera object offsets (CAM_*), in floats. */
 enum { RIGHT = 8, FORWARD = 12, UP = 16, POS = 20, FOV = 28 };
@@ -288,6 +288,11 @@ int main(void) {
     for (int i = 0; i < 1500 && b->state == 0; i++) Sleep(20);
     CHECK(b->state == STATE_READY, "state %ld after start, want %d (ready)\n", b->state, STATE_READY);
     printf("ready: %s\n", b->message);
+    CHECK(b->opt_count > O_NPC_REACTIONS_INDEX &&
+          strcmp(b->opt_labels[O_NPC_REACTIONS_INDEX], "NPC reactions") == 0 &&
+          b->opt_values[O_NPC_REACTIONS_INDEX] == 1 &&
+          strcmp(b->opt_texts[O_NPC_REACTIONS_INDEX], "On") == 0,
+          "NPC reactions did not start On in a fresh profile\n");
 
     /* The host applies overlay_key=F11 through libfpv after initialization. */
     static char json_buf[131072];
@@ -315,6 +320,14 @@ int main(void) {
     b->heading = 0.5f; b->ground = 30.0f;
     CHECK(request(CMD_SPAWN, 5000), "the take-off was not handled within 5 s\n");
     CHECK(b->state == STATE_FLYING, "state %ld after take-off, want %d (flying)\n", b->state, STATE_FLYING);
+    for (int on = 0; on <= 1; ++on) {
+        CHECK(opt_step(O_NPC_REACTIONS_INDEX, 1, 1000), "NPC reactions did not switch\n");
+        CHECK(b->state == STATE_FLYING && b->opt_values[O_NPC_REACTIONS_INDEX] == on &&
+              !strcmp(b->opt_texts[O_NPC_REACTIONS_INDEX], on ? "On" : "Off"),
+              "NPC reactions did not update in flight (want %d)\n", on);
+        CHECK(GetPrivateProfileIntW(L"settings", L"npc_reactions", 9, ini_path) == (UINT)on,
+              "NPC reactions did not save %d\n", on);
+    }
     b->camera = (int64_t)(uintptr_t)cam;
 
     Sleep(1000);

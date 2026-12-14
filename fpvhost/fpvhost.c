@@ -30,7 +30,7 @@
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 14u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.11.0"
+#define FPVHOST_VERSION "0.12.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -825,7 +825,8 @@ static void start_audio(void) {
  * ------------------------------------------------------------------------------------------- */
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
-    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_WAR_MODE, O_COUNT
+    O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_WAR_MODE,
+    O_NPC_REACTIONS, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -855,12 +856,14 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"physics", "Physics", 5, 0}, /* Classic: libfpv's own model */
     {L"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
     {L"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
+    {L"npc_reactions", "NPC reactions", 2, 1},
 };
 
 static int g_opt[O_COUNT];
 static uint32_t g_pending;      /* options waiting to be applied (bit per O_*) */
 static ULONGLONG g_pending_at;
 static wchar_t g_ini[MAX_PATH * 2];
+static int g_reactions_changed; /* preserve the TOML default until the pilot chooses */
 static wchar_t g_custom_rates[MAX_PATH * 2];
 static int g_overlay_key;       /* optional larpfpv.ini overlay_key (fpv_key, 0 = unset) */
 static char g_active_preset[128];
@@ -1009,6 +1012,7 @@ static void opt_text(int i, char *out, size_t n) {
     case O_CONFIGURATOR: snprintf(out, n, "%s", g_bridge.configurator[0] ? g_bridge.configurator : "off"); break;
     case O_PHYSICS: snprintf(out, n, "%s", PHYSICS_NAMES[v]); break;
     case O_PILOT_GEAR:
+    case O_NPC_REACTIONS:
     case O_WAR_MODE: snprintf(out, n, "%s", v ? "On" : "Off"); break;
     default: out[0] = 0;
     }
@@ -1356,6 +1360,7 @@ static void apply_option(int i, int changed) {
 
 static void save_settings(void) {
     for (int i = 0; i < O_COUNT; i++) {
+        if (i == O_NPC_REACTIONS && !g_reactions_changed) continue;
         if (i == O_CONFIGURATOR || (i == O_RATES && (g_pending & (1u << O_RATES)))) continue;
         wchar_t text[128];
         if (i == O_PRESET) {
@@ -1374,10 +1379,26 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"settings", L"drone_model", model, g_ini);
 }
 
+/* Existing installations can have [mod] peds = false. Read this one simple
+ * key beside the mod as the initial Fly value. A saved choice wins. */
+static int reactions_default(void) {
+    wchar_t path[MAX_PATH * 2 + 32], value[32];
+    wcscpy(path, g_ini);
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash) return OPTS[O_NPC_REACTIONS].def;
+    wcscpy(slash + 1, L"mods\\larp_fpv.toml");
+    GetPrivateProfileStringW(L"mod", L"peds", L"", value, 32, path);
+    value[wcscspn(value, L" \t#;")] = 0;
+    return _wcsicmp(value, L"false") && _wcsicmp(value, L"off") &&
+           _wcsicmp(value, L"no") && wcscmp(value, L"0");
+}
+
 static void load_settings(void) {
+    g_reactions_changed = 0;
     for (int i = 0; i < O_COUNT; i++) {
-        int v = (int)GetPrivateProfileIntW(L"settings", OPTS[i].key, OPTS[i].def, g_ini);
-        if (v < 0 || v >= opt_count(i)) v = OPTS[i].def;
+        int def = i == O_NPC_REACTIONS ? reactions_default() : OPTS[i].def;
+        int v = (int)GetPrivateProfileIntW(L"settings", OPTS[i].key, def, g_ini);
+        if (v < 0 || v >= opt_count(i)) v = def;
         g_opt[i] = v;
     }
     g_saved_rates = g_opt[O_RATES];
@@ -1734,6 +1755,7 @@ static void change_option(int i, int delta) {
     if (delta == 0) delta = 1;
     int n = opt_count(i);
     g_opt[i] = ((g_opt[i] + delta) % n + n) % n;
+    if (i == O_NPC_REACTIONS) g_reactions_changed = 1;
     char text[64];
     opt_text(i, text, sizeof text);
     logf_("option %s: %s", OPTS[i].label, text);
@@ -2174,7 +2196,8 @@ static int read_lib_setting(const char *key, char *value, size_t size) {
  * where you hear from); ours are only the ones it lacks. */
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
-           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR || i == O_WAR_MODE;
+           i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR || i == O_WAR_MODE ||
+           i == O_NPC_REACTIONS;
 }
 
 /* A plane on a thing moving 10 m/s along x, probed 50 ms ago: its disc and pose must be 0.5 m on.

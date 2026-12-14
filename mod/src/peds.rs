@@ -142,6 +142,7 @@ struct Person {
     slot: u32,
     seen: u64,
     next_look: u64,
+    looking: Option<(Task, u64)>,
     next_walk: u64,
     next_hit: u64,
     /// The step-away task and when it is called off.
@@ -269,11 +270,50 @@ pub fn configure(module: &mut Mod) {
     state().tuning = t;
 }
 
+/// Drop the mod's pending reactions once, on the transition to Off. A task
+/// token identifies a kind of task on a handle, so check the live pedestrian
+/// and the turn's original deadline before attempting to stop it.
+fn release_reactions(game: &Game<'_>, s: &mut State, now: u64) {
+    if !s.people.is_empty() {
+        let peds = game.peds();
+        for person in s.people.drain(..) {
+            let Some(p) = peds.iter().find(|p| p.address() == person.address && p.slot() == person.slot) else {
+                continue;
+            };
+            let turn = person.looking.filter(|&(_, until)| now < until);
+            for (task, _) in [person.walking, turn].into_iter().flatten() {
+                if p.handle().ok() == Some(task.ped_handle()) && task.status(game).is_active() {
+                    task.cancel(game);
+                }
+            }
+            if person.restore_ragdoll.is_some() {
+                let _ = p.set_can_ragdoll(true);
+            }
+        }
+    }
+    // Do not sweep from a position recorded before reactions were disabled.
+    s.last = None;
+    s.alarm = None;
+    s.looks = 0;
+    s.next_summary = 0;
+    s.next_quad_check = 0;
+}
+
 /// Each tick. `drone`: its position and velocity while it flies (None while there is no flight,
 /// it is parked, the game is paused or the drone waits for the world to load): then nobody
 /// reacts, and what people were told to do is called off in time as usual.
-pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
+pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bool>) {
     let s = state();
+    if let Some(on) = reactions.filter(|&on| on != s.tuning.enabled) {
+        s.tuning.enabled = on;
+        if !on {
+            release_reactions(game, s, game.now_ms());
+        }
+        zrox::log!("larp-fpv: NPC reactions {}", if on { "on" } else { "off" });
+    }
+    if !s.tuning.enabled {
+        return;
+    }
     let now = game.now_ms();
     s.route_probes = ROUTE_PROBES_PER_TICK;
     // Read live geometry every tick. Preset names and weights can lag behind a menu change.
@@ -294,9 +334,6 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
         s.last = None;
         return;
     };
-    if !s.tuning.enabled {
-        return;
-    }
     if now >= s.next_quad_check {
         s.next_quad_check = now + QUAD_CHECK_MS;
         let stamp = preset::stamp();
@@ -347,6 +384,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                     slot: e.slot(),
                     seen: now,
                     next_look: 0,
+                    looking: None,
                     next_walk: 0,
                     next_hit: 0,
                     walking: None,
@@ -478,8 +516,11 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>) {
                 .is_some_and(|hit| hit.position.distance(head) < to_drone.length() - 0.3);
             // Unseen: try again in a moment.
             s.people[i].next_look = now + if blocked { 1000 } else { t.look_cooldown_ms };
-            if !blocked && p.turn_to(heading_of(to_drone), Some(2500)).is_ok() {
-                s.looks += 1;
+            if !blocked {
+                if let Ok(task) = p.turn_to(heading_of(to_drone), Some(2500)) {
+                    s.people[i].looking = Some((task, now + 2500));
+                    s.looks += 1;
+                }
             }
         }
     }
@@ -773,7 +814,7 @@ fn request_ragdoll(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
 }
 
 /// Whether the person is limp now; None if the command is not the expected one.
-fn is_ragdoll(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+pub(crate) fn is_ragdoll(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
     if !checked(game, IS_RAGDOLL) {
         return None;
     }

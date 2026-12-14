@@ -51,7 +51,7 @@ fn pose(player: Vec3, drone: Vec3) -> Option<(Vec3, Vec3)> {
 #[derive(Clone, Copy)]
 pub struct Tracking {
     cam: Camera,
-    inspect: bool,
+    pub(super) inspect: bool,
 }
 
 // Look past one side of the actual drone at the pane. Keep the horizon level so the

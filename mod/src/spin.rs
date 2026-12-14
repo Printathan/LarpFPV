@@ -23,6 +23,7 @@ impl Part {
         let hash = crate::spin_files::FILES[kind.base()? + [0, 1, 2, 2, 1][idx]].1;
         let obj = engine::create_object(hash, at, 0.0);
         if obj == 0 {
+            crate::native_quad::report_refusal("rotor assembly", hash, true, obj);
             return None;
         }
         let slot = Pool::Objects.slot_of(obj)?;
