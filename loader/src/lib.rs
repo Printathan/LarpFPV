@@ -140,8 +140,8 @@ fn run() -> Result<(), String> {
     log!("linked and hooked after {} ms", t0.elapsed().as_millis());
     // Already on the loader worker thread. Never delay the initial game hook.
     match quad_cache::directory().and_then(|dir|quad_cache::prepare(&game,&dir)){
-        Ok(state)=>log!("five-inch model: {state}"),
-        Err(e)=>log!("five-inch model unavailable: {e}"),
+        Ok(state)=>log!("native quad models: {state}"),
+        Err(e)=>log!("native quad models unavailable: {e}"),
     }
     Ok(())
 }

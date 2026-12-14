@@ -1,8 +1,19 @@
 LarpFPV v{VERSION} - Native Quad & LOS Overhaul for Vodka and Larp
 
-Choose Freestyler 5", 270 Supra or PropEater in F4 for the game-rendered
-quad with animated props. Hold F1 to track it from the pilot's viewpoint.
+Choose Freestyler 5", 270 Supra, PropEater, Air65 II Freestyle or Meteor75 Pro
+in F4 for a game-rendered quad with animated props. Hold F1 to track it
+from the pilot's viewpoint.
 Release to keep tracking and tap F1 to return to FPV.
+
+Land and disarm before switching between Air65 II and Meteor75 Pro in F4.
+Both should stay on the same surface when you switch back and forth.
+
+FPV reflections are on by default for these quads where the glass supports
+them. To turn them off, set fpv_reflections = false in
+mods\LarpFPV\mods\larp_fpv.toml and restart the game.
+The inspection camera starts off. To use it, leave reflections on, set
+fpv_reflection_test = true in the same file and restart. Hold Ctrl and tap
+F1 in FPV to inspect the model. Tap F1 to return.
 
 Choose Video > Analog in F4 for the DVR picture. Analog signal loss controls
 breakup separately. F1 and Digital bypass the receiver.
@@ -102,6 +113,11 @@ FPV SPOTS
   seconds. The spots aren't listed in the map legend; pick Drone Races there to hide most
   other markers and see your spots easily. spots = false in larp_fpv.toml hides them.
 
+WIND
+  Wind simulation starts off on new installs and upgrades from v0.11.0 or
+  earlier. Use F4 > Fly > Wind to enable it or adjust its strength. The switch is saved
+  in this installation's larpfpv.ini. Wind noise volume only changes sound.
+
 PROPS IN VIEW
   The camera shows the drone's own props, spinning at each motor's speed. On by default;
   F4 > Fly > Props in view switches it. If you turned props off in an earlier version, that
@@ -134,9 +150,11 @@ PILOT GEAR
   A change applies from the next take-off (or when a parked drone flies on).
 
 OUTSIDE VIEW
-  Hold F1 for 0.6 seconds on a 5" quad to track it from the pilot's viewpoint.
+  Hold F1 for 0.6 seconds to track a 5" quad, Air65 II Freestyle or Meteor75 Pro
+  from the pilot's viewpoint.
   Release F1 to stay there. Tap F1 to return to FPV. Other quads keep tap F1.
-  On first launch the loader reads the local 1.0.2.1 installation to build a 5" model
+  The Air65 II Freestyle and Meteor75 Pro each have a ducted model with animated props.
+  On first launch the loader reads the local 1.0.2.1 installation to build a model
   cache under %LOCALAPPDATA%\Printathan\QuadCache. Keep these files private.
   The game and translator stay unchanged. Close the game before clearing the cache.
 
@@ -170,7 +188,7 @@ MOVING VEHICLES AND PEOPLE
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
-  You can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-v1.
+  You can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-v2.
 
 Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
 shared with other libfpv games in %APPDATA%\libfpv.

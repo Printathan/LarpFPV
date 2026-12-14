@@ -1,4 +1,4 @@
-//! Private 5-inch add-ons only. No replacement of the stock drone or other resources.
+//! Private quad add-ons only. No replacement of the stock drone or other resources.
 use zrox_rt::{engine::rd, sys};
 type Status = Result<u32, &'static str>;
 #[repr(C)]
@@ -166,7 +166,8 @@ fn spin_register() -> Status {
     Ok(pack)
 }
 
-pub fn spin_ready(report: bool) -> bool {
+pub fn spin_ready(kind: crate::airframe::Airframe, report: bool) -> bool {
+    let Some(base) = kind.base() else { return false; };
     let mut id = SPIN.load(Ordering::Relaxed);
     if id == u32::MAX {
         SPIN.store(UNAVAILABLE, Ordering::Relaxed);
@@ -192,11 +193,11 @@ pub fn spin_ready(report: bool) -> bool {
     }
     let loaded = engine::streaming_object_loaded(id);
     let ready = loaded
-        && crate::spin_files::FILES[..4]
+        && crate::spin_files::FILES[base..base + 4]
             .iter()
             .all(|f| engine::lookup_model(f.1).is_some());
     if report {
-        zrox::log!("native spin: pack loaded={loaded} definitions ready={ready}");
+        zrox::log!("native spin: {kind:?} pack loaded={loaded} definitions ready={ready}");
     }
     ready
 }

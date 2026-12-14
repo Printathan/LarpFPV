@@ -1,0 +1,139 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index b7cc5a1..ed8c733 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -1016,6 +1016,9 @@ typedef struct fpv_wind {
+ } fpv_wind;
+ 
+ FPV_API void fpv_wind_defaults(fpv_wind *wind);
++/* Use a host's Wind checkbox preference for this session. Call after init.
++ * The overlay calls save on a change. NULL restores the shared preference. */
++FPV_API void fpv_wind_use_host_switch(int enabled, void (*save)(int));
+ /* Sets the weather's wind. Cheap: call it every frame as the weather
+  * changes. NULL = still air (the default). */
+ FPV_API fpv_result fpv_wind_set(const fpv_wind *wind);
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+index 9567f51..92ba632 100644
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -404,6 +404,10 @@ fpv_result resetEverything() {
+     // the overlay must stay reachable with the key the game chose
+     int toggleKey = L.settings.overlayToggleKey;
+     L.settings = Settings{};
++    if (L.saveHostWind && L.hostWindEnabled) {
++        L.hostWindEnabled = false;
++        L.saveHostWind(0);
++    }
+     L.settings.overlayToggleKey = toggleKey;
+     for (const ControlDesc &c : L.input.controls()) L.input.setControlKey(c.name, -1);  // the game's keys again
+     L.input.setKeyboardHover(L.settings.keyboardHover);
+@@ -732,6 +736,7 @@ FPV_API void fpv_global_terminate(void) {
+     L.droneExists = false;
+     L.drone.magic = 0;
+     saveSettings();
++    L.saveHostWind = nullptr;
+     L.initialized = false;
+     FPV_LOGI("libfpv terminated (Betaflight state kept for a later fpv_global_init)");
+     logStopThread();  // the simulation's last lines, and no log thread left running
+@@ -1332,6 +1337,13 @@ FPV_API void fpv_wind_defaults(fpv_wind *wind) {
+     wind->turbulence = -1.0f;
+ }
+ 
++FPV_API void fpv_wind_use_host_switch(int enabled, void (*save)(int)) {
++    Lib &L = lib();
++    std::lock_guard<std::recursive_mutex> lock(L.mutex);
++    L.hostWindEnabled = enabled != 0;
++    L.saveHostWind = save;
++}
++
+ FPV_API fpv_result fpv_wind_set(const fpv_wind *wind) {
+     REQUIRE_INIT();
+     if (!wind) {
+@@ -1379,7 +1391,7 @@ FPV_API fpv_result fpv_wind_add_blast(const float position[3], float radius) {
+     Vec3 p = L.conv.posToInternal({position[0], position[1], position[2]});
+     float r = L.conv.lenToInternal(radius);
+     if (!finite(p) || !(r > 0) || !std::isfinite(r)) return setError(FPV_ERROR_INVALID_ARGUMENT, "invalid blast");
+-    if (L.settings.windEnabled) L.server->addBlast(p, r);
++    if (L.windEnabled()) L.server->addBlast(p, r);
+     return FPV_OK;
+ }
+ 
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+index cc96595..7f45172 100644
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -370,7 +370,7 @@ static bool worldRay(double simTime, Vec3 o, Vec3 d, float maxDist, float &t, Ve
+ // the next simulation steps.
+ static void refreshWind(const FlightSnapshot &s, float frameDt) {
+     Lib &L = lib();
+-    if (!L.settings.windEnabled || !s.active) {
++    if (!L.windEnabled() || !s.active) {
+         L.windProbe.reset();
+         L.server->setWind({});
+         return;
+diff --git a/src/client/lib.h b/src/client/lib.h
+index 8c67d3d..bee6dce 100644
+--- a/src/client/lib.h
++++ b/src/client/lib.h
+@@ -177,6 +177,10 @@ struct Lib {
+     // wind from the game (fpv_wind_*), internal units; probed and handed to
+     // the simulation in fpv_drone_tick
+     bool windSet = false;
++    // A host may own the switch. Leave Settings intact for other games.
++    bool hostWindEnabled = false;
++    void (*saveHostWind)(int) = nullptr;
++    bool &windEnabled() { return saveHostWind ? hostWindEnabled : settings.windEnabled; }
+     WindAmbient windAmbient;
+     std::vector<WindSource> windSources;
+     WindProbe windProbe;
+diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
+index ae3c2b8..bf72e20 100644
+--- a/src/client/overlay/overlay.cpp
++++ b/src/client/overlay/overlay.cpp
+@@ -544,15 +544,20 @@ void Overlay::pilotSection() {
+ void Overlay::windSection() {
+     Lib &L = lib();
+     sectionTitle("Wind");
+-    bool changed = ui::checkbox("Wind", &L.settings.windEnabled);
++    bool &enabled = L.windEnabled();
++    bool changed = ui::checkbox("Wind", &enabled);
++    if (changed && L.saveHostWind) {
++        L.saveHostWind(enabled);
++        changed = false;
++    }
+     ImGui::SameLine();
+-    ImGui::BeginDisabled(!L.settings.windEnabled);
++    ImGui::BeginDisabled(!enabled);
+     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+     ui::sliderFloat("Weather wind strength", &L.settings.windStrength, 0, 2, "%.2fx");
+     changed |= ImGui::IsItemDeactivatedAfterEdit();
+     ImGui::EndDisabled();
+     if (changed) saveSettings();
+-    if (!L.settings.windEnabled) {
++    if (!enabled) {
+         ImGui::TextDisabled("Off: the air is still, whatever the game's weather.");
+         return;
+     }
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index eed2fc4..0222c22 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -2534,6 +2534,18 @@ void testWindShelter() {
+     s.spawn(p);
+     s.run(1.0f);
+     windAtDrone(s, h, 1.0f, open, peak, &openAlong, back);
++    // A host can opt out despite a shared profile with wind on. The weather
++    // must remain available when the pilot switches it back on.
++    auto save = [](int) {};
++    fpv_wind_use_host_switch(0, save);
++    s.run(0.2f);
++    float localOff, localOn;
++    windAtDrone(s, h, 0.3f, localOff, peak);
++    fpv_wind_use_host_switch(1, save);
++    s.run(0.2f);
++    windAtDrone(s, h, 0.3f, localOn, peak);
++    CHECK(localOff < 0.01f && localOn > 1.5f, "host wind off %.2f then on %.2f m/s", localOff, localOn);
++    fpv_wind_use_host_switch(0, nullptr);
+     s.destroy();
+     h.pos(0, 0, 30, p);  // 10 m behind the wall
+     s.spawn(p);

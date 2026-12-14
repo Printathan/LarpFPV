@@ -4,8 +4,11 @@
 
 [mod]
 
-# Experimental five-inch reflection prop. Window reflections are unconfirmed.
-fpv_reflections = false
+# Let glass see native 5-inch, Air65 II and Meteor75 Pro models in FPV. Support varies by scene.
+fpv_reflections = true
+# Optional inspection view for testing glass. Ctrl+F1 from FPV, tap F1 to return.
+# Requires fpv_reflections. The two native whoops get a closer view. Hold F1 for pilot tracking with or without reflections.
+fpv_reflection_test = false
 
 # --- FPV spots on the map -----------------------------------------------------------------
 # Good places to fly, as named markers on the game's map. They are kept in spots.txt in the

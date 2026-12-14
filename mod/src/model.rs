@@ -2,14 +2,26 @@
 //! the world has a drone in it. Created with a direct OBJECT_CREATE_AT although the model never
 //! reports loaded (its drawable arrives about a second later), turned each tick
 //! by writing the matrix rows and moved with the position setter. In FPV the lens normally sits inside the model.
-//! For five-inch frames, move the drawable clear of the lens so glass can still see it.
+//! Move supported native frames clear of the lens so glass can still see them.
 
+use crate::airframe::Airframe;
 use zrox::{Game, ScriptHandle, Vec3};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-static REFLECTIONS: AtomicBool = AtomicBool::new(false);
+const DEFAULT_REFLECTIONS: bool = true;
+static REFLECTIONS: AtomicBool = AtomicBool::new(DEFAULT_REFLECTIONS);
+static INSPECT: AtomicBool = AtomicBool::new(false);
 pub fn configure(module: &mut zrox::Mod) {
-    REFLECTIONS.store(module.setting_bool("fpv_reflections").unwrap_or(false), Ordering::Relaxed);
+    let enabled = module.setting_bool("fpv_reflections").unwrap_or(DEFAULT_REFLECTIONS);
+    REFLECTIONS.store(enabled, Ordering::Relaxed);
+    let inspect = enabled && module.setting_bool("fpv_reflection_test").unwrap_or(false);
+    INSPECT.store(inspect, Ordering::Relaxed);
+    if enabled {
+        zrox::log!("glass: native five-inch and whoop reflections requested, inspection={inspect}");
+    }
+}
+pub fn inspection_enabled() -> bool {
+    INSPECT.load(Ordering::Relaxed)
 }
 use zrox_rt::engine::{self, rd, wr, Pool};
 use zrox_rt::layout::game as g;
@@ -17,18 +29,22 @@ use zrox_rt::layout::game as g;
 /// prop_am_ld_bj_drone_dzy_01a: about 29 x 20 x 6 cm, its origin at the bottom of the body.
 pub const HASH: u64 = 0x755e_adb3_8914_2843;
 
+fn complete_hash(kind: Airframe) -> u64 {
+    kind.base().map_or(HASH, |base| crate::spin_files::FILES[base + 3].1)
+}
 
 include!("spin.rs");
 
 pub struct Model {
-    pub custom: bool,
+    pub kind: Airframe,
     spin: Spin,
     obj: usize,
     slot: u32,
     /// The alpha state last set (None: set it at the next place).
     hidden: Option<bool>,
     drawn: bool,
-    logged_reflection: bool,
+    glass_mode: &'static str,
+    glass_report: u64,
     drop_m: f32,
     samples: u8,
     last_gap: f32,
@@ -49,17 +65,17 @@ pub fn rows(q: [f32; 4]) -> [Vec3; 3] {
 
 impl Model {
     /// Creates the prop at the pose; None (logged) if the game has no such model or refuses.
-    pub fn spawn(at: Vec3, rows: [Vec3; 3], custom:bool) -> Option<Model> {
+    pub fn spawn(at: Vec3, rows: [Vec3; 3], kind: Airframe) -> Option<Model> {
         // As with the radio prop, the object factory is authoritative. The model
         // store may not have a streaming ID for a prop even if creation works.
-        let drop_m = if custom {0.047} else {0.085};
-        let hash=if custom {crate::spin_files::FILES[3].1} else {HASH};
+        let drop_m = kind.drop_m();
+        let hash = complete_hash(kind);
         let origin = at - rows[2] * drop_m;
         if !origin.is_finite() || !rows.iter().all(|v| v.is_finite()) { return None; }
         let known = engine::lookup_model(hash).is_some();
         let obj = engine::create_object(hash, origin, 0.0);
         let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
-            if !known && !custom {crate::native_quad::request_types();}
+            if !known && kind == Airframe::Stock {crate::native_quad::request_types();}
             zrox::log!("larp-fpv: drone model creation refused, lookup={known}, object={obj:#x}");
             return None;
         };
@@ -70,15 +86,15 @@ impl Model {
             unsafe { engine::delete_object(obj) };
             return None;
         }
-        zrox::log!("larp-fpv: drone model created, lookup={known}, slot={slot}");
+        zrox::log!("larp-fpv: drone model created, kind={kind:?}, lookup={known}, slot={slot}");
         // Apply the full attitude immediately, including on a resumed flight.
         unsafe { set_rows(obj, rows) };
-        Some(Model { custom, spin: Spin::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, drawn: false, logged_reflection: false })
+        Some(Model { kind, spin: Spin::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, drawn: false, glass_mode: "", glass_report: 0 })
     }
 
     // Reuse the straight-down contact. Do not follow changing terrain in flight.
     pub fn calibrate(&mut self, at: Vec3, up: Vec3, still: bool, planes: &[crate::bridge::Plane]) {
-        if self.samples == 6 || !self.custom { return; }
+        if self.samples == 6 || self.kind == Airframe::Stock { return; }
         let gap = planes.iter().find_map(|p| {
             let [x,y,z] = p.point;
             let h = at.z - z;
@@ -102,7 +118,7 @@ impl Model {
     }
 
     pub fn alive(&self) -> bool {
-        Pool::Objects.slot_of(self.obj) == Some(self.slot) && unsafe {engine::model_of(self.obj)} == if self.custom {crate::spin_files::FILES[3].1} else {HASH}
+        Pool::Objects.slot_of(self.obj) == Some(self.slot) && unsafe {engine::model_of(self.obj)} == complete_hash(self.kind)
     }
 
     /// The prop's address, to tell it apart in line probe hits.
@@ -110,48 +126,101 @@ impl Model {
         self.obj
     }
 
-    pub fn stop_spin(&mut self) { self.spin=Spin::default(); }
+    fn stop_spin(&mut self) { self.spin=Spin::default(); }
 
-    pub fn place_flight(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], fpv: bool, b: &crate::bridge::Bridge, outside:bool, paused:bool) -> bool {
-        if !self.alive(){return false;}
-        if outside && self.custom {
-            if let Some(p)=self.spin.sample(b.props(),game.now_ms()) {
-                let ready=self.spin.update(game, at-rows[2]*self.drop_m,rows,&p,paused);
-                let alive=self.place(game,at,rows,ready);
-                if ready && self.hidden!=Some(true) {self.stop_spin();}
+    fn reflective_whoop(&self) -> bool {
+        self.kind.preset_key().is_some() && REFLECTIONS.load(Ordering::Relaxed)
+    }
+
+    pub fn park(&mut self, game: &Game<'_>) {
+        if self.reflective_whoop() && self.alive() && self.spin.park(game) {
+            zrox::log!("native spin: {:?} parked frame and rotors", self.kind);
+        } else {
+            self.stop_spin();
+        }
+        self.set_hidden(game, false);
+    }
+
+    /// Held F2 starts a fresh simulation. Keep only the render objects. The
+    /// usual live geometry and preset check will replace a mismatched model.
+    pub fn relaunch(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3]) -> bool {
+        if !self.reflective_whoop() || !self.spin.parked { return false; }
+        self.drop_m = self.kind.drop_m();
+        self.samples = 0;
+        self.last_gap = 0.0;
+        self.glass_mode = "";
+        self.place(game, at, rows, true)
+    }
+
+    pub fn place_flight(
+        &mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], fpv: Option<zrox::Camera>,
+        b: &crate::bridge::Bridge, outside: bool, paused: bool,
+    ) -> bool {
+        if !self.alive() { return false; }
+        let glass = self.kind.base().is_some() && REFLECTIONS.load(Ordering::Relaxed);
+        if self.kind != Airframe::Stock && (outside || glass) {
+            let now = game.now_ms();
+            if let Some(p) = self.spin.sample(self.kind, b.props(), now) {
+                let setback = if outside {
+                    Some(0.0)
+                } else {
+                    fpv.and_then(|cam| cam.view().ok()).and_then(|view| {
+                        crate::reflection::setback(&p, rows, at, view.position, b.velocity(), self.drop_m)
+                    })
+                };
+                // Keep the parts together even when lens clearance requires temporarily
+                // hiding them. A quick reversal must not delete and recreate five objects.
+                let draw = setback.is_some();
+                let pos = at - rows[1] * setback.unwrap_or(0.0);
+                let origin = pos - rows[2] * self.drop_m;
+                let shown = self.spin.update(game, self.kind, origin, rows, &p, paused, draw);
+                let alive = self.place(game, pos, rows, !draw || shown);
+                if shown && self.hidden != Some(true) { self.stop_spin(); }
+                if alive && glass && inspection_enabled() {
+                    let mode = if outside { "outside" } else if !draw { "guarded" } else { "FPV" };
+                    self.check_glass(game, now, mode, origin, setback);
+                }
                 return alive;
             }
         }
-        if self.spin.parts[0].is_some(){self.stop_spin();}
-        if fpv && REFLECTIONS.load(Ordering::Relaxed) {
-            if let Some(p) = b.props().filter(|p| p.five_inch()) {
-                // Project the model's half-extents onto the optical axis in camera space.
-                // Keep its front behind the lens without increasing the world near clip.
-                let (x, y, z) = (p.axes[2], p.axes[5], p.axes[8]);
-                let forward = rows[0] * x + rows[1] * y + rows[2] * z;
-                let front = if self.custom {
-                    p.center[2] + 0.15*x.abs() + 0.15*y.abs() + 0.10*z.abs() - self.drop_m*z
-                } else {
-                    p.center[2] + 0.15*x.abs() + 0.11*y.abs() + 0.035*z.abs() + (0.03 - self.drop_m)*z
-                };
-                // The camera moves between game ticks. Allow some reverse travel, then
-                // hide instead of dragging the reflected model far from its real pose.
-                let v = b.velocity();
-                let closing = -(forward.x*v.x + forward.y*v.y + forward.z*v.z);
-                // Slide along the frame instead of pushing the model into the ground
-                // when the camera is tilted up. At steep tilt, leave it hidden.
-                let setback = (front + 0.025 + 0.05 * closing.max(0.0)).max(0.0) / y.max(0.25);
-                if forward.is_finite() && front.is_finite() && closing.is_finite()
-                    && (0.98..=1.02).contains(&forward.length()) && y >= 0.25 && setback <= 0.18 {
-                    if !self.logged_reflection {
-                        self.logged_reflection = true;
-                        zrox::log!("larp-fpv: FPV reflection prop requested, diameter {:.0} mm, setback {:.0} mm", p.radius*2000.0, setback*1000.0);
-                    }
-                    return self.place(game, at - rows[1] * setback, rows, false);
-                }
+        if !self.spin.parked && self.spin.parts[0].is_some() { self.stop_spin(); }
+        // During camera handoff a missing FPV camera does not mean the user
+        // selected the outside view. Keep the fallback clear of the lens too.
+        let alive = self.place(game, at, rows, fpv.is_some() || (self.kind != Airframe::Stock && !outside));
+        if alive && glass && inspection_enabled() {
+            self.check_glass(game, game.now_ms(), "no active geometry", at - rows[2] * self.drop_m, None);
+        }
+        alive
+    }
+
+    // Query the game after its alpha reset has had time to apply. A drawable with
+    // alpha 255 proves visibility was requested, not that a pane reflects it.
+    fn check_glass(
+        &mut self, game: &Game<'_>, now: u64, mode: &'static str, origin: Vec3, setback: Option<f32>,
+    ) {
+        if self.glass_mode != mode {
+            self.glass_mode = mode;
+            self.glass_report = now + 100;
+            zrox::log!("glass: {mode}, setback mm {:.0}, kind={:?}", setback.unwrap_or(0.0) * 1000.0, self.kind);
+        }
+        if now < self.glass_report { return; }
+        self.glass_report = now + 3000;
+        let alpha = |obj| {
+            // SAFETY: the caller checked our model and we check each part's slot below.
+            let handle = ScriptHandle(unsafe { engine::script_handle(obj) });
+            game.entity_from_handle(handle).ok().and_then(|e| e.alpha().ok())
+        };
+        let mut parts = [None; 5];
+        for (v, part) in parts.iter_mut().zip(self.spin.parts.iter()) {
+            if let Some(part) = part.as_ref().filter(|part| part.valid()) {
+                *v = alpha(part.obj);
             }
         }
-        self.place(game, at, rows, fpv)
+        let error = unsafe { engine::position(self.obj) }.distance(origin);
+        zrox::log!(
+            "glass: {mode}, setback {:.0}mm, error {:.1}mm, complete alpha {:?}, frame + rotors {:?}, ready {}",
+            setback.unwrap_or(0.0) * 1000.0, error * 1000.0, alpha(self.obj), parts, self.spin.shown
+        );
     }
 
     /// Moves and turns it to the pose, optionally hidden. False once the game

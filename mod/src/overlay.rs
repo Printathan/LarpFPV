@@ -9,6 +9,7 @@ use core::fmt::Write;
 
 use zrox::{Error, Game, Movie, MovieArg};
 
+use crate::airframe::Airframe;
 use crate::bridge::Props;
 use crate::menu::View;
 
@@ -23,7 +24,7 @@ pub struct Frame<'a> {
     pub digital: bool,
     pub wide: bool,
     /// Props in view: where the drone's props, motors and arms are, and how fast each spins.
-    pub props: Option<Props>,
+    pub props: Option<(Props, Airframe)>,
     /// The analog video look, with the link's noise 0..1.
     pub video: Option<f32>,
     /// The analog signal per line, from libfpv.
@@ -94,7 +95,7 @@ pub fn load(game: &Game<'_>) {
     }
 }
 
-pub fn require_five(game: &Game<'_>) {
+pub fn unsupported_los(game: &Game<'_>) {
     state().notice_until = game.now_ms().saturating_add(3200);
 }
 
@@ -195,7 +196,7 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
 
     // Props: where they are (rarely changes: the frame is rigid), and each one's rpm, which the
     // movie turns into spinning blades by itself every frame.
-    let geometry = f.props.as_ref().map(props_text);
+    let geometry = f.props.map(|(p, kind)| props_text(p, kind));
     if geometry != s.props {
         let r = movie.call(game, "root.fpv_props", &[MovieArg::Bool(geometry.is_some()), MovieArg::Str(geometry.as_deref().unwrap_or(""))]);
         zrox::log!("larp-fpv: props sent ({}): {r:?}", geometry.as_deref().unwrap_or("off"));
@@ -204,7 +205,7 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
             s.rpm = None;
         }
     }
-    if let Some(p) = &f.props {
+    if let Some((p, _)) = &f.props {
         // in steps of 20 rpm, so a hovering quad doesn't call the movie every tick for nothing
         let rpm = [0, 1, 2, 3].map(|m| (p.hubs[m * 4 + 3] / 20.0) as i32);
         if s.rpm != Some(rpm) {
@@ -263,8 +264,9 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
 }
 
 /// The props' geometry for the movie: tan, radius, blades, ducted, broken bits, then the drone's
-/// right, forward and up axes, the frame's centre and the four hubs, comma separated.
-fn props_text(p: &Props) -> String {
+/// right, forward and up axes, centre, hubs and an optional native guard section.
+fn props_text(mut p: Props, kind: Airframe) -> String {
+    let guards = kind.fpv_guards(&mut p);
     let mut t = format!("{:.5},{:.4},{},{},{}", p.tan, p.radius, p.blades, p.ducted as i32, p.broken);
     for v in p.axes {
         let _ = write!(t, ",{v:.4}");
@@ -275,6 +277,11 @@ fn props_text(p: &Props) -> String {
     for m in 0..4 {
         for k in 0..3 {
             let _ = write!(t, ",{:.4}", p.hubs[m * 4 + k]);
+        }
+    }
+    if let Some(section) = guards {
+        for v in section {
+            let _ = write!(t, ",{v:.5}");
         }
     }
     t

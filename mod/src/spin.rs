@@ -1,5 +1,5 @@
-// Child objects exist only for the outside camera. The complete private
-// drone remains available while the game streams these distinct drawables.
+// The outside camera and FPV reflections share one assembly. The
+// complete private drone remains available while individual pieces stream.
 use core::sync::atomic::AtomicUsize;
 static PARTS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
 pub fn spin_part(a: usize) -> bool {
@@ -12,14 +12,15 @@ struct Part {
     hash: u64,
     idx: usize,
     visible: Option<bool>,
+    drawable: bool,
 }
 impl Part {
     fn valid(&self) -> bool {
         Pool::Objects.slot_of(self.obj) == Some(self.slot)
             && unsafe { engine::model_of(self.obj) == self.hash }
     }
-    fn create(idx: usize, at: Vec3) -> Option<Self> {
-        let hash = crate::spin_files::FILES[[0, 1, 2, 2, 1][idx]].1;
+    fn create(kind: Airframe, idx: usize, at: Vec3) -> Option<Self> {
+        let hash = crate::spin_files::FILES[kind.base()? + [0, 1, 2, 2, 1][idx]].1;
         let obj = engine::create_object(hash, at, 0.0);
         if obj == 0 {
             return None;
@@ -36,6 +37,7 @@ impl Part {
             hash,
             idx,
             visible: None,
+            drawable: false,
         })
     }
     fn visible(&mut self, game: &Game<'_>, yes: bool) -> bool {
@@ -65,6 +67,7 @@ impl Drop for Part {
 #[derive(Default)]
 struct Spin {
     parts: [Option<Part>; 5],
+    parked: bool,
     angle: [f32; 4],
     last: u64,
     retry: u64,
@@ -93,13 +96,7 @@ fn phase_step(rpm: f32, dt: f32) -> f32 {
 fn motors(p: &crate::bridge::Props) -> Option<[usize; 4]> {
     let mut map = [4; 4];
     for i in 0..4 {
-        let h = &p.hubs[4 * i..4 * i + 4];
-        let proj = |a: usize| {
-            (0..3)
-                .map(|j| (h[j] - p.center[j]) * p.axes[a + j])
-                .sum::<f32>()
-        };
-        let (x, y) = (proj(0), proj(3));
+        let [x, y, _] = p.motor_offset(i);
         if !x.is_finite() || !y.is_finite() || x.abs() < 0.001 || y.abs() < 0.001 {
             return None;
         }
@@ -111,22 +108,39 @@ fn motors(p: &crate::bridge::Props) -> Option<[usize; 4]> {
     }
     Some(map)
 }
-fn hub(rows: [Vec3; 3], k: usize) -> Vec3 {
-    let h = 0.079549514;
+fn hub(kind: Airframe, rows: [Vec3; 3], k: usize) -> Vec3 {
+    let (h, z) = kind.hub();
     rows[0] * if k % 2 == 0 { -h } else { h }
         + rows[1] * if k < 2 { h } else { -h }
-        + rows[2] * 0.0303
+        + rows[2] * z
 }
 impl Spin {
+    // Keep the five streamed objects together across the F2 camera handoff.
+    // The complete quad is the only visible object while parked.
+    fn park(&mut self, game: &Game<'_>) -> bool {
+        for slot in &mut self.parts {
+            let Some(part) = slot.as_mut().filter(|p| p.drawable && p.valid()) else { return false };
+            if !part.visible(game, false) { return false; }
+        }
+        self.parked = true;
+        self.shown = false;
+        self.drift = 0;
+        self.sample_cache = None;
+        self.last = 0;
+        self.next_report = 0;
+        true
+    }
+
     // A racing bridge read can fail for one tick. Keep rotating the same
     // objects, using the live aircraft pose even during that short gap.
     fn sample(
         &mut self,
+        kind: Airframe,
         live: Option<crate::bridge::Props>,
         now: u64,
     ) -> Option<crate::bridge::Props> {
         match live {
-            Some(p) if !p.five_inch() => self.sample_cache = None,
+            Some(p) if Airframe::candidate(&p) != kind => self.sample_cache = None,
             Some(p) if motors(&p).is_some() => self.sample_cache = Some((p, now)),
             _ => {}
         }
@@ -136,6 +150,7 @@ impl Spin {
     }
     fn clear(&mut self, now: u64) {
         self.parts = Default::default();
+        self.parked = false;
         self.shown = false;
         self.drift = 0;
         self.retry = now + 2500;
@@ -143,12 +158,26 @@ impl Spin {
     fn update(
         &mut self,
         game: &Game<'_>,
+        kind: Airframe,
         origin: Vec3,
         rows: [Vec3; 3],
         p: &crate::bridge::Props,
         paused: bool,
+        draw: bool,
     ) -> bool {
         let now = game.now_ms();
+        if self.parked {
+            // A temporary gap in geometry or camera ownership can span several ticks.
+            if !draw || paused { return false; }
+            self.parked = false;
+            if !self.parts.iter().all(|p| p.as_ref().is_some_and(Part::valid)) {
+                zrox::log!("native spin: {kind:?} parked parts streamed out, using complete quad");
+                self.clear(now);
+                return false;
+            }
+            self.deadline = now + 6000;
+            zrox::log!("native spin: {kind:?} reusing frame and rotors after F2");
+        }
         let report = now >= self.next_report;
         if report {
             self.next_report = now + 5000;
@@ -167,20 +196,21 @@ impl Spin {
             return false;
         };
         if self.parts[0].is_none() {
-            if paused || now < self.retry {
+            if !draw || paused || now < self.retry {
                 return false;
             }
             self.retry = now + 250;
-            if !crate::native_quad::spin_ready(report) {
+            if !crate::native_quad::spin_ready(kind, report) {
                 return false;
             }
             for i in 0..5 {
                 self.parts[i] = Part::create(
+                    kind,
                     i,
                     if i == 0 {
                         origin
                     } else {
-                        origin + hub(rows, i - 1)
+                        origin + hub(kind, rows, i - 1)
                     },
                 );
                 if self.parts[i].is_none() {
@@ -225,7 +255,7 @@ impl Spin {
         }
         let mut ready = true;
         for i in 0..5 {
-            let Some(part) = self.parts[i].as_ref().filter(|o| o.valid()) else {
+            let Some(part) = self.parts[i].as_mut().filter(|o| o.valid()) else {
                 self.clear(now);
                 return false;
             };
@@ -239,7 +269,7 @@ impl Spin {
                 let (s, c) = libm::sincosf(*a + if k >= 2 { core::f32::consts::PI } else { 0.0 });
                 basis[0] = rows[0] * c + rows[1] * s;
                 basis[1] = rows[1] * c - rows[0] * s;
-                self.offsets[k] = hub(rows, k);
+                self.offsets[k] = hub(kind, rows, k);
                 at = origin + self.offsets[k];
             }
             unsafe {
@@ -262,7 +292,11 @@ impl Spin {
                     self.clear(now);
                     return false;
                 }
-                ready &= rd::<usize>(part.obj + g::ENTITY_DRAWABLE) != 0;
+                let drawable = rd::<usize>(part.obj + g::ENTITY_DRAWABLE) != 0;
+                // An alpha applied before streaming completed may not reach the new drawable.
+                if drawable && !part.drawable { part.visible = None; }
+                part.drawable = drawable;
+                ready &= drawable;
             }
         }
         if !ready && now >= self.deadline {
@@ -271,7 +305,7 @@ impl Spin {
             return false;
         }
         for i in 0..5 {
-            let show = ready && (i == 0 || p.broken & (1 << map[i - 1]) == 0);
+            let show = draw && ready && (i == 0 || p.broken & (1 << map[i - 1]) == 0);
             let Some(part) = self.parts[i].as_mut() else {
                 return false;
             };
@@ -280,7 +314,7 @@ impl Spin {
                 return false;
             }
         }
-        if ready && (!self.shown || report) {
+        if draw && ready && (!self.shown || report) {
             zrox::log!(
                 "native spin: visible, FL/FR/RL/RR rpm {:.0} {:.0} {:.0} {:.0}",
                 p.hubs[4 * map[0] + 3],
@@ -289,7 +323,7 @@ impl Spin {
                 p.hubs[4 * map[3] + 3]
             );
         }
-        self.shown = ready;
-        ready
+        self.shown = draw && ready;
+        self.shown
     }
 }

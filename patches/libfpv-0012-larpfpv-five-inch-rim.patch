@@ -1,0 +1,142 @@
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -107,7 +107,7 @@
+     // One ray of the host's; a hit inside a portal's opening goes on from
+     // the linked one, and what it finds there is brought back to this side
+     // (where it seems to be, seen through the opening).
+-    auto cast = [&](Vec3 from, float range, Vec3 d) {
++    auto cast = [&](Vec3 from, float range, Vec3 d, bool edgeTrack = false) {
+         d = normalize(d);
+         size_t freeAt = free.size();
+         free.push_back({from, d, range, -1});
+@@ -124,6 +124,13 @@
+             const fpv_raycast_hit &hit = hx.hit;
+             float t = cv.lenToInternal(hit.distance);
+             if (!(t >= 0) || t > left) return;
++            // An offset ray can start past a surface, particularly in a bank.
++            // The host clamps that distance to zero. Treating the ray origin
++            // as a wall would create a new contact in the middle of the slot.
++            if (edgeTrack && hop == 0 && t == 0) {
++                free.pop_back();
++                return;
++            }
+             Vec3 at = o + d * t;
+             // what it saw past a portal is no free space on this side
+             if (hop == 0) free[freeAt].len = t;
+@@ -188,6 +195,30 @@
+     // centre's planes back to where they are right.
+     {
+         const DronePreset &preset = currentPreset();
++        // A clear centre ray through a slot says nothing about the blade
++        // edges. Follow their tracks independently of the close-surface test.
++        if (fiveInchRim(preset) && length2(s.vel) > 0.01f) {
++            const Vec3 v = normalize(s.vel);
++            const Vec3 up = rotate(s.rot, {0, 1, 0});
++            Vec3 side = cross(up, v);
++            side = length2(side) > 0.0001f ? normalize(side) : rotate(s.rot, {1, 0, 0});
++            const Vec3 along = cross(side, up);
++            const float span = preset.collision.propRadius;
++            const float distance = std::min(4.0f, 0.25f + length(s.vel) * 0.085f);
++            auto sweep = [&](Vec3 offset) {
++                cast(s.pos + (offset - v * dot(offset, v)), distance, v, true);
++            };
++            // A level disc can slip into a horizontal slot the body cannot.
++            sweep(up * 0.0468f);
++            sweep(up * -0.0468f);
++            for (int i = 0; i < 4; ++i) {
++                const Vec3 hub = rotate(s.rot, contactHub(preset, i));
++                sweep(hub + side * span);
++                sweep(hub - side * span);
++                if (std::fabs(dot(v, up)) > 0.25f)
++                    sweep(hub + along * std::copysign(span, dot(hub, along)));
++            }
++        }
+         static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (api.cpp, t_lastError)
+         buildDroneShape(preset, shape);
+         float extent = 0;
+diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
+--- a/src/server/sim/flight.cpp
++++ b/src/server/sim/flight.cpp
+@@ -769,8 +769,7 @@
+ #endif
+     for (int i = 0; i < 4; i++) {
+         if (m_propDamage[i] >= 1.0f) continue;
+-        const Vec3 &lp = m_preset.physics.quadMotorPos[i];
+-        Vec3 hub = m_pos + rot * Vec3{lp.x, lp.y, lp.z};
++        Vec3 hub = m_pos + rot * contactHub(m_preset, i);
+         m_contacts.clear();
+         m_world->sphereContacts(hub, m_preset.collision.propRadius, m_simTime, m_contacts);
+         dropPortalHoleContacts(0);
+diff --git a/src/shared/world/drone_shape.cpp b/src/shared/world/drone_shape.cpp
+--- a/src/shared/world/drone_shape.cpp
++++ b/src/shared/world/drone_shape.cpp
+@@ -6,6 +6,17 @@
+ #include <cmath>
+
+ namespace fpv {
++
++Vec3 contactHub(const DronePreset &p, int motor) {
++    Vec3 h = p.physics.quadMotorPos[motor];
++    if (fiveInchRim(p)) {
++        // A narrower racing preset still displays the same external frame.
++        constexpr float arm = 0.079549514f;
++        h.x = std::copysign(std::max(std::fabs(h.x), arm), h.x);
++        h.z = std::copysign(std::max(std::fabs(h.z), arm), h.z);
++    }
++    return h;
++}
+
+ // A sphere at the centre of mass and one under each motor bell. Their
+ // bottoms are level, so the drone rests on five points and ground friction
+@@ -21,6 +32,13 @@
+     const CollisionSettings &c = p.collision;
+     const bool ducted = p.physics.ductThrustGain > 0;
+     out.push_back({{0, 0, 0}, c.bodyRadius, -1});
++    if (fiveInchRim(p) && c.bodyRadius > 0.011f) {
++        // Edge contacts for a horizontal slot. A plane cut at the centre
++        // may still touch the top or bottom. Keep both inside the existing
++        // body sphere so they do not change resting height.
++        const float offset = c.bodyRadius - 0.011f;
++        for (float y : {-offset, offset}) out.push_back({{0, y, 0}, 0.010f, -1, true});
++    }
+     for (int i = 0; i < 4; i++) {
+         const Vec3 &m = p.physics.quadMotorPos[i];
+         float bottom = -c.bodyRadius;  // level with the body's bottom
+@@ -42,10 +60,16 @@
+         out.push_back({{m.x, top - c.motorRadius, m.z}, c.motorRadius, i});
+         // the prop's tips: a quad landing tilted or tipping over touches
+         // down on them first, as far out as they reach (D38)
+-        float ring = c.propRadius - kRimSphereRadius;
+-        for (int k = 0; k < kPropTipSpheres; k++) {
+-            float a = 6.2831853f * k / kPropTipSpheres;
+-            out.push_back({{m.x + ring * std::cos(a), m.y, m.z + ring * std::sin(a)}, kRimSphereRadius, i, true});
++        // Keep the outer radius. Even on a 67.5 mm prop, adjacent centres
++        // are <=22 mm apart, so a wall cannot slip between the tip spheres.
++        const bool sweep = fiveInchRim(p);
++        const int count = sweep ? 16 : kPropTipSpheres;
++        const float tip = sweep ? 0.01125f : kRimSphereRadius;
++        const Vec3 h = contactHub(p, i);
++        float ring = c.propRadius - tip;
++        for (int k = 0; k < count; k++) {
++            float a = 6.2831853f * k / count;
++            out.push_back({{h.x + ring * std::cos(a), h.y, h.z + ring * std::sin(a)}, tip, i, true});
+         }
+     }
+     out.push_back({c.canopyOffset, c.canopyRadius, -1});
+diff --git a/src/shared/world/drone_shape.h b/src/shared/world/drone_shape.h
+--- a/src/shared/world/drone_shape.h
++++ b/src/shared/world/drone_shape.h
+@@ -26,6 +26,12 @@
+ constexpr float kRimSphereRadius = 0.004f;
+ constexpr int kRimSpheres = 8;
+ constexpr int kPropTipSpheres = 12;
++// An open five-inch prop on the shared 225 mm X frame. Only blade contacts
++// use this footprint; the motor positions for flight and landing stay stock.
++inline bool fiveInchRim(const DronePreset &p) {
++    return p.physics.ductThrustGain <= 0 && p.collision.propRadius >= 0.060f && p.collision.propRadius <= 0.0675f;
++}
++Vec3 contactHub(const DronePreset &p, int motor);
+ constexpr float kPropNutHeight = 0.006f;  // motor top above the prop disc
+ // A hit faster than this (relative normal speed, m/s) damages the video
+ // transmitter: the antenna bends, the connector cracks. 1/kVtxHitScale of

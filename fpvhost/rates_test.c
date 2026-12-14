@@ -53,12 +53,12 @@ int main(void) {
     REQUIRE(n && n < MAX_PATH - 48);
     swprintf(profile, MAX_PATH, L"%ls\\rates-test-%lu-%llu", cwd, GetCurrentProcessId(), GetTickCount64());
     REQUIRE(CreateDirectoryW(profile, NULL));
-    REQUIRE(WideCharToMultiByte(CP_UTF8, 0, profile, -1, g_data_dir, sizeof g_data_dir, NULL, NULL));
+    REQUIRE(WideCharToMultiByte(CP_UTF8, 0, profile, -1, g_bridge.data_dir, sizeof g_bridge.data_dir, NULL, NULL));
     swprintf(g_ini, MAX_PATH * 2, L"%ls\\larpfpv.ini", profile);
     swprintf(g_custom_rates, MAX_PATH * 2, L"%ls\\custom_rates.txt", profile);
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
-    cfg.data_dir = g_data_dir;
+    cfg.data_dir = g_bridge.data_dir;
     cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | FPV_INIT_NO_LENS_DISTORTION;
     REQUIRE(fpv_global_init(&cfg) == FPV_OK);
     REQUIRE(fpv_drone_create(NULL, &g_drone) == FPV_OK);

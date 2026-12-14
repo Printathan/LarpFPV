@@ -1,5 +1,5 @@
 //! A tap selects the gameplay camera. Holding F1 latches the pilot's tracking camera.
-use super::{bridge, camera_guard, Camera, Error, Flight, Game, Result, Vec3, HOLD_MS};
+use super::{bridge, camera_guard, Airframe, Camera, Error, Flight, Game, Result, Vec3, HOLD_MS};
 
 #[derive(Default)]
 pub struct Key {
@@ -48,18 +48,60 @@ fn pose(player: Vec3, drone: Vec3) -> Option<(Vec3, Vec3)> {
     Some((eye + dir * 0.12_f32.min(d * 0.2), dir))
 }
 
-pub fn enter(game: &Game<'_>, f: &mut Flight) -> Result<()> {
+#[derive(Clone, Copy)]
+pub struct Tracking {
+    cam: Camera,
+    inspect: bool,
+}
+
+// Look past one side of the actual drone at the pane. Keep the horizon level so the
+// direct and reflected silhouettes can be compared even with high FPV camera tilt.
+fn inspection_pose(drone: Vec3, nose: Vec3, kind: Airframe) -> Option<(Vec3, Vec3)> {
+    let flat = Vec3::new(nose.x, nose.y, 0.0);
+    let len = flat.length();
+    if !drone.is_finite() || !len.is_finite() || len < 0.25 {
+        return None;
+    }
+    let forward = flat * (1.0 / len);
+    let right = Vec3::new(forward.y, -forward.x, 0.0);
+    // A higher angle shows the open centres of the rings. Move the inspection
+    // camera closer for these small frames, keeping their world size intact.
+    let (scale, height, lower) = match kind {
+        Airframe::Air65 => (0.24, 0.095, 0.050),
+        Airframe::Meteor75 => (0.32, 0.125, 0.060),
+        _ => (1.0, 0.18, 0.0),
+    };
+    let eye = drone - forward * (0.74 * scale) + right * (0.55 * scale) + Vec3::UP * height;
+    let to = drone + forward * (0.58 * scale) - Vec3::UP * lower - eye;
+    Some((eye, to * (1.0 / to.length())))
+}
+
+fn inspection(game: &Game<'_>, drone: Vec3, rotation: [f32; 4], kind: Airframe) -> Result<(Vec3, Vec3)> {
+    let (eye, dir) = inspection_pose(drone, super::model::rows(rotation)[1], kind)
+        .ok_or(Error::Refused("inspection needs a level heading"))?;
+    // Don't place the camera on the other side of a building.
+    let probe = || game.raycast(drone, eye, zrox::query::Hits::MAP, None);
+    if probe().or_else(|_| probe())?.is_some() {
+        return Err(Error::Refused("inspection camera obstructed"));
+    }
+    Ok((eye, dir))
+}
+
+pub fn enter(game: &Game<'_>, f: &mut Flight, inspect: bool) -> Result<()> {
     if f.los.is_some() {
         return Ok(());
     }
     let b = bridge::get()?;
-    let (at, dir) =
-        pose(game.player()?.position()?, b.position()).ok_or(Error::Refused("no LOS target"))?;
+    let (at, dir) = if inspect {
+        inspection(game, b.position(), b.rotation(), f.kind)?
+    } else {
+        pose(game.player()?.position()?, b.position()).ok_or(Error::Refused("no LOS target"))?
+    };
     // Keep the host camera writes on the original FPV camera only.
     let cam = game.create_camera(at, zrox::camera::look_at(Vec3::ZERO, dir), 55.0)?;
     let far = f.camera.far_clip().unwrap_or(1000.0).max(500.0);
     if let Err(e) = cam
-        .set_clip(0.35, far)
+        .set_clip(if inspect { 0.02 } else { 0.35 }, far)
         .and_then(|_| game.render_cameras(&cam, 0))
     {
         cam.destroy();
@@ -68,24 +110,30 @@ pub fn enter(game: &Game<'_>, f: &mut Flight) -> Result<()> {
         }
         return Err(e);
     }
-    f.los = Some(cam);
+    f.los = Some(Tracking { cam, inspect });
     f.outside = true;
     f.next_model_check = game.now_ms();
     b.set_view(true);
     camera_guard::renew(game.now_ms() + HOLD_MS);
-    zrox::log!(
-        "larp-fpv: LOS tracking on, camera {}, pilot eye +0.70m, 55 deg vertical",
-        cam.id()
-    );
+    if inspect {
+        zrox::log!("glass: inspection camera {} on, native outside pose, kind={:?}", cam.id(), f.kind);
+    } else {
+        zrox::log!("larp-fpv: LOS tracking on, camera {}, pilot eye +0.70m, 55 deg vertical, kind={:?}", cam.id(), f.kind);
+    }
     Ok(())
 }
 
-pub fn follow(game: &Game<'_>, cam: Camera, drone: Vec3, now: u64) -> Result<Option<Vec3>> {
+pub fn follow(game: &Game<'_>, view: Tracking, drone: Vec3, rotation: [f32; 4], kind: Airframe, now: u64) -> Result<Option<Vec3>> {
+    let cam = view.cam;
     if !cam.exists() {
         return Err(Error::Refused("LOS camera gone"));
     }
     camera_guard::renew(now + HOLD_MS);
-    let Some((at, dir)) = pose(game.player()?.position()?, drone) else {
+    let (at, dir) = if view.inspect {
+        inspection(game, drone, rotation, kind)?
+    } else if let Some(p) = pose(game.player()?.position()?, drone) {
+        p
+    } else {
         return Ok(None);
     };
     cam.set_position(at)?;
@@ -93,11 +141,11 @@ pub fn follow(game: &Game<'_>, cam: Camera, drone: Vec3, now: u64) -> Result<Opt
     if !game.cameras_rendering() || !cam.is_rendering() {
         game.render_cameras(&cam, 0)?;
     }
-    Ok(Some(dir))
+    Ok((!view.inspect).then_some(dir))
 }
 
-pub fn destroy(camera: Option<Camera>) {
-    if let Some(c) = camera.filter(|c| c.exists()) {
+pub fn destroy(camera: Option<Tracking>) {
+    if let Some(c) = camera.map(|view| view.cam).filter(|c| c.exists()) {
         c.destroy();
     }
 }

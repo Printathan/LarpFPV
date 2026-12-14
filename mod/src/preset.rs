@@ -16,6 +16,11 @@ pub struct Quad {
     pub mass: f32,
 }
 
+/// Read just the file key for model selection, without walking all part files.
+pub fn selected() -> Option<String> {
+    value(&read(&alloc::format!(r"{}\settings.json", data_dir()?))?, "preset")
+}
+
 /// The quad libfpv would use now, or `None` if its files can't be read.
 pub fn current() -> Option<Quad> {
     let dir = data_dir()?;
@@ -40,12 +45,10 @@ pub fn stamp() -> Option<(u64, u64)> {
     sys::file_stamp(&WidePath::join(&[], &alloc::format!("{}\\settings.json", data_dir()?)))
 }
 
-/// libfpv's shared data folder: `LIBFPV_DATA_DIR`, else `%APPDATA%\libfpv`.
-fn data_dir() -> Option<String> {
-    if let Some(d) = zrox_rt::win32::env_var("LIBFPV_DATA_DIR").filter(|d| !d.trim().is_empty()) {
-        return Some(d.trim().trim_end_matches(['\\', '/']).to_string());
-    }
-    zrox_rt::win32::env_var("APPDATA").map(|a| alloc::format!("{}\\libfpv", a.trim_end_matches(['\\', '/'])))
+/// Use the same profile as the simulator for model selection, probes and mass.
+/// Guessing from APPDATA can silently select another quad when local_profile is enabled.
+fn data_dir() -> Option<&'static str> {
+    Some(crate::bridge::get().ok()?.data_dir()?.trim_end_matches(['\\', '/']))
 }
 
 fn read(path: &str) -> Option<String> {
