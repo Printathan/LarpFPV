@@ -93,6 +93,8 @@ since a gamepad's throttle stick springs back to the middle.
 - **Crashed upside down?** Press F3, use turtle mode, or hit B or Circle on a gamepad. If it then won't arm, flip your arm switch off
   and on.
 - **Parking** disarms the drone and leaves it where it lands. Throttle down and arm to fly on.
+- **Wind:** the drone flies in the game's wind, with gusts, more of it higher up and calmer air
+  close behind walls. Turn it off or change its strength in F4 > Fly > Wind.
 - **Pilot gear** (off by default): your character wears goggles and holds a radio while you fly. Turn
   it on in F4 > Fly > Pilot gear.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger

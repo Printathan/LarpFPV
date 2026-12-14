@@ -187,6 +187,16 @@ class Overlay extends Sprite {
 		return {x: (w - bw) / 2, y: 0.0, w: bw, h: h};
 	}
 
+	/** Betaflight's grid. Analog goggles set to 16:9 stretch the whole signal, characters included.
+		Digital goggles draw the characters themselves: over a 16:9 picture the 30 columns keep their
+		4:3 shape and sit in the middle, not stretched to a third wider. */
+	function gridBox():{x:Float, y:Float, w:Float, h:Float} {
+		var box = osdBox();
+		if (!digital) return box;
+		var gw = Math.min(box.w, box.h * 4 / 3);
+		return {x: box.x + (box.w - gw) / 2, y: box.y, w: gw, h: box.h};
+	}
+
 	public function fpv_notice(on:Bool):String {
 		notice.visible = on;
 		measure();
@@ -224,7 +234,7 @@ class Overlay extends Sprite {
 	// ---- Betaflight's OSD ----------------------------------------------------------------------
 
 	function layoutGrid() {
-		var box = osdBox();
+		var box = gridBox();
 		var cw = box.w / COLS, ch = box.h / rows;
 		for (i in 0...CELLS) {
 			var s = cells[i];
@@ -242,7 +252,7 @@ class Overlay extends Sprite {
 		g.clear();
 		var code = codes[i];
 		if (code == 0x20 || code == 0) return;
-		var box = osdBox();
+		var box = gridBox();
 		var px = box.w / COLS / 12, py = box.h / rows / 18;
 		var base = code * 54;
 		for (pass in 0...2) {

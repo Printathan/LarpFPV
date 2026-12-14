@@ -583,6 +583,22 @@ mod tests {
     }
 
     #[test]
+    fn wind_globals_match_their_sites() {
+        // The `[rip+disp32]` whose displacement is `at` bytes into `site`, in an instruction
+        // that ends `end` bytes into it.
+        let rip = |site: &Site, at: usize, end: usize| {
+            (site.rva as i64 + end as i64 + i32::from_le_bytes(site.bytes[at..at + 4].try_into().unwrap()) as i64) as u32
+        };
+        assert_eq!(rip(&game::WIND_VELOCITY, 2, 6), game::WIND_FLAGS);
+        assert_eq!(rip(&game::WIND_VELOCITY, 20, 24), game::WIND_SCRIPTED_SPEED);
+        assert_eq!(rip(&game::WIND_SCRIPTED_READ, 4, 8), game::WIND_SCRIPTED);
+        assert_eq!(game::WIND_SCRIPTED_READ.rva, game::WIND_VELOCITY.rva + 24);
+        assert_eq!(rip(&game::WIND_WEATHER_READ, 6, 10), game::WEATHER_AIR);
+        assert_eq!(disp_at(&game::WEATHER_WIND_READ, 11), game::WEATHER_AIR_WIND);
+        assert_eq!(disp_at(&game::WEATHER_GUST_READ, 5), game::WEATHER_AIR_GUST);
+    }
+
+    #[test]
     fn carry_limit_offsets_match_their_sites() {
         use game::inventory as inv;
         let reads = [&game::INV_CARRY_LIMIT1_READ, &game::INV_CARRY_LIMIT2_READ, &game::INV_CARRY_LIMIT3_READ];
