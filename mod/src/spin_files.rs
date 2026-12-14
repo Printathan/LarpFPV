@@ -1,10 +1,12 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-v2";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-boxer-v3";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
         .fold(2166136261u32, |v, &b| (v ^ b as u32).wrapping_mul(16777619))
 }
-pub const FILES: [(&str, u64, u32, usize, u32); 13] = [
+pub const BOXER_INDEX: usize = 12;
+pub const VISOR_INDEX: usize = BOXER_INDEX + 1;
+pub const FILES: [(&str, u64, u32, usize, u32); 15] = [
     (
         "lfpv5_frame.zdr",
         0x588dc89e607718f0,
@@ -90,10 +92,24 @@ pub const FILES: [(&str, u64, u32, usize, u32); 13] = [
         0x3e4ee03f,
     ),
     (
+        "lfpv_boxer.zdr",
+        0x3b90ee2cc5f74823,
+        0x6ac8895e,
+        948832,
+        0x805cc3ca,
+    ),
+    (
+        "lfpv_visor.zdr",
+        0xb0ce65a86d2adf93,
+        0xc79d5aff,
+        686688,
+        0xe2b40d26,
+    ),
+    (
         "lfpv_quads.ztyp",
         0x8160fd9bd1e3a7ef,
         0xf9e606c4,
         851984,
-        0x8e1c9872,
+        0xe12520a8,
     ),
 ];

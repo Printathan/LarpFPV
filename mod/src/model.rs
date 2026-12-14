@@ -76,7 +76,7 @@ impl Model {
         let obj = engine::create_object(hash, origin, 0.0);
         let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
             if !known && kind == Airframe::Stock {crate::native_quad::request_types();}
-            zrox::log!("larp-fpv: drone model creation refused, lookup={known}, object={obj:#x}");
+            crate::native_quad::report_refusal("drone", hash, known, obj);
             return None;
         };
         // SAFETY: the factory returned a live object in the object pool.
@@ -144,7 +144,9 @@ impl Model {
     /// Held F2 starts a fresh simulation. Keep only the render objects. The
     /// usual live geometry and preset check will replace a mismatched model.
     pub fn relaunch(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3]) -> bool {
-        if !self.reflective_whoop() || !self.spin.parked { return false; }
+        // The single complete whoop can also be the only object the game
+        // accepted. Reuse it even when none of the animated parts fit.
+        if !self.reflective_whoop() { return false; }
         self.drop_m = self.kind.drop_m();
         self.samples = 0;
         self.last_gap = 0.0;
@@ -267,6 +269,13 @@ impl Model {
             unsafe { engine::delete_object(self.obj) };
         }
     }
+}
+
+/// Apply a pose to a live mod-owned prop, as for the parts of a drone.
+/// The caller must verify object ownership and finite coordinates.
+pub(crate) unsafe fn place_prop(obj: usize, at: Vec3, basis: [Vec3; 3]) {
+    set_rows(obj, basis);
+    set_position(obj, at);
 }
 
 /// The entity's own SetPosition virtual (vtable +0x178); Z-ROX's wrapper only calls slots it knows,

@@ -1,4 +1,4 @@
-LarpFPV v{VERSION} - Native Quad & LOS Overhaul for Vodka and Larp
+LarpFPV v{VERSION} - Native whoops, pilot gear and reflections for Vodka and Larp
 
 Choose Freestyler 5", 270 Supra, PropEater, Air65 II Freestyle or Meteor75 Pro
 in F4 for a game-rendered quad with animated props. Hold F1 to track it
@@ -145,9 +145,15 @@ WAR MODE
   new drone. Turning it off gives you your own quad back.
 
 PILOT GEAR
-  F4 > Fly > Pilot gear: while you fly, your character wears VR-style goggles and holds a game
-  controller as a stand-in radio. Off by default. Parking puts the clothes back as they were.
-  A change applies from the next take-off (or when a parked drone flies on).
+  Enable F4 > Fly > Pilot gear before taking off or resuming a flight.
+  Jason and Lucia wear FPV goggles and hold a Boxer-style radio with both hands.
+  Parking removes the gear. This option starts off.
+
+NPC REACTIONS
+  F4 > Fly > NPC reactions works during flight. It starts on and remembers your choice.
+  With it off, pedestrians stop reacting to your drone and take no impact damage
+  from the mod. The drone still collides with them. Only unducted quads in the
+  five-inch class or larger can make pedestrians run when reactions are on.
 
 OUTSIDE VIEW
   Hold F1 for 0.6 seconds to track a 5" quad, Air65 II Freestyle or Meteor75 Pro
@@ -188,7 +194,7 @@ MOVING VEHICLES AND PEOPLE
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
-  You can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-v2.
+  With the game closed, you can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v3.
 
 Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
 shared with other libfpv games in %APPDATA%\libfpv.

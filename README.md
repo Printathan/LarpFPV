@@ -16,23 +16,14 @@ one and ride along.
 camera can stutter when the frame rate drops. From now on LarpFPV is tested mainly on Vodka; Larp still
 works but gets less thorough testing.
 
-## Contributor test build
+## What's new in v0.12.0
 
-This development build includes native Air65 II and Meteor75 Pro models, window reflections
-and revised gap checks. The [build steps](#building) use libfpv **v1.5.4** with patches through
-**0015**. Rebuild and install the loader, mod, `fpvhost.dll` and `libfpv.dll` together.
-The v0.11.0 release predates these changes.
+- **Air65 II Freestyle and Meteor75 Pro** have game-rendered models, spinning props and visible ducts. Hold F1 for 0.6 seconds to fly from the pilot’s viewpoint. Tap F1 to return to FPV.
+- **Window reflections** are on by default for both whoops and the supported 5″ quads. The clearance checks account for the frame and props when you fly through tight gaps.
+- **Pilot gear** gives Jason and Lucia FPV goggles and a two-handed radio grip. Enable it in **F4 → Fly** before takeoff or resume. You can also switch **NPC reactions** on or off mid-flight.
+- **Wind** is optional and starts off, including on upgrades. **Fly** also lets you paste Betaflight CLI rates.
 
-1. Land the Air65 II, disarm and switch to Meteor75 Pro in F4 without respawning. The new quad
-   should rest on the same surface. Switch back and repeat after a short flight.
-2. Check the blue guards in FPV with props enabled and the camera at 20–30°. Tap F1 to check the
-   outside model and spinning props. Hold F1 for 0.6 seconds to track each whoop from the pilot’s
-   viewpoint. Release to keep tracking and tap F1 to return to FPV. Try a tight gap with each whoop.
-3. Hover near glass that reflects the 5″ quad and check both whoops in FPV. For a closer look,
-   enable the optional [inspection camera](#native-quads-and-outside-views).
-
-Please report the preset, surface, camera mode and the steps that reproduce any problem.
-Keep generated model files in your local cache.
+Download the complete [v0.12.0 ZIP](https://github.com/Printathan/LarpFPV/releases/tag/v0.12.0) and update all the mod files together. If you build from source, use [libfpv v1.5.4 with patches through 0015](#building).
 
 ## Install
 
@@ -47,13 +38,13 @@ Keep generated model files in your local cache.
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated model files, delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-v2` while the game is closed. Older builds use the separate `1021-v1` folder.
+To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v3`. Older builds use separate folders.
 
 ## Native quads and outside views
 
 Select Freestyler 5″, 270 Supra or PropEater in F4 to see a game-rendered freestyle quad. Each propeller follows its own motor. Tap F1 for the outside camera or hold it for 0.6 seconds to follow the drone from the pilot’s viewpoint. Release to keep tracking, then tap F1 to return to FPV.
 
-In the development build, Air65 II Freestyle and Meteor75 Pro have native models with animated props and blue guards. Tap F1 to see them or park the drone with F2. The in-camera guards follow the lens tilt and field of view when props are on. Hold F1 to track either whoop just like a 5″ quad. Other presets keep the standard tap-F1 view.
+Air65 II Freestyle and Meteor75 Pro have native models with animated props and blue guards. Tap F1 to see them or park the drone with F2. The in-camera guards follow the lens tilt and field of view when props are on. Hold F1 to track either whoop just like a 5″ quad. Other presets keep the standard tap-F1 view.
 
 FPV reflections are on by default for 5″ quads and both native whoops. Visibility depends on the glass. To turn them off, set `fpv_reflections = false` in `mods\LarpFPV\mods\larp_fpv.toml` and restart the game. Existing settings files with this value keep reflections off.
 
@@ -106,7 +97,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **Outside models** use a [CC0 freestyle quad](tools/quad/README.md) and two [original whoops](tools/whoops/README.md). The loader reads your 1.0.2.1 installation on first use and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-v2`. Keep this cache local. You can delete it with the game closed and it will regenerate. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v3`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -124,8 +115,11 @@ since a gamepad's throttle stick springs back to the middle.
   even if another libfpv game has wind enabled. Turn it on in **F4 → Fly → Wind** to fly in the game's
   weather, with gusts, stronger wind at altitude and shelter behind walls. LarpFPV saves
   the switch in `larpfpv.ini` as `wind_enabled`. The wind noise volume is a separate audio setting.
-- **Pilot gear** (off by default): your character wears goggles and holds a radio while you fly. Turn
-  it on in F4 > Fly > Pilot gear.
+- **F4 → Fly → Pilot gear** equips Jason or Lucia with FPV goggles and a Boxer-style radio.
+  The pilot holds the radio with both hands. Enable it before takeoff or resume. It starts off.
+- **F4 → Fly → NPC reactions** switches pedestrian reactions on or off during flight.
+  With it off, pedestrians stop reacting to the drone and take no impact damage from the mod.
+  The drone still collides with them. Your choice survives a restart.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
   Animals don't set it off and are kept safe from the blast. A
@@ -154,7 +148,7 @@ mods\LarpFPV\analog.dll              analog video receiver
 mods\LarpFPV\fpvhost.dll             runs libfpv, camera, sound, the F4 window
 mods\LarpFPV\libfpv.dll              the simulator and Betaflight SITL
 mods\LarpFPV\mods\larp_fpv.dll       the in-game mod
-mods\LarpFPV\mods\larp_fpv.toml      pedestrian settings
+mods\LarpFPV\mods\larp_fpv.toml      pilot gear, reflections, spots and pedestrian settings
 mods\LarpFPV\larpfpv.ini             LarpFPV's own settings (written by the mod)
 mods\LarpFPV\fpvhost.log, zrox.log   logs
 ```
@@ -168,6 +162,7 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `npc_reactions` | `1` | Saved by Fly. Set to `0` to turn off pedestrian reactions |
 | `radio_only_flying` | `1` | `1`: while a radio is connected, the gamepad never flies the drone (also a button in F4 > Fly). `0`: a gamepad flies when no radio is set up |
 | `battery_drain` | `0` | `1` makes the battery drain, and keeps that across restarts |
 | `moving_surfaces` | `1` | `0`: cars and people still block the drone but no longer push or carry it |
@@ -192,7 +187,7 @@ or larger can make them run. The mod checks prop size as you change presets.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `peds` | `true` | Pedestrian reactions on or off |
+| `peds` | `true` | Initial NPC reactions setting until you choose a value in Fly. The saved `npc_reactions` setting takes precedence |
 | `peds_look_range` | `12.0` | Metres within which people look at the drone |
 | `peds_look_cooldown_ms` | `8000` | How often one person turns to look again |
 | `peds_close_pass` | `2.5` | Metres: a drone passing closer makes people step away |
@@ -296,7 +291,7 @@ comment in `env.ps1`).
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
    For the rate import tests, build `gcc -O2 -o build\fpvhost\rates-test.exe fpvhost\rates_test.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc`
    and run it beside the DLLs. Both tests create private profiles in their working directory.
-5. **Release zip:** `tools\package.ps1 -Version 0.11.0`
+5. Run `tools\package.ps1 -Version 0.12.0` to build the release zip.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

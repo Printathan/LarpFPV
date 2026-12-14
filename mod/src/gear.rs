@@ -1,5 +1,5 @@
 //! Pilot gear: while the FPV view is on (pilot_gear On), the
-//! character wears the clothing goggles and holds a stand-in radio prop in the right hand.
+//! character wears a native visor and holds a Boxer. Keep the clothing path for legacy mode.
 //! One serialized reconciler: at most one outfit apply is outstanding, and each next step is
 //! decided from what the ped wears and the last completed apply. Home thread only.
 
@@ -8,21 +8,16 @@ use core::cell::UnsafeCell;
 
 use zrox::appearance::{Item, Outfit};
 use zrox::commands::Args;
-use zrox::{Game, ScriptHandle, Vec3};
-use zrox_rt::engine::{self, rd, Pool};
-use zrox_rt::layout::game as g;
+use zrox::{Game, ScriptHandle};
 
-/// (hash, handler RVA the static reading found): bone index by bone hash, attach entity to entity.
+/// (hash, handler RVA the static reading found): bone index by bone hash.
 const BONE_INDEX: (u64, usize) = (0x3893_edb1_4535_7016, 0x03c0_9b00);
-const ATTACH: (u64, usize) = (0x54f8_6920_9464_42c7, 0x03c0_5b90);
 /// joaat32 bone name of the right hand's prop bone.
 pub const PH_R_HAND: u32 = 0x81d2_d8be;
 /// The variant every worn item had in testing (0x44e21c90); variant 0 is refused.
 const WORN_VARIANT: u32 = 1_155_669_136;
 /// gogglestech catalogue preset id: a black VR-style headset; the game drops the cap for it.
 const GOGGLES: u32 = 0xbea2_cbb6;
-/// prop_am_game_controller_01a: small, held in the fist.
-pub const RADIO: u64 = 0xe563_c2f9_9c47_e125;
 /// Restore (and put-on) submissions per want phase before giving up.
 const TRIES: u8 = 3;
 
@@ -39,13 +34,6 @@ struct Worn {
     captured: Vec<Item>,
 }
 
-struct Radio {
-    obj: usize,
-    slot: u32,
-    since: u64,
-    attached: bool,
-}
-
 struct State {
     worn: Option<Worn>,
     /// The one outstanding apply (set when apply returns Ok, cleared by its callback).
@@ -58,9 +46,8 @@ struct State {
     tries: u8,
     gave_up: bool,
     was_want: bool,
-    radio: Option<Radio>,
-    radio_failed: bool,
-    radio_request: u16,
+    radio: crate::boxer::Kit,
+    visor: crate::boxer::Headset,
 }
 
 struct Slot(UnsafeCell<State>);
@@ -74,9 +61,8 @@ static STATE: Slot = Slot(UnsafeCell::new(State {
     tries: 0,
     gave_up: false,
     was_want: false,
-    radio: None,
-    radio_failed: false,
-    radio_request: 0,
+    radio: crate::boxer::Kit::new(),
+    visor: crate::boxer::Headset::new(),
 }));
 
 fn state() -> &'static mut State {
@@ -132,16 +118,27 @@ fn submit(game: &Game<'_>, s: &mut State, ped: &zrox::Ped<'_>, op: Op, items: &[
 }
 
 /// The reconciler, every tick, flight or not. `want`: the FPV view is on and pilot_gear was On.
-pub fn tick(game: &Game<'_>, want: bool) {
-    let now = game.now_ms();
+pub fn tick(game: &Game<'_>, want: bool, paused: bool, tracking: bool) {
     let s = state();
+    let Ok(me) = game.player() else {
+        s.radio.unload(game);
+        s.visor.unload(game);
+        return;
+    };
+    let native = want && crate::boxer::native_visor(&me);
+    let dressed = s.worn.as_ref().is_some_and(|w| w.addr == me.address() && me.handle().ok() == Some(w.ped));
+    // Custom headgear never edits a character's outfit. Finish restoring
+    // any previous wardrobe before allowing either native prop to appear.
+    let ready = native && s.worn.is_none();
+    let wait = paused || s.busy.is_some();
+    s.visor.tick(game, &me, ready, wait, tracking);
+    s.radio.tick(game, &me, ready || (want && !native && dressed), wait);
+    let want = want && !native;
     if want != s.was_want {
         s.was_want = want;
         s.tries = 0;
         s.gave_up = false;
     }
-    let Ok(me) = game.player() else { return };
-    radio_tick(game, s, &me, want, now);
     if s.busy.is_some() {
         return;
     }
@@ -202,52 +199,6 @@ pub fn tick(game: &Game<'_>, want: bool) {
     }
 }
 
-/// The stand-in radio follows `want`: spawned, then attached to PH_R_Hand once drawn (or after 5 s).
-fn radio_tick(game: &Game<'_>, s: &mut State, me: &zrox::Player<'_>, want: bool, now: u64) {
-    if !want {
-        remove_radio(s);
-        return;
-    }
-    if s.radio_failed {
-        return;
-    }
-    let Some(r) = s.radio.as_mut() else {
-        if s.radio_request == 0 {
-            s.radio_request = engine::lookup_model(RADIO).map_or(0, |i| engine::request_model(i.id));
-        }
-        match spawn(RADIO, me.position().unwrap_or(Vec3::ZERO) + Vec3::UP * 2.0, me.heading().unwrap_or(0.0)) {
-            Some((obj, slot)) => s.radio = Some(Radio { obj, slot, since: now, attached: false }),
-            None => {
-                s.radio_failed = true;
-                zrox::log!("larp-fpv: gear: the radio prop could not be created");
-            }
-        }
-        return;
-    };
-    if Pool::Objects.slot_of(r.obj) != Some(r.slot) {
-        // Not re-created this flight: the game removed it for a reason.
-        zrox::log!("larp-fpv: gear: the game removed the radio prop");
-        s.radio = None;
-        s.radio_failed = true;
-        return;
-    }
-    // SAFETY: our live object (slot checked above).
-    let drawable = unsafe { rd::<usize>(r.obj + g::ENTITY_DRAWABLE) };
-    if r.attached || (drawable == 0 && now < r.since + 5000) {
-        return;
-    }
-    r.attached = true;
-    let Ok(h) = me.handle() else { return };
-    let Some(bone) = bone_index(game, h, PH_R_HAND).filter(|&b| b >= 0) else {
-        zrox::log!("larp-fpv: gear: no PH_R_Hand bone; the radio stays unattached");
-        return;
-    };
-    // SAFETY: our live object.
-    let child = ScriptHandle(unsafe { engine::script_handle(r.obj) });
-    let a = attach(game, child, h, bone, Vec3::ZERO, Vec3::ZERO);
-    zrox::log!("larp-fpv: gear: radio attached to bone {bone} after {} ms (drawable {}): {a:?}", now - r.since, drawable != 0);
-}
-
 /// The command's handler is the one the static reading found (else the call is skipped).
 pub fn checked(game: &Game<'_>, (hash, rva): (u64, usize)) -> bool {
     game.command_handler(hash) == Some(zrox::hooks::game_base() + rva)
@@ -264,42 +215,8 @@ pub fn bone_index(game: &Game<'_>, entity: ScriptHandle, bone: u32) -> Option<i3
     unsafe { game.call_by_hash(BONE_INDEX.0, &a, 1) }.map(|r| r.i32())
 }
 
-/// Attaches `child` to `parent`'s bone index with offset and rotation in the bone's axes.
-pub fn attach(game: &Game<'_>, child: ScriptHandle, parent: ScriptHandle, bone: i32, offset: Vec3, rotation: Vec3) -> Option<u64> {
-    if !checked(game, ATTACH) {
-        return None;
-    }
-    let mut a = Args::new();
-    a.handle(child).handle(parent).i32(bone).vec3(offset).vec3(rotation);
-    // Four bools false and rotation order 2 work in the game; their meaning is still unknown.
-    a.bool(false).bool(false).bool(false).bool(false).i32(2);
-    // SAFETY: the layout read off the handler, verified in the game.
-    unsafe { game.call_by_hash(ATTACH.0, &a, 0) }.map(|r| r.u64())
-}
-
-/// Deletes the radio prop and releases its model request.
-fn remove_radio(s: &mut State) {
-    if let Some(r) = s.radio.take() {
-        if Pool::Objects.slot_of(r.obj) == Some(r.slot) {
-            // SAFETY: our live object (slot checked).
-            unsafe { engine::delete_object(r.obj) };
-        }
-        zrox::log!("larp-fpv: gear: radio removed");
-    }
-    if s.radio_request != 0 {
-        engine::release_model_request(s.radio_request);
-        s.radio_request = 0;
-    }
-    s.radio_failed = false;
-}
-
-/// Module unload: the radio prop must not outlive the mod.
-pub fn unload() {
-    remove_radio(state());
-}
-
-/// Creates the prop with engine::create_object and returns it with its pool slot.
-pub fn spawn(hash: u64, at: Vec3, heading: f32) -> Option<(usize, u32)> {
-    let obj = engine::create_object(hash, at, heading);
-    Pool::Objects.slot_of(obj).filter(|_| obj != 0).map(|s| (obj, s))
+/// Remove our prop and stop only our animation before unloading.
+pub fn unload(game: &Game<'_>) {
+    state().radio.unload(game);
+    state().visor.unload(game);
 }

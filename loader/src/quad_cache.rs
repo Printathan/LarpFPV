@@ -12,7 +12,7 @@ mod manifest;
 use manifest::FILES;
 
 // Verify complete resources before the game sees them, including on warm starts.
-const DIGESTS: [&str; 13] = [
+const DIGESTS: [&str; 15] = [
     "3d6aebde6e9e17f1113dba2e956c1ca7712060ebdb3db31fbea305bad74bcade",
     "ddff6ad9c9779f737479dfa042b87a0595629b022df516b832b73261501fed06",
     "9963efa21aab2ac65c6cfcfdd2f8b7358f650bba934df8257a7ac08feb45e9df",
@@ -25,12 +25,14 @@ const DIGESTS: [&str; 13] = [
     "fc21a383f9d51f00f2e4e14e1d683be532828e86a7e91d6d2ae812593f3d0d30",
     "7f4faf8e95e7a207eb36c5862076ba9e432d3e97a9e6fdd3b7f1b097ff4bbed4",
     "baa2fe6f0e9e29f376e9b41ee10577658c85e5d174ba868f0c86240dd22f62a0",
-    "6c89c879f78a127459dfff33dfd7c6235e1675135fcc7b0c2a499a56abd0a9a9",
+    "74d914bac54ef1aee0f9f16dcbef7365f6008be2746bfe638a3a69f90146aa7b",
+    "c52b7c203ac7a44eaa77a2855a5db76f06edc66f5320cecfd80d9cb5b8896373",
+    "eeeb919499c896c1a5405055e4648243fade0a741b6ffd702c4d2b818e21af20",
 ];
 fn verified(i: usize, data: &[u8]) -> bool {
     format!("{:x}", Sha256::digest(data)) == DIGESTS[i]
 }
-const MESHES: [(&[u8], u64); 12] = [
+const MESHES: [(&[u8], u64); 14] = [
     (
         include_bytes!("../quad/lfpv5_frame.mesh"),
         0x0a925b05dfdc4900,
@@ -78,6 +80,14 @@ const MESHES: [(&[u8], u64); 12] = [
     (
         include_bytes!("../quad/lfpv75_static.mesh"),
         0xd1fbcc5d20345d00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_boxer.mesh"),
+        0x84e81f385c02d500,
+    ),
+    (
+        include_bytes!("../quad/lfpv_visor.mesh"),
+        0xe9d49105c88c2100,
     ),
 ];
 
@@ -188,7 +198,7 @@ fn types(mut b: Vec<u8>) -> Vec<u8> {
     // The checked source already has pointers to these consecutive records.
     // Expose only the private definitions, not the remaining unused records.
     const N: usize = MESHES.len();
-    const _: () = assert!(N < 178 && N + 1 == FILES.len() && N.is_multiple_of(4));
+    const _: () = assert!(N < 178 && N + 1 == FILES.len() && manifest::BOXER_INDEX.is_multiple_of(4) && N == manifest::VISOR_INDEX + 1);
     short(&mut b, 0x9a180, N as u16);
     short(&mut b, 0x9a182, N as u16);
     w(&mut b, 0x99830 + 2 * 16 + 4, (N * 8) as u32);
