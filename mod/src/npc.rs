@@ -180,7 +180,7 @@ pub(crate) fn start(game: &Game<'_>, ped: &Ped<'_>, what: Held, now: u64) -> Opt
         Held::Cower => COWER,
         Held::HandsUp => HANDS_UP,
         Held::Film => FILM,
-        Held::React(..) => return None,
+        Held::React(..) | Held::Flinch => return None,
     };
     if let Some(why) = unfit(game, ped, h) {
         zrox::log!("larp-fpv: npc: {:#x}: no {} ({why})", ped.address(), R[i].0);

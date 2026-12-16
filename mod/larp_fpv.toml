@@ -121,6 +121,11 @@ people_react_task = true
 # The game takes the lines, but none was heard in testing. false: silent.
 people_speech = false
 
+# Experimental. With game reactions on, people the drone misses by a hair at speed flinch away
+# from it. Needs the stand-in: people_standin, and People extras on or people_react_task = true.
+# The game takes the flinch, but no change was measured in testing. false: no flinch.
+people_flinch = false
+
 # --- War mode (F4 > War mode, off by default) ----------------------------------------------
 # In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
 # when anything touches the trigger on its front (a half disc in the drone's plane reaching 35 cm

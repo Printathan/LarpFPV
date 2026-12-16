@@ -221,9 +221,11 @@ PEOPLE
   while NPC reactions are off. People react with the game's own reactions: they look at the
   drone curiously, startle at a fast pass (panic at a 5" or larger) and get angry once back on
   their feet after a knock-over. People extras come first where both apply. The stand-in also
-  serves game reactions. In larp_fpv.toml, people_react_task = false turns the reactions off,
-  and people_speech = true makes people who startle, get angry or are bumped say something
-  (experimental: the game takes the lines, but none was heard in testing).
+  serves game reactions. In larp_fpv.toml, people_react_task = false turns the reactions off.
+  Two keys there are experimental: people_speech = true makes people who startle, get angry or
+  are bumped say something (the game takes the lines, but none was heard in testing), and
+  people_flinch = true makes people the drone misses by a hair flinch (the game takes it, but
+  no change was measured in testing).
 
 MOVING VEHICLES AND PEOPLE
   On by default: cars and people that move knock the drone away when they run into it, and a

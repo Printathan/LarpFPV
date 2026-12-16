@@ -2,13 +2,14 @@
 //! person's own way to react. No game calls here, so it is tested on the host.
 
 /// A task peds.rs holds for a person: People extras' (npc.rs starts it) or a game reaction
-/// (react.rs).
+/// (react.rs); a flinch (react.rs) has no task and is held for its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     Cower,
     HandsUp,
     Film,
     React(Kind, Form),
+    Flinch,
 }
 
 /// The game's own reactions (TASK_REACT), by the joaat hash of their names.
@@ -82,6 +83,8 @@ pub struct Case {
     pub large: bool,
     /// The drone is in look range, the look is due and a sight probe is left.
     pub look: bool,
+    /// Game reactions: the drone just missed the person at speed, and they may flinch now.
+    pub flinch: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,18 +95,25 @@ pub enum Choice {
     /// A look: turn to the drone, if it is in sight.
     TurnTo,
     /// One of our tasks instead of stepping away (Cower, HandsUp; a scared or panicked reaction at
-    /// a fast pass) or of a look (Film, a curious reaction; if in sight).
+    /// a fast pass) or of a look (Film, a curious reaction; if in sight); a flinch at a near miss.
     Hold(Held),
 }
 
-/// Escape first (it calls off ours), then nothing for someone already held or about to get angry;
-/// a close pass, then a look. Ours only on a free person (game reactions only on a fit one), People
-/// extras before game reactions; otherwise upstream's choice.
+/// Escape first (it calls off ours), then nothing for someone walking; a flinch, then nothing for
+/// someone already held or about to get angry; a close pass, then a look. Ours only on a free
+/// person (game reactions and the flinch only on a fit one), People extras before game reactions;
+/// otherwise upstream's choice.
 pub fn decide(c: &Case) -> Choice {
     if c.escape {
         return Choice::Escape;
     }
-    if c.walking || c.held || c.angry {
+    if c.walking {
+        return Choice::Nothing;
+    }
+    if c.flinch && c.free && c.fit {
+        return Choice::Hold(Held::Flinch);
+    }
+    if c.held || c.angry {
         return Choice::Nothing;
     }
     let extras = c.extras && c.free;
@@ -152,14 +162,14 @@ impl Streak {
 }
 
 /// A row going Off: its held task is dropped and handed back to be called off (People extras:
-/// Cower, HandsUp, Film; game reactions: React), and game reactions Off drops pending anger and
-/// speech.
+/// Cower, HandsUp, Film; game reactions: React, Flinch), and game reactions Off drops pending anger
+/// and speech.
 pub fn drop_for_rows<T, A, S>(held: &mut Option<(T, u64, Held)>, angry: &mut Option<A>, speech: &mut Option<S>, extras: bool, game: bool) -> Option<T> {
     if !game {
         *angry = None;
         *speech = None;
     }
-    let on = |w: &Held| if matches!(w, Held::React(..)) { game } else { extras };
+    let on = |w: &Held| if matches!(w, Held::React(..) | Held::Flinch) { game } else { extras };
     held.take_if(|(_, _, w)| !on(w)).map(|(task, _, _)| task)
 }
 
@@ -269,6 +279,11 @@ mod tests {
         let (mut angry, mut speech) = (Some(1u8), Some(2u8));
         assert_eq!(drop_for_rows(&mut film, &mut angry, &mut speech, true, false), None);
         assert!(film.is_some() && angry.is_none() && speech.is_none());
+        let mut flinch = Some((None::<u32>, 100, Held::Flinch));
+        assert_eq!(drop_for_rows(&mut flinch, &mut None::<u8>, &mut None::<u8>, false, true), None);
+        assert!(flinch.is_some());
+        assert_eq!(drop_for_rows(&mut flinch, &mut None::<u8>, &mut None::<u8>, true, false), Some(None));
+        assert!(flinch.is_none());
     }
 
     fn game(form: Option<Form>) -> Case {
@@ -339,6 +354,24 @@ mod tests {
         let c = Case { angry: true, close: true, walk_due: true, fast: true, look: true, ..game(Some(Form::Coords)) };
         assert_eq!(decide(&c), Choice::Nothing);
         assert_eq!(decide(&Case { escape: true, ..c }), Choice::Escape);
+    }
+
+    #[test]
+    fn a_near_miss_flinches_then_steps_away() {
+        let miss = Case { flinch: true, close: true, walk_due: true, fast: true, look: true, ..game(Some(Form::Coords)) };
+        assert_eq!(decide(&miss), Choice::Hold(Held::Flinch));
+        // Flinching: the next tick's close pass gives nothing.
+        let next = Case { flinch: false, held: true, free: false, ..miss };
+        assert_eq!(decide(&next), Choice::Nothing);
+        // After it, the step-away (the flinch is not due again yet).
+        let after = Case { held: false, free: true, fast: false, look: false, ..next };
+        assert_eq!(decide(&after), Choice::StepAway { run: false });
+        // Escape still wins, walking still blocks it, and only a free person flinches.
+        assert_eq!(decide(&Case { escape: true, ..miss }), Choice::Escape);
+        assert_eq!(decide(&Case { walking: true, ..miss }), Choice::Nothing);
+        assert_eq!(decide(&Case { free: false, angry: true, ..miss }), Choice::Nothing);
+        // An animal, someone armed or fleeing does not flinch: upstream's choice.
+        assert_eq!(decide(&Case { fit: false, ..miss }), Choice::StepAway { run: false });
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! the drone); a form the game does not take is not tried again this session, and with none left
 //! people turn and step away as before. Nothing here acts while NPC reactions are off. People also
 //! speak (react/speech.rs has the lines): a startled or angry person, or one the drone bumps, says
-//! the first line of a list, and the next one a moment later while none plays. Home thread only.
+//! the first line of a list, and the next one a moment later while none plays. A drone that misses
+//! someone by a hair at speed makes them flinch away from it. Home thread only.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -30,6 +31,15 @@ const GETTING_UP: (u64, usize) = (0x0d0f_f113_d58b_1e2a, 0x044c_0660);
 const SPEAK: (u64, usize) = (0xd72b_db9d_71fb_0122, 0x04bf_3050);
 const SPEAKING: (u64, usize) = (0x66f8_4052_6f8d_374b, 0x04bf_5270);
 const PLAYING_CONTEXT: (u64, usize) = (0x56c9_2433_b567_1dd7, 0x04bf_4970);
+/// _REQUEST_PED_FLINCH_AT_ENTITY (ped, u32 type, entity, f32 angle), no result.
+const FLINCH: (u64, usize) = (0x13cb_5954_f167_afce, 0x04bd_4830);
+/// What the game's one script call passes.
+const FLINCH_TYPE: u32 = 0x551f_fe92;
+const FLINCH_ANGLE: f32 = -90.0;
+/// Whether a flinch at no entity is asked for while there is no stand-in.
+const FLINCH_NO_ENTITY: bool = false;
+/// peds.rs holds a flinch this long (ms).
+pub(crate) const FLINCH_MS: u64 = 800;
 /// TASK_REACT's task id.
 const REACT_TASK: TaskKind = TaskKind(162);
 /// What the game's own scripts pass: 3 s, flags 4.
@@ -48,6 +58,8 @@ const FORM_STANDIN: bool = true;
 static OFF: AtomicBool = AtomicBool::new(false);
 /// people_speech = false in larp_fpv.toml (the default).
 static QUIET: AtomicBool = AtomicBool::new(false);
+/// people_flinch = false in larp_fpv.toml (the default).
+static STILL: AtomicBool = AtomicBool::new(false);
 /// Forms the game did not take this session (bit per Form).
 static FAILED: AtomicU32 = AtomicU32::new(0);
 /// Each form's early ends since one of it last ran (index Form).
@@ -56,14 +68,15 @@ struct Streaks(UnsafeCell<[Streak; 2]>);
 unsafe impl Sync for Streaks {}
 static STREAKS: Streaks = Streaks(UnsafeCell::new([Streak::NEW; 2]));
 /// Commands whose failed handler check this session was logged (bit 0 TASK_REACT, 1 GETTING_UP,
-/// 2 SPEAK, 3 SPEAKING, 4 PLAYING_CONTEXT).
+/// 2 SPEAK, 3 SPEAKING, 4 PLAYING_CONTEXT, 5 FLINCH).
 static UNCHECKED: AtomicU32 = AtomicU32::new(0);
 
-/// Reads people_react_task (default true) and people_speech (default false: experimental) from
-/// larp_fpv.toml.
+/// Reads people_react_task (default true), people_speech and people_flinch (default false:
+/// experimental) from larp_fpv.toml.
 pub fn configure(module: &mut Mod) {
     OFF.store(!module.setting_bool("people_react_task").unwrap_or(true), Ordering::Relaxed);
     QUIET.store(!module.setting_bool("people_speech").unwrap_or(false), Ordering::Relaxed);
+    STILL.store(!module.setting_bool("people_flinch").unwrap_or(false), Ordering::Relaxed);
 }
 
 /// Whether the game row may give reaction tasks (people_react_task).
@@ -187,4 +200,30 @@ pub(crate) fn playing(game: &Game<'_>, h: ScriptHandle) -> Option<u32> {
     // SAFETY: _GET_PLAYING_SPEECH_CONTEXT (Handle ped) -> u32, read from the game's code; handler
     // checked.
     unsafe { game.call_by_hash(PLAYING_CONTEXT.0, &a, 1) }.map(|r| r.u32())
+}
+
+/// What a flinch is aimed at now: the stand-in, else no entity if FLINCH_NO_ENTITY; None if people
+/// do not flinch (people_flinch, or no target).
+pub(crate) fn flinch_target() -> Option<ScriptHandle> {
+    if STILL.load(Ordering::Relaxed) {
+        return None;
+    }
+    standin::handle().or(FLINCH_NO_ENTITY.then_some(ScriptHandle::NONE))
+}
+
+/// Makes the person flinch away from the drone: when peds.rs lets go of them; None if there is no
+/// target or the command is not the expected one.
+pub(crate) fn flinch(game: &Game<'_>, ped: &Ped<'_>, now: u64) -> Option<u64> {
+    let target = flinch_target()?;
+    let h = ped.handle().ok()?;
+    if !bound(game, "_REQUEST_PED_FLINCH_AT_ENTITY", FLINCH, 32) {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(h).u32(FLINCH_TYPE).handle(target).f32(FLINCH_ANGLE);
+    // SAFETY: _REQUEST_PED_FLINCH_AT_ENTITY (Handle ped, u32 type, Handle entity, f32 angle), no
+    // result, read from the game's code; the handler is that one (checked above).
+    unsafe { game.call_by_hash(FLINCH.0, &a, 0) }?;
+    zrox::log!("larp-fpv: react: {:#x} flinches", ped.address());
+    Some(now + FLINCH_MS)
 }
