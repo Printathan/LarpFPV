@@ -101,6 +101,10 @@ people_film = true
 # stand-in.
 people_standin = true
 
+# With People extras on, a shot from someone who targets the stand-in can hit the drone and shove
+# it. false: hits are only logged.
+people_shots = true
+
 # --- War mode (F4 > War mode, off by default) ----------------------------------------------
 # In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
 # when anything touches the trigger on its front (a half disc in the drone's plane reaching 35 cm

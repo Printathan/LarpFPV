@@ -211,8 +211,9 @@ PEOPLE
   "On, police", three people hit, made to step away, cowering, with their hands up or run off
   within a minute bring wanted level 1. An invisible stand-in follows the drone so the game's
   own AI can target it: police, criminals and civilians dislike it, or hate it with "On, police".
-  In larp_fpv.toml, people_cower_hands_up = false and people_film = false turn those off, and
-  people_standin = false turns the stand-in off.
+  Their shots can hit the drone and shove it.
+  In larp_fpv.toml, people_cower_hands_up = false and people_film = false turn those off,
+  people_standin = false turns the stand-in off, and people_shots = false stops the shoves.
 
 MOVING VEHICLES AND PEOPLE
   On by default: cars and people that move knock the drone away when they run into it, and a

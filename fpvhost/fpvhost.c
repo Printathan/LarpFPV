@@ -26,6 +26,7 @@
 
 #include "libfpv.h"
 #include "analog.h"
+#include "shotdown.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 17u
@@ -174,6 +175,10 @@ typedef struct FpvBridge {
     volatile LONG hazard_seq; /* recent contact or fast rotation between game ticks */
     volatile LONG track_seq;  /* recorded visuals only, odd during publication */
     ReplayTrack track;
+    /* mod -> host: a shot that hits shoves the drone by `kick` (m/s, game world). kick_seq goes up
+     * by 2 per hit and is odd while `kick` is written. */
+    volatile LONG kick_seq;
+    float kick[3];
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -208,7 +213,9 @@ _Static_assert(sizeof(ProjectedProps) == 132, "props layout");
 _Static_assert(offsetof(FpvBridge, prop_broken) - offsetof(FpvBridge, prop_tan) + 4 == sizeof(ProjectedProps), "live props");
 _Static_assert(offsetof(FpvBridge, hazard_seq) == 9040, "bridge layout");
 _Static_assert(offsetof(FpvBridge, track) == 9048 && sizeof(ReplayTrack) == 200, "track layout");
-_Static_assert(sizeof(FpvBridge) == 9248, "bridge layout");
+_Static_assert(offsetof(FpvBridge, kick_seq) == 9248, "bridge layout");
+_Static_assert(offsetof(FpvBridge, kick) == 9252, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 9264, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -246,6 +253,7 @@ static int g_parked; /* the drone is parked (STATE_PARKED): idle sticks, silent,
 static float g_ground;
 static int g_wait_for_world;
 static LONG g_before_stop;
+static uint32_t g_kick_seen; /* kick_seq of the last kick taken */
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
 static void logf_(const char *fmt, ...) {
@@ -2545,6 +2553,7 @@ static int init_libfpv(void) {
 static void spawn(void) {
     retire_track();
     g_parked = 0;
+    g_kick_seen = ((uint32_t)g_bridge.kick_seq + 1u) & ~1u; /* an old kick, even one being written, never reaches the fresh drone */
     fpv_input_clear_channels(); /* the pilot's radio, if a parked drone had idle sticks */
     if (g_drone) {
         fpv_drone_delete(g_drone);
@@ -2595,6 +2604,28 @@ static void spawn(void) {
     set_message("flying");
     InterlockedExchange(&g_bridge.state, STATE_FLYING);
     fpv_replay_set_available(1);
+}
+
+/* The mod's latest shot kick, once it is whole: applies the newest vector and counts every hit
+ * since the last look. Mid-write or torn: the next tick tries again. */
+static void shot_kick(void) {
+    uint32_t s1 = (uint32_t)g_bridge.kick_seq;
+    if (s1 == g_kick_seen || (s1 & 1u)) return;
+    MemoryBarrier();
+    float k[3] = {g_bridge.kick[0], g_bridge.kick[1], g_bridge.kick[2]};
+    MemoryBarrier();
+    if ((uint32_t)g_bridge.kick_seq != s1) return;
+    uint32_t n = kick_hits(s1, g_kick_seen);
+    g_kick_seen = s1;
+    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : !finite3(k) || dot3(k, k) > 100.0f ? "not a kick" : NULL;
+    if (why) {
+        logf_("shot: kick seq %u ignored (%s)", s1 / 2u, why);
+        return;
+    }
+    if (n > 1) logf_("shot: %u hits since the last look, only the latest kick applied", n);
+    fpv_drone_push(g_drone, k, 0);
+    logf_("shot: kick (%.2f, %.2f, %.2f) seq %u, drone %.1f m/s", k[0], k[1], k[2], s1 / 2u,
+          sqrtf(dot3(g_bridge.velocity, g_bridge.velocity)));
 }
 
 /* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
@@ -2727,6 +2758,7 @@ static DWORD WINAPI host_thread(void *arg) {
             else if (g_bridge.command == CMD_RESUME) resume();
             InterlockedExchange(&g_bridge.done, req);
         }
+        shot_kick();
         uint32_t flips = 0;
         fpv_control_poll(CONTROL_FLIP, &flips);
         if (flips && g_drone && !g_parked) flip();

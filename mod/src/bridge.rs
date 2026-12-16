@@ -138,6 +138,10 @@ pub struct Bridge {
     hazard_seq: AtomicI32,
     track_seq: AtomicI32,
     track: Track,
+    /// mod -> host: up by 2 per shot that hits, odd while `kick` is written.
+    kick_seq: AtomicI32,
+    /// mod -> host: the latest hit's shove, m/s in game world axes.
+    kick: [f32; 3],
 }
 
 /// One coherent snapshot for the recorded aircraft. No member participates
@@ -287,7 +291,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, hazard_seq) == 9040);
     assert!(core::mem::offset_of!(Bridge, track) == 9048);
     assert!(core::mem::size_of::<Track>() == 200);
-    assert!(core::mem::size_of::<Bridge>() == 9248);
+    assert!(core::mem::offset_of!(Bridge, kick_seq) == 9248);
+    assert!(core::mem::offset_of!(Bridge, kick) == 9252);
+    assert!(core::mem::size_of::<Bridge>() == 9264);
 };
 
 static mut BRIDGE: usize = 0;
@@ -470,6 +476,15 @@ impl Bridge {
             write_volatile(addr_of_mut!((*p).has_water), water.is_some() as u32);
         }
         self.world_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Shoves the drone by `dv` (a shot that hits); returns the hit's number. The host counts
+    /// every hit, and applies the latest kick only when `kick_seq` is even and unchanged across its copy.
+    pub fn kick(&self, dv: Vec3) -> i32 {
+        self.kick_seq.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the host ignores `kick` while kick_seq is odd.
+        unsafe { write_volatile(addr_of_mut!((*self.raw()).kick), [dv.x, dv.y, dv.z]) };
+        self.kick_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1) / 2
     }
 
     pub fn cell_voltage(&self) -> f32 {
