@@ -11,7 +11,7 @@
 #include <string.h>
 
 #define MAX_PLANES 48
-#define MAX_OPTIONS 20
+#define MAX_OPTIONS 22
 
 typedef struct {
     float point[3], normal[3], radius;
@@ -19,7 +19,7 @@ typedef struct {
     float origin[3], velocity[3], rotation[4], angular[3];
 } WorldPlane;
 
-/* The start of fpvhost.c's FpvBridge through the profile (bridge version 16). */
+/* The start of fpvhost.c's FpvBridge through the profile (bridge version 17). */
 typedef struct {
     uint32_t magic, version;
     volatile LONG request, done;
@@ -45,7 +45,7 @@ typedef struct {
     int32_t opt_values[MAX_OPTIONS];
     char opt_labels[MAX_OPTIONS][24];
     char opt_texts[MAX_OPTIONS][40];
-    uint8_t unused[8080 - 4904 - MAX_OPTIONS * 40];
+    uint8_t unused[8216 - 4960 - MAX_OPTIONS * 40];
     char data_dir[MAX_PATH * 3];
 } Bridge;
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -58,12 +58,12 @@ _Static_assert(offsetof(Bridge, world_us) == 272, "bridge layout");
 _Static_assert(offsetof(Bridge, planes) == 280, "bridge layout");
 _Static_assert(offsetof(Bridge, opt_request) == 4320, "bridge layout");
 _Static_assert(offsetof(Bridge, opt_values) == 4344, "bridge layout");
-_Static_assert(offsetof(Bridge, opt_labels) == 4424, "bridge layout");
-_Static_assert(offsetof(Bridge, opt_texts) == 4904, "bridge layout");
-_Static_assert(offsetof(Bridge, data_dir) == 8080, "bridge layout");
+_Static_assert(offsetof(Bridge, opt_labels) == 4432, "bridge layout");
+_Static_assert(offsetof(Bridge, opt_texts) == 4960, "bridge layout");
+_Static_assert(offsetof(Bridge, data_dir) == 8216, "bridge layout");
 
 enum {
-    MAGIC = 0x56504C46, VERSION = 16,
+    MAGIC = 0x56504C46, VERSION = 17,
     CMD_SPAWN = 1, CMD_DESPAWN = 2,
     STATE_READY = 1, STATE_FLYING = 2,
     O_RATES_INDEX = 6, O_NPC_REACTIONS_INDEX = 19

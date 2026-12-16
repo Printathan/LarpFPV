@@ -26,9 +26,10 @@
 
 #include "libfpv.h"
 #include "analog.h"
+#include "shotdown.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 16u
+#define BRIDGE_VERSION 17u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
 #define FPVHOST_VERSION "0.13.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
@@ -36,7 +37,7 @@
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
 #define MAX_PLANES 48
-#define MAX_OPTIONS 20
+#define MAX_OPTIONS 22
 #define OSD_CELLS (FPV_OSD_ROWS * FPV_OSD_COLS)
 
 /* A surface one of the game's line probes hit: valid as a flat disc of `radius` around `point`
@@ -174,6 +175,10 @@ typedef struct FpvBridge {
     volatile LONG hazard_seq; /* recent contact or fast rotation between game ticks */
     volatile LONG track_seq;  /* recorded visuals only, odd during publication */
     ReplayTrack track;
+    /* mod -> host: a shot that hits shoves the drone by `kick` (m/s, game world). kick_seq goes up
+     * by 2 per hit and is odd while `kick` is written. */
+    volatile LONG kick_seq;
+    float kick[3];
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -187,28 +192,30 @@ _Static_assert(offsetof(FpvBridge, world_us) == 272, "bridge layout");
 _Static_assert(offsetof(FpvBridge, planes) == 280, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_request) == 4320, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_values) == 4344, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_labels) == 4424, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_texts) == 4904, "bridge layout");
-_Static_assert(offsetof(FpvBridge, configurator) == 5704, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd_seq) == 5768, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd) == 5776, "bridge layout");
-_Static_assert(offsetof(FpvBridge, pilot) == 6256, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_seq) == 6280, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_lines) == 6296, "bridge layout");
-_Static_assert(offsetof(FpvBridge, overlay_open) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(offsetof(FpvBridge, props_seq) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
-_Static_assert(offsetof(FpvBridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(offsetof(FpvBridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
-_Static_assert(offsetof(FpvBridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
-_Static_assert(offsetof(FpvBridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
-_Static_assert(offsetof(FpvBridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 4432, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 4960, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 5840, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 5904, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 5912, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 6392, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 6416, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 6432, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(offsetof(FpvBridge, rotation) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, view) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
+_Static_assert(offsetof(FpvBridge, wind) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
+_Static_assert(offsetof(FpvBridge, data_dir) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
 _Static_assert(sizeof(CameraStep) == 44, "camera step layout");
-_Static_assert(offsetof(FpvBridge, camera_step) == 8860, "bridge layout");
+_Static_assert(offsetof(FpvBridge, camera_step) == 8996, "bridge layout");
 _Static_assert(sizeof(ProjectedProps) == 132, "props layout");
 _Static_assert(offsetof(FpvBridge, prop_broken) - offsetof(FpvBridge, prop_tan) + 4 == sizeof(ProjectedProps), "live props");
-_Static_assert(offsetof(FpvBridge, hazard_seq) == 8904, "bridge layout");
-_Static_assert(offsetof(FpvBridge, track) == 8912 && sizeof(ReplayTrack) == 200, "track layout");
-_Static_assert(sizeof(FpvBridge) == 9112, "bridge layout");
+_Static_assert(offsetof(FpvBridge, hazard_seq) == 9040, "bridge layout");
+_Static_assert(offsetof(FpvBridge, track) == 9048 && sizeof(ReplayTrack) == 200, "track layout");
+_Static_assert(offsetof(FpvBridge, kick_seq) == 9248, "bridge layout");
+_Static_assert(offsetof(FpvBridge, kick) == 9252, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 9264, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -246,6 +253,12 @@ static int g_parked; /* the drone is parked (STATE_PARKED): idle sticks, silent,
 static float g_ground;
 static int g_wait_for_world;
 static LONG g_before_stop;
+static uint32_t g_kick_seen; /* kick_seq of the last kick taken */
+#define DOWN_WINDOW 20e6 /* microseconds: g_down_hits hits within this cut the motors */
+static ShotRing g_shots;  /* when the latest hits on this drone came */
+static uint32_t g_down_hits; /* [mod] people_shot_down_hits in larp_fpv.toml, 0..SHOT_RING; 0: never */
+static int g_down;        /* shot down: held disarmed on idle channels until a fresh drone */
+static float g_home[3];   /* the spawn point, where libfpv's Respawn puts the drone back */
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
 static void logf_(const char *fmt, ...) {
@@ -868,7 +881,7 @@ static void start_audio(void) {
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
     O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_WAR_MODE,
-    O_NPC_REACTIONS, O_COUNT
+    O_NPC_REACTIONS, O_PEOPLE_EXTRAS, O_PEOPLE_GAME, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -899,6 +912,8 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
     {L"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
     {L"npc_reactions", "NPC reactions", 2, 1},
+    {L"people_extras", "People extras", 3, 0}, /* read by the mod live (npc.rs), only while NPC reactions is on */
+    {L"people_game", "People: game reactions", 2, 0}, /* read by the mod live (react.rs), only while NPC reactions is on */
 };
 
 static int g_opt[O_COUNT];
@@ -1033,6 +1048,7 @@ static const char *preset_name(int i) {
 static void opt_text(int i, char *out, size_t n) {
     int v = g_opt[i];
     static const char *const OSD[3] = {"Betaflight", "Simple", "Off"};
+    static const char *const PEOPLE[3] = {"Off", "On", "On, police"};
     switch (i) {
     case O_PRESET: snprintf(out, n, "%s", preset_name(v) ? preset_name(v) : "default"); break;
     case O_VIDEO: snprintf(out, n, "%s", v ? "Digital" : "Analog"); break;
@@ -1059,7 +1075,9 @@ static void opt_text(int i, char *out, size_t n) {
     case O_PHYSICS: snprintf(out, n, "%s", PHYSICS_NAMES[v]); break;
     case O_PILOT_GEAR:
     case O_NPC_REACTIONS:
+    case O_PEOPLE_GAME:
     case O_WAR_MODE: snprintf(out, n, "%s", v ? "On" : "Off"); break;
+    case O_PEOPLE_EXTRAS: snprintf(out, n, "%s", PEOPLE[v]); break;
     default: out[0] = 0;
     }
 }
@@ -1425,14 +1443,20 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"settings", L"drone_model", model, g_ini);
 }
 
+/* The mod's larp_fpv.toml beside larpfpv.ini; 0 if g_ini has no folder. */
+static int mod_toml(wchar_t path[MAX_PATH * 2 + 32]) {
+    wcscpy(path, g_ini);
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash) return 0;
+    wcscpy(slash + 1, L"mods\\larp_fpv.toml");
+    return 1;
+}
+
 /* Existing installations can have [mod] peds = false. Read this one simple
  * key beside the mod as the initial Fly value. A saved choice wins. */
 static int reactions_default(void) {
     wchar_t path[MAX_PATH * 2 + 32], value[32];
-    wcscpy(path, g_ini);
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (!slash) return OPTS[O_NPC_REACTIONS].def;
-    wcscpy(slash + 1, L"mods\\larp_fpv.toml");
+    if (!mod_toml(path)) return OPTS[O_NPC_REACTIONS].def;
     GetPrivateProfileStringW(L"mod", L"peds", L"", value, 32, path);
     value[wcscspn(value, L" \t#;")] = 0;
     return _wcsicmp(value, L"false") && _wcsicmp(value, L"off") &&
@@ -2277,7 +2301,7 @@ static int read_lib_setting(const char *key, char *value, size_t size) {
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
            i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR || i == O_WAR_MODE ||
-           i == O_NPC_REACTIONS;
+           i == O_NPC_REACTIONS || i == O_PEOPLE_EXTRAS || i == O_PEOPLE_GAME;
 }
 
 /* A plane on a thing moving 10 m/s along x, probed 50 ms ago: its disc and pose must be 0.5 m on.
@@ -2512,6 +2536,10 @@ static int init_libfpv(void) {
     fpv_sim_set_options(fpv_sim_get_options() | FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
     start_audio();
     load_settings();
+    wchar_t toml[MAX_PATH * 2 + 32];
+    int hits = mod_toml(toml) ? (int)GetPrivateProfileIntW(L"mod", L"people_shot_down_hits", 4, toml) : 4;
+    g_down_hits = hits < 0 ? 0u : hits > SHOT_RING ? SHOT_RING : (uint32_t)hits;
+    logf_("shot down after %u hits within %.0f s (0: never)", g_down_hits, DOWN_WINDOW / 1e6);
     moving_self_check();
     for (int i = 0; i < O_COUNT; i++)
         if (host_option(i)) apply_option(i, 0);
@@ -2539,9 +2567,25 @@ static int init_libfpv(void) {
     return 1;
 }
 
+/* A fresh drone: no hits on it, not down. Reached from spawn() (every CMD_SPAWN: F2 take-off and
+ * hold-F2) and from host_thread's jump test (libfpv's Respawn). Not from flip, park, resume or
+ * despawn; a Respawn within about 5 m of the launch point is not seen, so the cut stays until
+ * hold-F2. Hits short of the threshold age out of DOWN_WINDOW on their own. */
+static void clear_hits(const char *why) {
+    shot_ring_clear(&g_shots);
+    if (g_down) {
+        logf_("%s: hits reset", why);
+        fpv_input_clear_channels(); /* the pilot's radio again */
+    }
+    g_down = 0;
+}
+
 static void spawn(void) {
     retire_track();
     g_parked = 0;
+    g_kick_seen = ((uint32_t)g_bridge.kick_seq + 1u) & ~1u; /* an old kick, even one being written, never reaches the fresh drone */
+    memcpy(g_home, g_bridge.spawn, sizeof g_home);
+    clear_hits("fresh drone");
     fpv_input_clear_channels(); /* the pilot's radio, if a parked drone had idle sticks */
     if (g_drone) {
         fpv_drone_delete(g_drone);
@@ -2592,6 +2636,35 @@ static void spawn(void) {
     set_message("flying");
     InterlockedExchange(&g_bridge.state, STATE_FLYING);
     fpv_replay_set_available(1);
+}
+
+/* The mod's latest shot kick, once it is whole: applies the newest vector and counts every hit
+ * since the last look. Mid-write or torn: the next tick tries again. */
+static void shot_kick(void) {
+    uint32_t s1 = (uint32_t)g_bridge.kick_seq;
+    if (s1 == g_kick_seen || (s1 & 1u)) return;
+    MemoryBarrier();
+    float k[3] = {g_bridge.kick[0], g_bridge.kick[1], g_bridge.kick[2]};
+    MemoryBarrier();
+    if ((uint32_t)g_bridge.kick_seq != s1) return;
+    uint32_t n = kick_hits(s1, g_kick_seen);
+    g_kick_seen = s1;
+    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : g_down ? "down" : !finite3(k) || dot3(k, k) > 100.0f ? "not a kick" : NULL;
+    if (why) {
+        logf_("shot: kick seq %u ignored (%s)", s1 / 2u, why);
+        return;
+    }
+    if (n > 1) logf_("shot: %u hits since the last look, only the latest kick applied", n);
+    fpv_drone_push(g_drone, k, 0);
+    logf_("shot: kick (%.2f, %.2f, %.2f) seq %u, drone %.1f m/s", k[0], k[1], k[2], s1 / 2u,
+          sqrtf(dot3(g_bridge.velocity, g_bridge.velocity)));
+    double now = qpc_us();
+    for (uint32_t i = 0; i < n && i < SHOT_RING; i++) shot_ring_add(&g_shots, now);
+    if (shot_ring_down(&g_shots, g_down_hits, now, DOWN_WINDOW)) {
+        g_down = 1;
+        logf_("shot down: motors cut until a fresh drone (%u hits in %.1f s)", g_down_hits,
+              (now - g_shots.t[(g_shots.n - g_down_hits) % SHOT_RING]) / 1e6);
+    }
 }
 
 /* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
@@ -2724,6 +2797,7 @@ static DWORD WINAPI host_thread(void *arg) {
             else if (g_bridge.command == CMD_RESUME) resume();
             InterlockedExchange(&g_bridge.done, req);
         }
+        shot_kick();
         uint32_t flips = 0;
         fpv_control_poll(CONTROL_FLIP, &flips);
         if (flips && g_drone && !g_parked) flip();
@@ -2771,10 +2845,10 @@ static DWORD WINAPI host_thread(void *arg) {
             fpv_set_paused(0);
         }
         if (g_drone) {
-            /* Parked: idle sticks, arm switch off, fresher than libfpv's 0.5 s, so the radio or
-             * pad cannot reach the drone. Count 0: every channel at its idle value. */
+            /* Parked or shot down: idle sticks, arm switch off, fresher than libfpv's 0.5 s, so
+             * the radio or pad cannot reach the drone. Count 0: every channel at its idle value. */
             static const float idle[1] = {0.0f};
-            if (g_parked) fpv_input_set_channels(idle, 0);
+            if (g_parked || g_down) fpv_input_set_channels(idle, 0);
             /* Surface and riding state belongs to the paused live drone.
              * Do not advance it for the duration of a recording. */
             int watching = g_bridge.track.mode == REPLAY_GOGGLES || g_bridge.track.mode == REPLAY_FREE;
@@ -2841,6 +2915,17 @@ static DWORD WINAPI host_thread(void *arg) {
                     if (finite3(feet)) fpv_drone_set_pilot_position(g_drone, feet);
                 }
                 if (ticks % 10000 == 5000) log_wind(&frame);
+                /* libfpv's Respawn puts the drone back at the spawn point, with no event of its own:
+                 * the mod's jump test (takeoff::returned_home) on our last published position. */
+                static LONGLONG published;
+                float moved[3] = {frame.position[0] - g_bridge.position[0], frame.position[1] - g_bridge.position[1],
+                                  frame.position[2] - g_bridge.position[2]};
+                float jump = sqrtf(dot3(moved, moved));
+                if (returned_home(jump, (uint64_t)((now.QuadPart - published) * 1000 / freq.QuadPart), frame.position, g_home)) {
+                    logf_("respawn seen: back at the launch point after a jump of %.0f m", jump);
+                    clear_hits("libfpv respawn");
+                }
+                published = now.QuadPart;
                 memcpy(g_bridge.position, frame.position, sizeof g_bridge.position);
                 memcpy(g_bridge.velocity, frame.velocity, sizeof g_bridge.velocity);
                 memcpy(g_bridge.rotation, frame.rotation, sizeof g_bridge.rotation);

@@ -21,14 +21,17 @@ mod los;
 mod menu;
 mod model;
 mod native_quad;
+mod npc;
 mod spin_files;
 mod overlay;
 mod pad_block;
 mod peds;
 mod preset;
+mod react;
 mod reflection;
 mod replay;
 mod spots;
+mod standin;
 mod takeoff;
 mod war;
 mod wind;
@@ -211,11 +214,16 @@ fn register(module: &mut Mod) {
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
     peds::configure(module);
+    npc::configure(module);
+    react::configure(module);
+    standin::configure(module);
     model::configure(module);
     boxer::configure(module);
     spots::configure(module);
     war::configure(module);
     module.on_unload(|game| {
+        npc::end(game);
+        peds::unload(game);
         war::unload(game);
         gear::unload(game);
         spots::unload(game);
@@ -392,7 +400,10 @@ fn register(module: &mut Mod) {
             // People react only to a drone in the air: not parked, not paused, not waiting for
             // the world to load around it.
             let reactions = menu_value(bridge::OPT_NPC_REACTIONS).map(|v| v == 1);
-            peds::update(game, if paused { None } else { reacting_drone() }, reactions);
+            let drone = if paused { None } else { reacting_drone() };
+            peds::update(game, drone, reactions);
+            let on = peds::enabled();
+            npc::tick(game, if on { option(bridge::OPT_PEOPLE_EXTRAS) } else { 0 }, on && option(bridge::OPT_PEOPLE_GAME) >= 1, drone);
             // Goggles on while a flight is on (take_off/fly_on), off once end_flight (or park) ends it.
             let pilot = flight().as_ref();
             let tracking = pilot.and_then(|f| f.los).is_some_and(|v| !v.inspect);
@@ -1063,6 +1074,7 @@ fn park_drone(settle: Settle) {
 
 /// Return the camera to the player and tell the caller how the flight ended.
 fn end_flight(game: &Game<'_>, reason: &str) -> Option<Settle> {
+    npc::end(game);
     let f = flight().take()?;
     if f.recorded.track.watching() { let _ = game.set_streaming_focus(None, 0); }
     // The prop stays where the drone rests, shown now that the FPV camera is gone.

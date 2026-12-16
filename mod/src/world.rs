@@ -378,7 +378,10 @@ fn trace<'g>(
         let Some(hit) = result.map_err(|_| ())? else { return Ok(None) };
         let skip = hit.entity.as_ref().is_some_and(|e| {
             let a = e.address();
-            (own != 0 && a == own) || (player != 0 && (a == player || crate::boxer::is_pilot_gear(a))) || crate::model::spin_part(a)
+            (own != 0 && a == own)
+                || (player != 0 && (a == player || crate::boxer::is_pilot_gear(a)))
+                || crate::model::spin_part(a)
+                || crate::standin::address() == Some(a)
         });
         if !skip {
             return Ok(Some(hit));

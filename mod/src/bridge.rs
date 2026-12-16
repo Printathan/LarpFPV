@@ -8,10 +8,10 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
-pub const MAX_OPTIONS: usize = 20;
+pub const MAX_OPTIONS: usize = 22;
 pub const OSD_COLS: usize = 30;
 pub const OSD_CELLS: usize = 16 * OSD_COLS;
 pub const MAX_PLANES: usize = 48;
@@ -138,6 +138,10 @@ pub struct Bridge {
     hazard_seq: AtomicI32,
     track_seq: AtomicI32,
     track: Track,
+    /// mod -> host: up by 2 per shot that hits, odd while `kick` is written.
+    kick_seq: AtomicI32,
+    /// mod -> host: the latest hit's shove, m/s in game world axes.
+    kick: [f32; 3],
 }
 
 /// One coherent snapshot for the recorded aircraft. No member participates
@@ -247,6 +251,10 @@ pub const OPT_PILOT_GEAR: usize = 17;
 /// War mode: the war drone only, and it explodes on vehicles and people (war.rs).
 pub const OPT_WAR_MODE: usize = 18;
 pub const OPT_NPC_REACTIONS: usize = 19;
+/// People extras: 0 off, 1 on, 2 on with police (npc.rs).
+pub const OPT_PEOPLE_EXTRAS: usize = 20;
+/// People: game reactions: 0 off, 1 on (react.rs).
+pub const OPT_PEOPLE_GAME: usize = 21;
 /// fpv_drone_flags: the pilot's OSD disable switch is on.
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
 /// fpv_drone_flags: libfpv hears the drone from the pilot (its "Hear the drone from" setting and
@@ -265,27 +273,29 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, planes) == 280);
     assert!(core::mem::offset_of!(Bridge, opt_request) == 4320);
     assert!(core::mem::offset_of!(Bridge, opt_values) == 4344);
-    assert!(core::mem::offset_of!(Bridge, opt_labels) == 4424);
-    assert!(core::mem::offset_of!(Bridge, opt_texts) == 4904);
-    assert!(core::mem::offset_of!(Bridge, configurator) == 5704);
-    assert!(core::mem::offset_of!(Bridge, osd_seq) == 5768);
-    assert!(core::mem::offset_of!(Bridge, osd) == 5776);
-    assert!(core::mem::offset_of!(Bridge, pilot) == 6256);
-    assert!(core::mem::offset_of!(Bridge, video_seq) == 6280);
-    assert!(core::mem::offset_of!(Bridge, video_lines) == 6296);
-    assert!(core::mem::offset_of!(Bridge, overlay_open) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
-    assert!(core::mem::offset_of!(Bridge, props_seq) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
-    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
-    assert!(core::mem::offset_of!(Bridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
-    assert!(core::mem::offset_of!(Bridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
-    assert!(core::mem::offset_of!(Bridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
-    assert!(core::mem::offset_of!(Bridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
+    assert!(core::mem::offset_of!(Bridge, opt_labels) == 4432);
+    assert!(core::mem::offset_of!(Bridge, opt_texts) == 4960);
+    assert!(core::mem::offset_of!(Bridge, configurator) == 5840);
+    assert!(core::mem::offset_of!(Bridge, osd_seq) == 5904);
+    assert!(core::mem::offset_of!(Bridge, osd) == 5912);
+    assert!(core::mem::offset_of!(Bridge, pilot) == 6392);
+    assert!(core::mem::offset_of!(Bridge, video_seq) == 6416);
+    assert!(core::mem::offset_of!(Bridge, video_lines) == 6432);
+    assert!(core::mem::offset_of!(Bridge, overlay_open) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES);
+    assert!(core::mem::offset_of!(Bridge, props_seq) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4);
+    assert!(core::mem::offset_of!(Bridge, prop_hubs) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76);
+    assert!(core::mem::offset_of!(Bridge, rotation) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144);
+    assert!(core::mem::offset_of!(Bridge, view) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
+    assert!(core::mem::offset_of!(Bridge, wind) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
+    assert!(core::mem::offset_of!(Bridge, data_dir) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
     assert!(core::mem::size_of::<CameraStep>() == 44);
-    assert!(core::mem::offset_of!(Bridge, camera_step) == 8860);
-    assert!(core::mem::offset_of!(Bridge, hazard_seq) == 8904);
-    assert!(core::mem::offset_of!(Bridge, track) == 8912);
+    assert!(core::mem::offset_of!(Bridge, camera_step) == 8996);
+    assert!(core::mem::offset_of!(Bridge, hazard_seq) == 9040);
+    assert!(core::mem::offset_of!(Bridge, track) == 9048);
     assert!(core::mem::size_of::<Track>() == 200);
-    assert!(core::mem::size_of::<Bridge>() == 9112);
+    assert!(core::mem::offset_of!(Bridge, kick_seq) == 9248);
+    assert!(core::mem::offset_of!(Bridge, kick) == 9252);
+    assert!(core::mem::size_of::<Bridge>() == 9264);
 };
 
 static mut BRIDGE: usize = 0;
@@ -468,6 +478,15 @@ impl Bridge {
             write_volatile(addr_of_mut!((*p).has_water), water.is_some() as u32);
         }
         self.world_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Shoves the drone by `dv` (a shot that hits); returns the hit's number. The host counts
+    /// every hit, and applies the latest kick only when `kick_seq` is even and unchanged across its copy.
+    pub fn kick(&self, dv: Vec3) -> i32 {
+        self.kick_seq.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the host ignores `kick` while kick_seq is odd.
+        unsafe { write_volatile(addr_of_mut!((*self.raw()).kick), [dv.x, dv.y, dv.z]) };
+        self.kick_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1) / 2
     }
 
     pub fn cell_voltage(&self) -> f32 {
