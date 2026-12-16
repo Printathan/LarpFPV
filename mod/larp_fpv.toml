@@ -87,6 +87,12 @@ peds_ragdoll_push = 40
 # One person takes at most one hit in this many milliseconds.
 peds_hit_cooldown_ms = 300
 
+# --- People extras (F4 > Fly > People extras, off by default) ------------------------------
+# With People extras on, an invisible stand-in follows the drone so the game's own AI can target
+# it: police, criminals and civilians dislike it ("On") or hate it ("On, police"). false: no
+# stand-in.
+people_standin = true
+
 # --- War mode (F4 > War mode, off by default) ----------------------------------------------
 # In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
 # when anything touches the trigger on its front (a half disc in the drone's plane reaching 35 cm

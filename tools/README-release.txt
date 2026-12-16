@@ -207,7 +207,9 @@ PEOPLE
 
   F4 > Fly > People extras adds to NPC reactions. It starts off and does nothing while NPC
   reactions are off. With "On, police", three people hit, made to step away or run off within
-  a minute bring wanted level 1.
+  a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI
+  can target it: police, criminals and civilians dislike it, or hate it with "On, police".
+  people_standin = false in larp_fpv.toml turns the stand-in off.
 
 MOVING VEHICLES AND PEOPLE
   On by default: cars and people that move knock the drone away when they run into it, and a

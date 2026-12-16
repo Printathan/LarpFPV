@@ -1,14 +1,14 @@
 //! People extras on top of peds.rs (F4 > Fly > People extras; peds.rs does the looking, stepping
 //! away, running off and hit damage). Nothing here acts while NPC reactions are off. With
 //! "On, police", three people disturbed by the drone (hit, made to step away or run off) within a
-//! minute bring wanted level 1. Home thread only.
+//! minute bring wanted level 1. The stand-in the game's AI can target is standin.rs. Home thread only.
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
-use zrox::Game;
+use zrox::{Game, Vec3};
 
-use crate::peds;
+use crate::{peds, standin};
 
 /// One incident per person per this long; three people's incidents within it bring the police (ms).
 const INCIDENT_MS: u64 = 60_000;
@@ -31,8 +31,12 @@ fn state() -> &'static mut State {
 }
 
 /// Every tick, right after peds::update. `mode`: People extras (0 off, 1 on, 2 also police), 0
-/// while NPC reactions are off.
-pub fn tick(game: &Game<'_>, mode: i32) {
+/// while NPC reactions are off; `drone`: as peds::update has it (None while it is not in the air).
+pub fn tick(game: &Game<'_>, mode: i32, drone: Option<(Vec3, Vec3)>) {
+    standin::stale(game);
+    if let Some((at, velocity)) = drone.filter(|(p, v)| p.is_finite() && v.is_finite()) {
+        standin::tick(game, mode, at, velocity);
+    }
     let s = state();
     let now = game.now_ms();
     let new = peds::take_incidents();
@@ -59,9 +63,10 @@ pub fn tick(game: &Game<'_>, mode: i32) {
     }
 }
 
-/// The end of a flight or of the mod: incidents, counted or not yet handed over by peds.rs, are
-/// dropped.
-pub fn end() {
+/// The end of a flight or of the mod: the stand-in goes, and incidents, counted or not yet handed
+/// over by peds.rs, are dropped.
+pub fn end(game: &Game<'_>) {
+    standin::end(game);
     peds::clear_deferred();
     state().incidents.clear();
 }

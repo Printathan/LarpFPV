@@ -380,7 +380,8 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
     let player = game.player().ok().map(|p| p.entity().address());
     let mut probes = 0u32;
     for e in near {
-        if Some(e.address()) == player {
+        // The People extras stand-in (standin.rs) is the drone, not a person.
+        if Some(e.address()) == player || Some(e.address()) == crate::standin::address() {
             continue;
         }
         let Some(p) = e.as_ped() else { continue };
@@ -814,7 +815,7 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64) {
 }
 
 /// Whether the game's handler for a command is the one this mod was written against.
-fn checked(game: &Game<'_>, (hash, at): (u64, usize)) -> bool {
+pub(crate) fn checked(game: &Game<'_>, (hash, at): (u64, usize)) -> bool {
     game.command_handler(hash) == Some(zrox::hooks::game_base() + at)
 }
 

@@ -118,7 +118,8 @@ since a gamepad's throttle stick springs back to the middle.
   The drone still collides with them. Your choice survives a restart.
 - **F4 → Fly → People extras** adds to NPC reactions. It starts off and does nothing while NPC
   reactions are off. With **On, police**, three people hit, made to step away or run off within
-  a minute bring wanted level 1.
+  a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI can
+  target it: police, criminals and civilians dislike it, or hate it with **On, police**.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
   Animals don't set it off and are kept safe from the blast. A
@@ -220,6 +221,7 @@ or larger can make them run. The mod checks prop size as you change presets.
 | `peds_ragdoll_min_energy` | `40` | Joules needed to knock someone over (a 5" at about 12 m/s) |
 | `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
+| `people_standin` | `true` | With People extras on, an invisible stand-in follows the drone so the game's AI can target it. `false`: no stand-in |
 
 Impact energy is ½ × drone weight × speed². Story and mission characters are left alone so a hit can't
 break a mission. Each hit is logged to `zrox.log` as `ped hit`.
