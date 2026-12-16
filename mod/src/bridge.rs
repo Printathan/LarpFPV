@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 15;
+const VERSION: u32 = 16;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 20;
@@ -135,7 +135,64 @@ pub struct Bridge {
     /// NUL-terminated UTF-8 profile directory, immutable after host startup.
     data_dir: [u8; 260 * 3],
     camera_step: CameraStep,
+    hazard_seq: AtomicI32,
+    track_seq: AtomicI32,
+    track: Track,
 }
+
+/// One coherent snapshot for the recorded aircraft. No member participates
+/// in the live world's physics, surface probes or radio state.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Track {
+    pub mode: u32,
+    pub flags: u32,
+    pub at: [f32; 3],
+    pub rotation: [f32; 4],
+    pub lens: [f32; 3],
+    pub speed: f32,
+    pub volts: f32,
+    pub altitude: f32,
+    pub rate: f32,
+    pub whoop: u32,
+    tan: f32,
+    radius: f32,
+    blades: u32,
+    ducted: u32,
+    axes: [f32; 9],
+    center: [f32; 3],
+    hubs: [f32; 16],
+    broken: u32,
+}
+
+impl Track {
+    pub const GOGGLES: u32 = 1;
+    pub const FREE: u32 = 2;
+
+    pub fn watching(&self) -> bool {
+        matches!(self.mode, Self::GOGGLES | Self::FREE)
+    }
+
+    pub fn props(&self) -> Option<Props> {
+        if !(0.001..0.5).contains(&self.radius) || !(2..=6).contains(&self.blades)
+            || !self.tan.is_finite()
+            || !self.axes.iter().chain(&self.center).chain(&self.hubs).all(|v| v.is_finite())
+        {
+            return None;
+        }
+        Some(Props {
+            tan: self.tan,
+            radius: self.radius,
+            blades: self.blades,
+            ducted: self.ducted != 0,
+            axes: self.axes,
+            center: self.center,
+            hubs: self.hubs,
+            broken: self.broken,
+        })
+    }
+}
+
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
 /// z forward, metres.
@@ -225,7 +282,10 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
     assert!(core::mem::size_of::<CameraStep>() == 44);
     assert!(core::mem::offset_of!(Bridge, camera_step) == 8860);
-    assert!(core::mem::size_of::<Bridge>() == 8904);
+    assert!(core::mem::offset_of!(Bridge, hazard_seq) == 8904);
+    assert!(core::mem::offset_of!(Bridge, track) == 8912);
+    assert!(core::mem::size_of::<Track>() == 200);
+    assert!(core::mem::size_of::<Bridge>() == 9112);
 };
 
 static mut BRIDGE: usize = 0;
@@ -344,6 +404,23 @@ impl Bridge {
 
     pub fn writes(&self) -> i32 {
         self.writes.load(Ordering::Relaxed)
+    }
+
+    pub fn hazards(&self) -> i32 {
+        self.hazard_seq.load(Ordering::Acquire)
+    }
+
+    /// Keep the preceding snapshot if a concurrent publication wins every retry.
+    pub fn track(&self) -> Option<Track> {
+        for _ in 0..8 {
+            let seq = self.track_seq.load(Ordering::Acquire);
+            if seq & 1 != 0 { continue; }
+            // SAFETY: repr(C), all bit patterns valid, bracketed by the host sequence.
+            let track = unsafe { read_volatile(addr_of!(self.track)) };
+            core::sync::atomic::fence(Ordering::Acquire);
+            if self.track_seq.load(Ordering::Relaxed) == seq { return Some(track); }
+        }
+        None
     }
 
     pub fn position(&self) -> Vec3 {

@@ -1,0 +1,73 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index def730c..f1e2ea1 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -202,5 +202,8 @@ enum fpv_init_flags {
+      * then does the overlay offer the player those settings; without it
+      * they are shown as unavailable and frame.video_feed.flags stays 0. */
+-    FPV_INIT_VIDEO_FEED = 1u << 4
++    FPV_INIT_VIDEO_FEED = 1u << 4,
++    /* LarpFPV: let the pilot save and manage recordings, but never substitute
++     * recorded frames for the host's live simulation or start a ghost. */
++    FPV_INIT_NO_PLAYBACK = 1u << 5
+ };
+
+diff --git a/src/client/api_replay.cpp b/src/client/api_replay.cpp
+index 1a10aec..918151d 100644
+--- a/src/client/api_replay.cpp
++++ b/src/client/api_replay.cpp
+@@ -879,4 +879,6 @@ FPV_API uint32_t fpv_replay_host_data(fpv_recording *r, double time, uint32_t ta
+ FPV_API fpv_result fpv_replay_play(const char *path) {
+     REPLAY_INIT();
++    if (L.config.flags & FPV_INIT_NO_PLAYBACK)
++        return setError(FPV_ERROR_BUSY, "This host supports recording only.");
+     if (!L.droneExists) return setError(FPV_ERROR_NOT_FOUND, "a replay plays through fpv_drone_tick: create a drone first");
+     if (replayLockedByCheats())
+@@ -891,4 +893,6 @@ FPV_API fpv_result fpv_replay_play(const char *path) {
+ FPV_API fpv_result fpv_replay_ghost(const char *path) {
+     REPLAY_INIT();
++    if (L.config.flags & FPV_INIT_NO_PLAYBACK)
++        return setError(FPV_ERROR_BUSY, "This host supports recording only.");
+     if (!L.droneExists) return setError(FPV_ERROR_NOT_FOUND, "a ghost flies with the drone: create one first");
+     std::string error;
+diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
+index a20a4b0..3726f1c 100644
+--- a/src/client/overlay/overlay.cpp
++++ b/src/client/overlay/overlay.cpp
+@@ -1956,5 +1956,7 @@ void Overlay::tabReplay() {
+     Lib &L = lib();
+     Settings &st = L.settings;
++    const bool noPlayback = (L.config.flags & FPV_INIT_NO_PLAYBACK) != 0;
+     sectionTitle("Recording");
++    if (noPlayback) ImGui::TextDisabled("This game supports recording only.");
+     bool changed = false;
+     if (ui::checkbox("Record flights", &st.recordFlights)) changed = true;
+@@ -1994,5 +1996,5 @@ void Overlay::tabReplay() {
+     if (!m_replayNote.empty()) ImGui::TextUnformatted(m_replayNote.c_str());
+
+-    if (L.replay.playing) {
++    if (!noPlayback && L.replay.playing) {
+         ImGui::PushID("player");
+         replayPlayer();
+@@ -2069,5 +2071,5 @@ void Overlay::tabReplay() {
+                                 pathToUtf8(pathFromUtf8(bbl).filename()).c_str());
+         const bool playLocked = replayLockedByCheats();
+-        ImGui::BeginDisabled(!L.droneExists);
++        ImGui::BeginDisabled(noPlayback || !L.droneExists);
+         ImGui::BeginDisabled(playLocked);
+         if (ImGui::Button("Play")) {
+@@ -2114,10 +2116,10 @@ void Overlay::tabReplay() {
+             if (ImGui::Button("Cancel")) m_replayDelete.clear();
+         }
+-        if (!L.droneExists) ImGui::TextDisabled("A replay plays in the drone's place: spawn one first.");
+-        if (playLocked) ImGui::TextDisabled("Disarm to play it: cheats are off, and a replay pauses the flight.");
++        if (!noPlayback && !L.droneExists) ImGui::TextDisabled("A replay plays in the drone's place: spawn one first.");
++        if (!noPlayback && playLocked) ImGui::TextDisabled("Disarm to play it: cheats are off, and a replay pauses the flight.");
+         if (m.cheats) ImGui::TextDisabled("Flown with cheats on.");
+-        ImGui::TextDisabled("Fly with it: you fly, the recorded drone flies next to you as a ghost.");
++        if (!noPlayback) ImGui::TextDisabled("Fly with it: you fly, the recorded drone flies next to you as a ghost.");
+         ImGui::PopID();
+     }
+-    replayCameraSection();
++    if (!noPlayback) replayCameraSection();
+ }

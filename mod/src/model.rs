@@ -42,6 +42,7 @@ pub struct Model {
     slot: u32,
     /// The alpha state last set (None: set it at the next place).
     hidden: Option<bool>,
+    guard: crate::reflection::Guard,
     drawn: bool,
     glass_mode: &'static str,
     glass_report: u64,
@@ -89,7 +90,7 @@ impl Model {
         zrox::log!("larp-fpv: drone model created, kind={kind:?}, lookup={known}, slot={slot}");
         // Apply the full attitude immediately, including on a resumed flight.
         unsafe { set_rows(obj, rows) };
-        Some(Model { kind, spin: Spin::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, drawn: false, glass_mode: "", glass_report: 0 })
+        Some(Model { kind, spin: Spin::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, guard: Default::default(), drawn: false, glass_mode: "", glass_report: 0 })
     }
 
     // Reuse the straight-down contact. Do not follow changing terrain in flight.
@@ -124,6 +125,32 @@ impl Model {
     /// The prop's address, to tell it apart in line probe hits.
     pub fn address(&self) -> usize {
         self.obj
+    }
+
+    /// Leave the real drone parked at the live pose while the pilot watches
+    /// another flight. Keep its objects so Stop can resume without streaming.
+    pub fn suspend(&mut self, game: &Game<'_>) {
+        if self.spin.parts[0].is_some() && !self.spin.park(game) { self.stop_spin(); }
+        self.set_hidden(game, true);
+    }
+
+    /// Playback uses native render objects with a second, disjoint set of
+    /// probe exclusions. The full static model covers streaming delays.
+    pub fn place_recorded(
+        &mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3],
+        track: &crate::bridge::Track, paused: bool, draw: bool,
+    ) -> bool {
+        if !self.alive() { return false; }
+        PARTS[10].store(self.obj, Ordering::Relaxed);
+        self.spin.replay_rate = Some(track.rate);
+        let shown = if let Some(props) = track.props().filter(|_| self.kind != Airframe::Stock) {
+            let origin = at - rows[2] * self.drop_m;
+            self.spin.update(game, self.kind, origin, rows, &props, paused, draw)
+        } else {
+            if self.spin.parts[0].is_some() { self.stop_spin(); }
+            false
+        };
+        self.place(game, at, rows, !draw || shown)
     }
 
     fn stop_spin(&mut self) { self.spin=Spin::default(); }
@@ -164,10 +191,14 @@ impl Model {
             let now = game.now_ms();
             if let Some(p) = self.spin.sample(self.kind, b.props(), now) {
                 let setback = if outside {
+                    self.guard = Default::default();
                     Some(0.0)
                 } else {
                     fpv.and_then(|cam| cam.view().ok()).and_then(|view| {
-                        crate::reflection::setback(&p, rows, at, view.position, b.velocity(), self.drop_m)
+                        let margin = if self.kind == Airframe::Five {
+                            self.guard.clearance(now, b.hazards(), rows, at, b.velocity(), &p)?
+                        } else { 0.0 };
+                        crate::reflection::setback(&p, rows, at, view.position, b.velocity(), self.drop_m, margin)
                     })
                 };
                 // Keep the parts together even when lens clearance requires temporarily
@@ -188,7 +219,7 @@ impl Model {
         if !self.spin.parked && self.spin.parts[0].is_some() { self.stop_spin(); }
         // During camera handoff a missing FPV camera does not mean the user
         // selected the outside view. Keep the fallback clear of the lens too.
-        let alive = self.place(game, at, rows, fpv.is_some() || (self.kind != Airframe::Stock && !outside));
+        let alive = self.place(game, at, rows, !outside);
         if alive && glass && inspection_enabled() {
             self.check_glass(game, game.now_ms(), "no active geometry", at - rows[2] * self.drop_m, None);
         }
@@ -264,6 +295,7 @@ impl Model {
     }
 
     pub fn remove(self) {
+        let _ = PARTS[10].compare_exchange(self.obj, 0, Ordering::Relaxed, Ordering::Relaxed);
         if self.alive() {
             // SAFETY: still our live object.
             unsafe { engine::delete_object(self.obj) };

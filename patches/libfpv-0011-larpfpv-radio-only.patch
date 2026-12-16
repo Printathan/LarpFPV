@@ -1,8 +1,8 @@
 diff --git a/include/libfpv.h b/include/libfpv.h
-index 5045a6b..b7cc5a1 100644
+index eab3725..2a96813 100644
 --- a/include/libfpv.h
 +++ b/include/libfpv.h
-@@ -1310,6 +1310,13 @@ FPV_API fpv_result fpv_input_get_status(fpv_input_status *status);
+@@ -1613,6 +1613,13 @@ FPV_API fpv_result fpv_input_get_status(fpv_input_status *status);
  FPV_API void fpv_input_set_channels(const float *channels, uint32_t count);
  FPV_API void fpv_input_clear_channels(void);
  
@@ -17,10 +17,10 @@ index 5045a6b..b7cc5a1 100644
   * code ('A', '0'); the rest use these values. Letters and digits name a
   * physical key position on a US QWERTY keyboard, not the label on the key:
 diff --git a/src/client/api.cpp b/src/client/api.cpp
-index 99fe1dc..9567f51 100644
+index b1f471e..dbfb6da 100644
 --- a/src/client/api.cpp
 +++ b/src/client/api.cpp
-@@ -1441,6 +1441,8 @@ FPV_API void fpv_input_set_channels(const float *ch, uint32_t count) {
+@@ -1545,6 +1545,8 @@ FPV_API void fpv_input_set_channels(const float *ch, uint32_t count) {
  
  FPV_API void fpv_input_clear_channels(void) { lib().input.clearHostChannels(); }
  
@@ -30,7 +30,7 @@ index 99fe1dc..9567f51 100644
  
  FPV_API fpv_result fpv_cli_exec(const char *commands, char **outOutput) {
 diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
-index 48acbf2..93733f7 100644
+index f5eb325..3cc5c53 100644
 --- a/src/client/input/input.cpp
 +++ b/src/client/input/input.cpp
 @@ -259,11 +259,11 @@ bool InputManager::controlOn(uint32_t id) {
@@ -97,7 +97,7 @@ index 48acbf2..93733f7 100644
              st.preferredName = m_preferredName;
              st.preferredMissing = !preferredFound;
              if (st.preferredMissing && !m_preferredWasMissing)
-@@ -595,6 +623,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+@@ -601,6 +629,10 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
                  mapGamepad(*pad, dt, ch);
                  st.source = InputSource::Gamepad;
                  st.deviceName = pad->name;
@@ -108,7 +108,7 @@ index 48acbf2..93733f7 100644
              } else if (m_keyboardEnabled) {
                  mapKeyboard(dt, st.radioDetected, ch);
                  st.source = InputSource::Keyboard;
-@@ -615,7 +647,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+@@ -621,7 +653,7 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
          m_toggleGuid.clear();
      }
      // the wizard's presses are not the game's
@@ -118,13 +118,13 @@ index 48acbf2..93733f7 100644
      if (!radioLost) std::copy(ch, ch + kChannelCount, m_lastOut);
      m_status = st;
 diff --git a/src/client/input/input.h b/src/client/input/input.h
-index 715199a..895c826 100644
+index 1b92359..30a1a8f 100644
 --- a/src/client/input/input.h
 +++ b/src/client/input/input.h
-@@ -275,6 +275,14 @@ public:
-     std::string preferredGuid();
-     // While the wizard is reading raw sticks, flight input is held at idle.
-     void setWizardActive(bool active) { m_wizardActive = active; }
+@@ -281,6 +281,14 @@ public:
+     // The game's radio setup includes the bomb switches (kamikaze builds):
+     // a set-up radio without them reports bombSwitchesMissing.
+     void setBombSwitchesRequired(bool required) { m_bombRequired = required; }
 +    // LarpFPV: the drone listens to the radio only. While a radio is
 +    // connected (mapped or not), gamepads neither fly nor press game
 +    // controls, and a gamepad chosen as the device to fly with is passed
@@ -136,7 +136,7 @@ index 715199a..895c826 100644
  
      // Game controls (any thread). The key of each is the game's default
      // unless setControlKey overrides it (the player's choice).
-@@ -291,7 +299,7 @@ private:
+@@ -297,7 +305,7 @@ private:
      bool mapRadio(const RawDevice &d, const DeviceMapping &m, float out[kChannelCount]);
      void mapGamepad(const RawDevice &d, float dt, float out[kChannelCount]);
      void mapKeyboard(float dt, bool radioDetected, float out[kChannelCount]);
@@ -145,7 +145,7 @@ index 715199a..895c826 100644
  
      std::mutex m_mutex;
      std::string m_dataDir;
-@@ -304,6 +312,9 @@ private:
+@@ -310,6 +318,9 @@ private:
      std::array<bool, 512> m_keys{};
      std::atomic<bool> m_keyboardEnabled{true};
      std::atomic<bool> m_wizardActive{false};

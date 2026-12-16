@@ -89,6 +89,12 @@ impl Game<'_> {
 mod bridge {
     include!("bridge.inc");
 }
+// The synthetic wall scene contains no pilot equipment.
+mod boxer {
+    pub fn is_pilot_gear(_: usize) -> bool {
+        false
+    }
+}
 mod model {
     use super::*;
     pub fn spin_part(_: usize) -> bool {

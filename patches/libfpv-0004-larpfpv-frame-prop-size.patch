@@ -1,11 +1,11 @@
 diff --git a/include/libfpv.h b/include/libfpv.h
-index 7fd0854..530cdf3 100644
+index eef8873..1c1353e 100644
 --- a/include/libfpv.h
 +++ b/include/libfpv.h
-@@ -750,6 +750,13 @@ typedef struct fpv_frame {
-     /* What the goggles show: the optional video feed post-process
-      * (fpv_video_feed above). */
-     fpv_video_feed video_feed;
+@@ -793,6 +793,13 @@ typedef struct fpv_frame {
+     uint32_t camera_kind;
+     fpv_camera reserved;
+     fpv_ghost ghost;
 +
 +    /* LarpFPV: the preset's propellers, for drawing them in the camera view:
 +     * disc radius (host units), blade count, and nonzero for a ducted quad
@@ -15,12 +15,12 @@ index 7fd0854..530cdf3 100644
 +    uint32_t prop_ducted;
  } fpv_frame;
  
- enum fpv_cargo_flags {
+ typedef enum fpv_camera_kind {
 diff --git a/src/client/frame.cpp b/src/client/frame.cpp
-index 9779424..cc96595 100644
+index e8b3ca4..4ec8aef 100644
 --- a/src/client/frame.cpp
 +++ b/src/client/frame.cpp
-@@ -665,6 +665,9 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
+@@ -682,6 +682,9 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
          fov = std::min(std::atan(t) * 360.0f / kPi, 170.0f);
      }
      makeCamera(f.camera, camPos, camFwd, camUp, fov, p.camera.aspect, kFpvCameraNear);
