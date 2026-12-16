@@ -1,44 +1,49 @@
-//! The phone app: the Drone Store's tile in the phone's own home grid
-//! (Stage B), and selecting it opens the store (Stage C); plus the read-only and log-only probes that found how
-//! (stages A1, A2).
+//! The Drone Store inside the phone: a tile on the phone's own home grid that opens the store as a page of the phone.
 //!
-//! The tile and the selection run when the shop is on (shop.rs: the `shop` setting or FPVHOST_SHOP_FORCE). They
-//! install three detours (the UI queue's peek, ARRAY_APPENDED's and ARRAY_CLEARED's implementations, each only if its
-//! bytes match). On the cellphone script's own thread, at its peek of the CELLPHONE channel, the peek detour appends
-//! our tile once the script's fill of the grid has settled (see `Fill`), and decodes the entry the peek returns for
-//! the focus/select rule (`Rule`). When the store can open, the selection of our tile is handed to the script as its
-//! own back message (`exit_entry`: only the parameter in the caller's copy of the entry changes), so the script puts
-//! the phone away itself; the tick then waits for the phone state to leave 9 and opens the store page (shop.rs
-//! `Store`). A grid not ready yet is retried at a later peek, a grid that does not
-//! match what we know is skipped for that fill; an unsafe state (unreadable or unwritable pointer, a class mismatch on
-//! home, the storage or our new objects, a count changed under us, a failed verify) turns the tile off for the session
-//! with one line naming the step; the detours then pass through. So does a store that cannot be reached: REFUSALS_OFF
-//! skipped fills in a row, phone-state handlers not as listed (at start) or unreadable, or a store that did not open
-//! after a selection; `tile_available` then reports false, which gives the shop's F2 its free pass.
+//! The tile is on while the shop is on (shop.rs: the `shop` setting or FPVHOST_SHOP_FORCE). It borrows the phone's
+//! Settings screen: our grid item carries the Settings app's id with our label and picture, so the cellphone script
+//! opens the Settings screen for it itself, and our tile is told from the real Settings tile by its grid index
+//! (`is_ours`). While our page is open, a detour on the game's text lookup (0x1437580D0, as VISE's TextHook does it)
+//! answers the screen's labels with our words (`WORDS`, the order status under the header); nothing of the Settings
+//! screen is changed for good, and the real Settings tile opens the stock screen. The tile shows the game's own
+//! drone-racing picture (`ICON`) and, when focused, the name "Drone Store" under the grid (`LABEL`, written to the
+//! home object the way the script's setter 0x16991 does).
 //!
-//! FPVHOST_PHONE_APP (scripted runs; unset: the tile follows the shop, no probe) is a comma list:
+//! On the cellphone script's own thread, at its peek of the CELLPHONE channel, the peek detour appends our tile once
+//! the script's fill of the grid has settled (`Fill`) and runs `Page` on each record the peek returns. The launch
+//! record goes to the script as it is; every other selection inside our page is captured (its type zeroed, so the
+//! script ignores it and no setting changes) and handed to the tick with the page's generation; records of kinds
+//! other than focus and navigation are zeroed there too, without a press. Row 1 ("Shop") goes to
+//! the script, which opens its list page (the ringtones); at that page's first focus the detour cuts the list to the
+//! store's rows (shop.rs `phone_rows`) with our labels (two per text, so a refill redraws), and at every peek after
+//! that it refills them when they change. A press there goes to shop.rs `select_row` (the store's Buy). The script
+//! clears its list when it leaves the list page, so nothing is put back. The Settings object is new at each launch: a
+//! notify of one of its fields after our launch gives it (`h_field`, a redirect of the field notify's call at
+//! 0x1444CC9C4), and it is checked again before every write. All writes happen on the script's thread with the UI
+//! lock held. B goes back from the list page to the main page, B again to the grid; putting the phone away closes the
+//! page too (the tick).
 //!
-//! * `a1`: no hooks of the probe's own. Each tick, under the UI message queue's own lock, every new entry of the
-//!   CELLPHONE channel's ring buffer is logged (type, index, parameter, names where known), the slot's
-//!   capacity/count/head when they change, other channels' entries in short form, and once the nursery bounds.
-//! * `a2`: `a1` plus log-only detours: the queue peek (H-peek), ARRAY_APPENDED and ARRAY_CLEARED implementations
-//!   (H-app, H-clr), REGISTER_OBJECT's implementation (H-reg) and the CREATE_LOCALIZED_TEXT handler. They record into
-//!   atomics; the tick logs, and dumps the grid after each fill.
-//! * `app=<hex>`: the app id the probe's rule watches (default: ours); e.g. `app=a4feb6f7` (Settings).
-//! * `tile`: the tile and the selection without the shop (a selection is then only logged).
-//! * `notile`: no tile and no selection, even with the shop on.
-//! * `plain`: the tile without Stage D (a copy of the template's picture, no name under the grid), to compare.
+//! Every handler, call site and patched function is checked against 1.0.2.1 at start. A mismatch, an unreadable or
+//! unwritable pointer, a class that is not the expected one, or a grid that keeps refusing our tile turns the tile off
+//! for the session with one `tile off:` line naming the step; the detours then pass through, and `tile_available`
+//! reports false, which gives the shop's F2 its free pass. A list page that cannot be used turns only the list off
+//! (`list off:`): row 1 then orders as with `nolist` from the next launch on (in the launch it went off in, its press
+//! gets a notice). A record that cannot be captured inside our page keeps the page answered until it closes and asks
+//! the phone away; the tile is off after that.
 //!
-//! Stage D (on with the tile unless `plain`): the tile shows the game's own drone-racing picture (`ICON`) and, when it
-//! is focused, the name "Drone Store" under the grid. The name is a text label of ours (`LABEL`) that a detour on the
-//! game's text lookup (0x1437580D0) answers, the way VISE's TextHook does; the peek after the one that returned our
-//! tile's focus writes it to the home object (+0x90 shown, +0x44 and +0x48 the label) and notifies those fields in the
-//! order the script's own setter 0x16991 does.
+//! FPVHOST_PHONE_APP (scripted runs; unset: the tile follows the shop) is a comma list:
 //!
-//! Any failed readability check turns the probe off for the session with one line naming the check. Lines start
-//! with `larp-fpv: phoneapp:`; the probe's `DONE` comes WATCH_MS after the phone was first out.
+//! * `notile`: no tile, even with the shop on.
+//! * `nolist`: no list page: row 1 shows the store's first row and a press on it goes to `select_row`.
+//! * `nofield`: no field-notify redirect, so no Settings object: the list is off (row 1 orders, as with `nolist`).
+//! * `marks`: `SHOT <word>` lines for the runner's stills: `grid-ours` (focus on our tile), `page` (our page's header
+//!   was asked, or HEADER_WAIT_MS passed), `press-<row>`, `list` (the list page shows our rows), `list-press-<row>`,
+//!   `refilled` (the rows after a list press), `main` (back on the main page), `grid-again` (closed with the phone
+//!   still out), `real-settings` (a Settings tile not ours launched).
+//! * `done=<n>`: `DONE pages=<n>` once n pages have closed and the phone is away.
 //!
-//! Host tests: as in shop.rs's top comment, with `mod/src/phoneapp.rs` in place of `mod/src/shop.rs`.
+//! Lines start with `larp-fpv: phoneapp:`. Host tests: as in shop.rs's top comment, with `mod/src/phoneapp.rs` in
+//! place of `mod/src/shop.rs`.
 
 #![cfg_attr(test, allow(dead_code))]
 extern crate alloc;
@@ -47,16 +52,14 @@ pub const CELLPHONE: u32 = 0xc44a_10d7;
 pub const ITEM_FOCUSED: u32 = 0x9847_50e7;
 pub const ITEM_UNFOCUSED: u32 = 0xda4d_50f6;
 pub const ITEM_SELECTED: u32 = 0xb841_988c;
+/// The CELLPHONE reader's fourth record kind (gamemodes 0x19F580, delegate +0x188): it reads the index for the
+/// navigation sound, as ITEM_FOCUSED does. Its two other kinds (0xD4E9057D, 0x29EB385C) are unnamed.
+pub const NAVIGATED: u32 = 0xbb5c_7348;
 pub const LAUNCH_FOCUSED_APP: u32 = 0xe15d_e0a1;
-/// The header texts 0x49097 creates right after the grid (which one depends on a count).
-pub const HEADER_TEXTS: [u32; 3] = [0xcc80_8ddd, 0xb779_d600, 0xa785_3678];
-/// UiHomeScreenApp's registered name and class type; the grid item's and its wrapper's class types.
-pub const HOME_NAME: u32 = 0x5af9_e133;
+/// UiHomeScreenApp's class type; the grid item's and its wrapper's class types.
 pub const HOME_TYPE: u32 = 0x910d_6a0f;
 pub const ITEM_TYPE: u32 = 0x5e56_4f80;
 pub const WRAPPER_TYPE: u32 = 0x3300_f2b0;
-/// Our tile's app id; no stock app uses it.
-pub const OUR_APP: u32 = zrox_rt::hash::joaat("larpfpv_drone_store");
 /// Size of the nursery the registration code tests against (`lea r8, [rdx+0x1fffff]` at 0x1444CCF0C).
 pub const NURSERY_SIZE: usize = 0x20_0000;
 
@@ -76,78 +79,303 @@ pub fn decode(b: &[u8; 24]) -> Entry {
     Entry { kind: u32_at(0), index: u32_at(4), param: u32_at(8), extra: u64::from_le_bytes(extra) }
 }
 
-/// How many entries were pushed since we read up to `next`: the ring's tail is `head + count` (pop only moves the
-/// head). `None` if the slot's values are not a ring (then resync).
-pub fn new_entries(next: u32, head: u32, count: u32, cap: u32) -> Option<u32> {
-    if cap == 0 || head >= cap || count > cap || next >= cap {
-        return None;
-    }
-    let tail = (head + count) % cap;
-    Some((tail + cap - next) % cap)
-}
-
+/// The name of a record parameter our log lines show.
 pub fn name(h: u32) -> &'static str {
     match h {
-        CELLPHONE => "CELLPHONE",
-        0x6bad_79f2 => "Feed",
-        ITEM_FOCUSED => "ITEM_FOCUSED",
-        ITEM_UNFOCUSED => "ITEM_UNFOCUSED",
-        ITEM_SELECTED => "ITEM_SELECTED",
         LAUNCH_FOCUSED_APP => "LaunchFocusedApp",
-        0x42ab_4b87 => "LaunchSuggestionsView",
-        0xf179_81d3 => "SELECT_WIDGET",
-        0xde4d_21cb => "TEMP_EXIT_SCREEN",
-        0x728e_4b44 => "EXIT",
-        0xf3d4_d121 => "exit_app",
-        0x8451_f94f => "Invalid",
-        0x0094_5ad8 => "fitness",
-        0x1a7e_17bc => "gallery",
-        0x2558_4db6 => "camera",
-        0x29db_e068 => "crypto",
-        0x590c_3b27 => "socialmedia",
-        0x5e18_de2b => "weather",
-        0x6715_8214 => "propertymanagement",
-        0x6eaf_6b7d => "news",
-        0xa4fe_b6f7 => "settings",
-        0xc703_db5f => "taxi",
-        0xdaaf_4950 => "contacts",
+        TEMP_EXIT_SCREEN => "TEMP_EXIT_SCREEN",
+        EXIT => "EXIT",
+        EXIT_APP => "exit_app",
+        SETTINGS => "settings",
         _ => "",
     }
 }
 
-/// Section 2's rule: our tile focused, then Accept (`LaunchFocusedApp`), or a selection carrying our id.
-#[derive(Default)]
-pub struct Rule {
-    focused: bool,
-}
-
-impl Rule {
-    /// Feeds one CELLPHONE entry; true when it is the selection of `app`.
-    pub fn step(&mut self, e: &Entry, app: u32) -> bool {
-        match e.kind {
-            ITEM_FOCUSED => self.focused = e.param == app,
-            ITEM_UNFOCUSED if e.param == app => self.focused = false,
-            ITEM_SELECTED => return e.param == app || (e.param == LAUNCH_FOCUSED_APP && self.focused),
-            _ => {}
-        }
-        false
-    }
-}
-
-/// The home grid's own back message parameter (B on the home grid: ITEM_SELECTED with it, index 0).
+/// The home grid's own back message parameter (B on the home grid: ITEM_SELECTED with it, index 0); inside a page,
+/// one of the records that close it.
 pub const TEMP_EXIT_SCREEN: u32 = 0xde4d_21cb;
 
-/// The entry the script gets instead of the selection of our tile when the store will open: its own back message,
-/// so it puts the phone away itself. Only the parameter (bytes 8..12) changes; the index stays, as the exit path
-/// (dispatch 0x19F6A9, handler 0x1D7424) never reads it. None: leave the entry as it is (`ours`: the rule's verdict
-/// on this entry; `store`: the store can open).
-pub fn exit_entry(b: &[u8; 24], ours: bool, store: bool) -> Option<[u8; 24]> {
-    if !(ours && store && decode(b).kind == ITEM_SELECTED) {
-        return None;
+/// The borrowed Settings screen: our tile carries Settings' own app id, so the script launches the Settings
+/// screen for it, and the text detour answers that screen's labels with our words while our page is open. Our label
+/// at +4 tells our item from the real Settings tile in the grid, its grid index tells their records apart.
+pub const SETTINGS: u32 = 0xa4fe_b6f7;
+/// Back inside an app, and the app's own exit: with TEMP_EXIT_SCREEN, the records that close our page.
+pub const EXIT: u32 = 0x728e_4b44;
+pub const EXIT_APP: u32 = 0xf3d4_d121;
+/// The Settings screen's labels (sixm `screen_texts`): the header and the line under it, the two rows, the section and
+/// the plug-in row. The line under the header (STATUS_LABEL) is the store's status, shop.rs `PHONE_STATUS`.
+pub const HEADER: u32 = 0x0c71_08c0;
+pub const STATUS_LABEL: u32 = 0x8c61_189d;
+/// Row 1 ("Shop", the stock Ringtone row that opens the list page) and the first plug-in row.
+pub const ROW1_LABEL: u32 = 0x2680_6143;
+pub const PLUGIN_LABEL: u32 = 0x22d8_a919;
+/// The header shows the player's name, not HEADER (runs E1, E2b: 0x49B643BB, "Lucia"; HEADER never asked). Ober
+/// Driver overwrites these two labels as the Settings header (mod survey). Answered while our page is open.
+pub const NAME_LABELS: [u32; 2] = [0x3e22_3e66, 0x49b6_43bb];
+pub const WORDS: [(u32, &[u8]); 7] = [
+    (HEADER, b"Drone Store\0"),
+    (0xbf03_bca5, b"Order status\0"),
+    (ROW1_LABEL, b"Shop\0"),
+    (0x4e69_2a09, b"LarpFPV\0"),
+    (PLUGIN_LABEL, b"FPV drone\0"),
+    (NAME_LABELS[0], b"Drone Store\0"),
+    (NAME_LABELS[1], b"Drone Store\0"),
+];
+/// The six Settings labels that must have the game's text before any is answered (the start check).
+pub const CHECKED: [u32; 6] = [HEADER, STATUS_LABEL, WORDS[1].0, WORDS[2].0, WORDS[3].0, WORDS[4].0];
+/// Row 1's text while the list is off for the session.
+pub const UNAVAILABLE: &[u8] = b"Store unavailable\0";
+
+/// The Settings data object's fields the script notifies, from the object (gamemodes 0x08BD45, `FADDR n` is +8+n):
+/// +0x38, +0x40 (the player character's name label, not HEADER: run E2's "Lucia"), +0x44 STATUS_LABEL, the flags
+/// +0x48..+0x56 (each written and notified only when it changes), +0x58 the plug-in label (at build), +0x68.
+pub const SETTINGS_NOTIFIED: [usize; 12] = [0x38, 0x40, 0x44, 0x48, 0x4a, 0x4e, 0x50, 0x51, 0x52, 0x56, 0x58, 0x68];
+
+/// Whether `o` holds the two constant labels the script writes into the Settings object: STATUS_LABEL at +0x44
+/// (gamemodes 0x08BDF9) and the plug-in label at +0x58 (sixm's own check). Its class is the caller's to check.
+pub fn settings_labels(o: usize, rd32: &impl Fn(usize) -> Option<u32>) -> bool {
+    o % 8 == 0 && rd32(o + 0x44) == Some(STATUS_LABEL) && rd32(o + 0x58) == Some(PLUGIN_LABEL)
+}
+
+/// The Settings object a script notify of `field` belongs to, if any.
+pub fn settings_base(field: usize, rd32: &impl Fn(usize) -> Option<u32>) -> Option<usize> {
+    SETTINGS_NOTIFIED.iter().filter_map(|&off| field.checked_sub(off)).find(|&o| settings_labels(o, rd32))
+}
+
+/// Whether a grid item (its id and label) is our tile: Settings' id with our label.
+pub fn our_item(id: u32, label: u32) -> bool {
+    id == SETTINGS && label == LABEL
+}
+
+/// A record about our tile: Settings' id at our grid index (`our`: None while no tile of ours is known on the grid).
+pub fn is_ours(e: &Entry, our: Option<u32>) -> bool {
+    e.param == SETTINGS && our == Some(e.index)
+}
+
+/// The page state both threads share as one atomic: even, the grid (no page of ours); odd, our page is open. Every
+/// transition adds one, so the value is also the page's generation.
+pub fn open(state: u32) -> bool {
+    state & 1 == 1
+}
+
+/// The tick's close (the phone was put away): the next state, if a page is open.
+pub fn close(state: u32) -> Option<u32> {
+    open(state).then(|| state.wrapping_add(1))
+}
+
+/// Whether a press captured in page `press` is still to act on: that page is the one open now.
+pub fn press_due(press: u32, state: u32) -> bool {
+    open(state) && press == state
+}
+
+/// A captured press for the tick, one atomic word: the page state it came in, whether on the list page, a bit that
+/// says it is a press (so the tick takes it with one swap to 0), its row.
+pub fn press_word(state: u32, list: bool, row: u32) -> u64 {
+    u64::from(state) << 32 | u64::from(list) << 31 | 1 << 30 | u64::from(row & 0x3fff_ffff)
+}
+
+/// The press in a word the tick swapped out, None for 0 (no press since the last swap).
+pub fn press_of(w: u64) -> Option<(u32, bool, u32)> {
+    (w >> 30 & 1 == 1).then(|| ((w >> 32) as u32, w >> 31 & 1 == 1, w as u32 & 0x3fff_ffff))
+}
+
+/// Whether row 1 of the main page orders (the store's first row) instead of opening the list page: with `nolist`, or
+/// with the list off since before this launch (`off_at`: the launch count when it went off). In the launch it went
+/// off in, row 1 still reads "Shop" on screen, so its press only gets the notice.
+pub fn row1_orders(nolist: bool, off_at: Option<u32>, launch: u32) -> bool {
+    nolist || off_at.is_some_and(|a| a < launch)
+}
+
+/// Row 1's press on the Settings main page (ITEM_SELECTED, index LIST_ROW, run E1): the script opens its list page.
+pub const LIST_OPEN: u32 = 0x9493_ef99;
+pub const LIST_ROW: u32 = 1;
+/// The list page's texts (shop.rs PHONE_ROWS, checked in the live code) and the most rows the store has.
+pub const LIST_TEXTS: usize = 6;
+pub const LIST_ROWS: usize = 2;
+/// Our labels for the list rows: two per text (banks a and b), so every refill changes a row's label and the UI,
+/// which redraws a row only when its label changes, shows it.
+pub const LIST_LABELS: [[u32; LIST_TEXTS]; 2] = {
+    use zrox_rt::hash::joaat;
+    [
+        [joaat("larpfpv_store_a0"), joaat("larpfpv_store_a1"), joaat("larpfpv_store_a2"), joaat("larpfpv_store_a3"), joaat("larpfpv_store_a4"), joaat("larpfpv_store_a5")],
+        [joaat("larpfpv_store_b0"), joaat("larpfpv_store_b1"), joaat("larpfpv_store_b2"), joaat("larpfpv_store_b3"), joaat("larpfpv_store_b4"), joaat("larpfpv_store_b5")],
+    ]
+};
+
+/// The text index a label of ours stands for.
+pub fn list_text(label: u32) -> Option<usize> {
+    LIST_LABELS.iter().find_map(|bank| bank.iter().position(|&l| l == label))
+}
+
+/// The store's rows as the tick publishes them for the detour: the count in the low byte, each row's text index in
+/// the bytes above it.
+pub fn pack_rows(rows: &[usize]) -> u32 {
+    rows.iter().take(LIST_ROWS).enumerate().fold(rows.len().min(LIST_ROWS) as u32, |w, (i, &t)| w | (t as u32 & 0xff) << (8 * (i + 1)))
+}
+
+pub fn unpack_rows(w: u32) -> (u32, [usize; LIST_ROWS]) {
+    let text = |i: u32| ((w >> (8 * (i + 1))) as usize & 0xff).min(LIST_TEXTS - 1);
+    ((w & 0xff).min(LIST_ROWS as u32), [text(0), text(1)])
+}
+
+/// What the list page shows: the stock row count (our rows stay within it), how many rows of ours, in which label
+/// bank, and their texts (`pack_rows`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub stock: u32,
+    pub n: u32,
+    pub bank: usize,
+    pub rows: u32,
+}
+
+impl Shown {
+    /// The first fill of a stock list of `stock` rows with `want`: None if either is empty.
+    pub fn first(stock: u32, want: u32) -> Option<Shown> {
+        let n = unpack_rows(want).0.min(stock);
+        (n > 0).then_some(Shown { stock, n, bank: 0, rows: want })
     }
-    let mut e = *b;
-    e[8..12].copy_from_slice(&TEMP_EXIT_SCREEN.to_le_bytes());
-    Some(e)
+
+    /// The refill for `want` (the count recomputed, within the stock rows; the other bank): None when the rows are
+    /// the same and no redraw is asked (`force`), or there are none.
+    pub fn refill(&self, want: u32, force: bool) -> Option<Shown> {
+        let n = unpack_rows(want).0.min(self.stock);
+        (n > 0 && (force || want != self.rows)).then_some(Shown { n, bank: 1 - (self.bank & 1), rows: want, ..*self })
+    }
+
+    /// The label row `row` gets.
+    pub fn label(&self, row: u32) -> u32 {
+        LIST_LABELS[self.bank & 1][unpack_rows(self.rows).1[(row as usize).min(LIST_ROWS - 1)]]
+    }
+}
+
+/// One change of the list's count, in the order the UI must hear it: the count to write, then the row told as
+/// removed (from the end), or one more told as appended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resize {
+    Removed(u32),
+    Appended,
+}
+
+pub fn resize(from: u32, to: u32) -> impl Iterator<Item = (u32, Resize)> {
+    (to..from).rev().map(move |i| (to, Resize::Removed(i))).chain((from..to).map(|i| (i + 1, Resize::Appended)))
+}
+
+/// What the peek detour does with a record (`Page::step`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Pass,
+    /// The focus moved onto our tile.
+    OursFocused,
+    /// Our tile was launched: our page opens; the record goes to the script as it is, which opens Settings.
+    Open,
+    /// A Settings tile that is not ours was launched: stock words.
+    Stock,
+    /// A press inside our page: the type in the caller's copy is zeroed, so the script ignores and pops it.
+    Capture,
+    /// The captured record peeked again: zeroed again, not a new press.
+    Again,
+    /// Back or exit inside our page: it closes.
+    Close,
+    /// Row 1 on our main page, the list usable: the record goes to the script, which opens its list page.
+    ListOpen,
+    /// Back (any of the exits) on the list page: the script goes back to the main page and clears its list.
+    ListBack,
+    /// A focus on the list page: the first one fills it.
+    ListFocus,
+    /// A record inside our page of a kind that is neither a focus nor a selection (`Page::inside`): zeroed like a
+    /// capture, but not a press.
+    Drop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Other,
+    Ours,
+    Settings,
+}
+
+/// The peek detour's page machine: the grid (with which Settings tile has the focus), or our page open.
+pub struct Page {
+    /// As `open`; the caller loads it from the shared atomic before each step and publishes a change. Opening and
+    /// closing add one, the list page's opening and leaving two (a new generation, still open).
+    pub state: u32,
+    /// Our page is on its list page.
+    pub list: bool,
+    /// Set by the caller before each step: row 1 may open the list page now (else its press is captured).
+    pub list_ok: bool,
+    focus: Focus,
+    /// The last record and what was done with it: a record peeked twice is acted on once.
+    last: Option<([u8; 24], Act)>,
+}
+
+impl Page {
+    pub const fn new() -> Self {
+        Page { state: 0, list: false, list_ok: false, focus: Focus::Other, last: None }
+    }
+
+    /// One CELLPHONE record the peek returned (`our`: our tile's grid index, None when nothing may be ours).
+    pub fn step(&mut self, b: &[u8; 24], our: Option<u32>) -> Act {
+        if !open(self.state) {
+            self.list = false; // closed by the tick (phone away) since the last step
+        }
+        if let Some((last, act)) = self.last {
+            if last == *b {
+                return if matches!(act, Act::Capture | Act::Again | Act::Drop) { Act::Again } else { Act::Pass };
+            }
+        }
+        let e = decode(b);
+        let act = if open(self.state) { self.inside(&e) } else { self.grid(&e, our) };
+        self.state = self.state.wrapping_add(match act {
+            Act::Open | Act::Close => 1,
+            Act::ListOpen | Act::ListBack => 2,
+            _ => 0,
+        });
+        match act {
+            Act::ListOpen => self.list = true,
+            Act::ListBack | Act::Close => self.list = false,
+            _ => {}
+        }
+        self.last = Some((*b, act));
+        act
+    }
+
+    fn inside(&self, e: &Entry) -> Act {
+        match (e.kind, e.param) {
+            // Any exit on the list page counts as back: wrongly back on the grid loses one captured press there, wrongly
+            // closed would let the main page's presses reach the real settings.
+            (ITEM_SELECTED, EXIT | TEMP_EXIT_SCREEN | EXIT_APP) if self.list => Act::ListBack,
+            (ITEM_SELECTED, EXIT | TEMP_EXIT_SCREEN | EXIT_APP) => Act::Close,
+            (ITEM_SELECTED, LIST_OPEN) if !self.list && e.index == LIST_ROW && self.list_ok => Act::ListOpen,
+            (ITEM_SELECTED, _) => Act::Capture,
+            (ITEM_FOCUSED, _) if self.list => Act::ListFocus,
+            // The script's other delegates may act on a Settings row (none seen in runs E1, E2b); NAVIGATED is its
+            // navigation (it plays the navigation sound).
+            (ITEM_FOCUSED | ITEM_UNFOCUSED | NAVIGATED, _) => Act::Pass,
+            _ => Act::Drop,
+        }
+    }
+
+    fn grid(&mut self, e: &Entry, our: Option<u32>) -> Act {
+        let ours = is_ours(e, our);
+        match e.kind {
+            ITEM_FOCUSED => {
+                let was = core::mem::replace(&mut self.focus, if ours { Focus::Ours } else if e.param == SETTINGS { Focus::Settings } else { Focus::Other });
+                if ours && was != Focus::Ours { Act::OursFocused } else { Act::Pass }
+            }
+            ITEM_UNFOCUSED if e.param == SETTINGS && ours == (self.focus == Focus::Ours) => {
+                self.focus = Focus::Other;
+                Act::Pass
+            }
+            ITEM_SELECTED => match (e.param, self.focus) {
+                (LAUNCH_FOCUSED_APP, Focus::Ours) if our.is_some() => Act::Open,
+                (LAUNCH_FOCUSED_APP, Focus::Ours | Focus::Settings) => Act::Stock,
+                (SETTINGS, _) if ours => Act::Open,
+                (SETTINGS, _) => Act::Stock,
+                _ => Act::Pass,
+            },
+            _ => Act::Pass,
+        }
+    }
 }
 
 pub fn in_nursery(addr: usize, start: usize) -> bool {
@@ -188,11 +416,11 @@ impl Name {
         self.pending.take().is_some_and(|a| a == appends && !cleared)
     }
 
-    /// The entry this peek returned (`appends`: the home grid's append count now).
-    pub fn entry(&mut self, e: &Entry, appends: u32) {
+    /// The entry this peek returned (`ours`: it is about our tile; `appends`: the home grid's append count now).
+    pub fn entry(&mut self, e: &Entry, ours: bool, appends: u32) {
         match e.kind {
-            ITEM_FOCUSED => self.pending = (e.param == OUR_APP).then_some(appends),
-            ITEM_UNFOCUSED if e.param == OUR_APP => self.pending = None,
+            ITEM_FOCUSED => self.pending = ours.then_some(appends),
+            ITEM_UNFOCUSED if ours => self.pending = None,
             _ => {}
         }
     }
@@ -231,15 +459,13 @@ impl Refusals {
     }
 }
 
-/// Our item's field bytes: the template's with our id, no badge, enabled, no pulse; `styled` (Stage D): our label at
-/// +4 and our picture at +8, else the template's stay.
-pub fn our_fields(template: [u8; FIELDS], styled: bool) -> [u8; FIELDS] {
+/// Our item's field bytes: the template's with Settings' id, our label at +4 and our picture at +8, no badge,
+/// enabled, no pulse.
+pub fn our_fields(template: [u8; FIELDS]) -> [u8; FIELDS] {
     let mut f = template;
-    f[..4].copy_from_slice(&OUR_APP.to_le_bytes());
-    if styled {
-        f[4..8].copy_from_slice(&LABEL.to_le_bytes());
-        f[8..0x10].copy_from_slice(&ICON.to_le_bytes());
-    }
+    f[..4].copy_from_slice(&SETTINGS.to_le_bytes());
+    f[4..8].copy_from_slice(&LABEL.to_le_bytes());
+    f[8..0x10].copy_from_slice(&ICON.to_le_bytes());
     (f[0x10], f[0x11], f[0x12]) = (0, 1, 0);
     f
 }
@@ -332,20 +558,17 @@ mod live {
     use alloc::vec::Vec;
     use core::cell::UnsafeCell;
     use core::ffi::c_void;
-    use core::fmt::Write;
     use core::ptr::read_volatile;
-    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{AcqRel, Acquire, Relaxed, Release}};
 
     use zrox::{hooks, log, Game};
     use zrox_rt::layout::game::{LOCK_ENTER, LOCK_LEAVE, SUPPORTED};
     use zrox_rt::link::game_addr;
 
+    /// _GET_MOBILE_PHONE_STATE_FOR_PED and _IS_PED_MOBILE_PHONE_ACTIVE: shop.rs's phone watch (`shop::phone_out`), which
+    /// closes our page when the phone is put away, needs both (as in shop.rs `game_side`).
     const PHONE_STATE: (u64, usize) = (0xa056_7ffc_02a3_0d36, 0x04c1_35f0); // Ped -> int
-    /// _IS_PED_MOBILE_PHONE_ACTIVE: with PHONE_STATE, what shop.rs's phone watch needs (`shop::phone_out` is None
-    /// without both); as in shop.rs `game_side`.
     const PHONE_ACTIVE: (u64, usize) = (0x7030_af24_5d52_aa90, 0x04c1_8200); // Ped -> BOOL
-    /// _GET_MOBILE_PHONE_STATE_FOR_PED while the phone is out (runs phoneA/phoneB: 5 or -1 once put away).
-    const PHONE_OUT: i32 = 9;
     /// `new(out, class)`, the script heap's object allocator, and the array store (with its reference barrier).
     const NEW: (u32, &[u8]) = (0x007c_d470, &[0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8d, 0x5c, 0x24, 0x28, 0x48, 0x89, 0xce, 0x48, 0x89, 0xd7]);
     const ARRAY_STORE: (u32, &[u8]) = (0x03df_dbb0, &[0x4c, 0x8b, 0x49, 0x20, 0x48, 0x89, 0xc8, 0x45, 0x8b, 0x51, 0x6c, 0x41, 0xf6, 0xc2, 0x1c, 0x74, 0x50]);
@@ -357,6 +580,7 @@ mod live {
         0xdd, 0x06, 0x0f, 0x92, 0xc1, 0x48, 0x3d, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x93, 0xc2, 0x08, 0xca, 0x75, 0x4b, 0x48, 0x8b, 0x0d, 0x99, 0x05,
         0xdd, 0x06, 0x48, 0xc1, 0xe8, 0x09, 0xc6, 0x04, 0x01, 0x01,
     ]);
+    const NURSERY_START: u32 = 0x0abc_e178;
     const CARD_BASE: u32 = 0x0abc_e1e8;
     const CARDS: u32 = 0x0abc_e1f8;
     /// _EVENTS_UI_NOTIFY_ARRAY_APPENDED and _EVENTS_UI_NOTIFY_FIELD_CHANGED: (hash, handler RVA).
@@ -376,29 +600,36 @@ mod live {
     /// (which the text system's init sets to TEXT_ANY_TABLE through this same setter, 0x14375E101).
     const TABLE_SET: (u32, &[u8]) = (0x009b_30d0, &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x4c, 0x8b, 0x39, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf]);
     const DEFAULT_TABLE: u32 = 0x0ab4_44d8;
-    /// How long the phone may take to go away after the exit message, and how old (ticks) a selection may be when
-    /// the tick first sees it (one left over from a paused tick is dropped).
-    const CLOSE_MS: u64 = 3000;
-    const FRESH_TICKS: u32 = 2;
-    /// Ticks after `open_menu` when the store must be open (Z-ROX handles the request after this tick).
-    const OPEN_TICKS: u32 = 2;
-    /// `mov rax, [rip+0x5953881]; ret` at 0x1444D1120: the queue manager's getter; the pointer lives at QUEUE_MGR.
-    const QUEUE_GETTER: (u32, [u8; 8]) = (0x044d_1120, [0x48, 0x8b, 0x05, 0x81, 0x38, 0x95, 0x05, 0xc3]);
-    const QUEUE_MGR: u32 = 0x09e2_49a8;
-    /// `mov rdx, [rip+0x6701270]` and `lea r8, [rdx+0x1fffff]` in REGISTER_OBJECT's handler: the nursery start global.
-    const NURSERY_SITES: [(u32, [u8; 7]); 2] = [
-        (0x044c_cf01, [0x48, 0x8b, 0x15, 0x70, 0x12, 0x70, 0x06]),
-        (0x044c_cf0c, [0x4c, 0x8d, 0x82, 0xff, 0xff, 0x1f, 0x00]),
-    ];
-    const NURSERY_START: u32 = 0x0abc_e178;
-    const MAX_GROUPS: u32 = 256;
-    const MAX_CAP: u32 = 4096;
-    const GROUP: usize = 0x210;
-    const LINES_PER_TICK: u32 = 100;
-    const MAX_ITEMS: u32 = 64;
-    const WATCH_MS: u64 = 120_000;
-    /// Without any phone-out, the run ends this long after the first tick with a player.
-    const NO_PHONE_MS: u64 = 150_000;
+    /// PAD::SET_CONTROL_VALUE_NEXT_FRAME (control, action, value) -> BOOL with the menu's cancel, as Ober Driver puts
+    /// the phone away. Only for a page whose presses can no longer be captured.
+    const CANCEL: (u64, usize) = (0x045c_4fa1_175d_a798, 0x04bd_5e70);
+    const MENU_CANCEL: u32 = zrox_rt::hash::joaat("input_game_menu_cancel");
+    const CANCELS: u32 = 10;
+    /// The Settings data object's class type, its list's (at +0x90), the list storage's and the list item's (sixm
+    /// `game_home.rs`); the object is told by its labels (`settings_labels`), the item keeps its label at +0x10.
+    const SETTINGS_TYPE: u32 = 0x4503_d726;
+    const LIST_TYPE: u32 = 0x847b_8fc4;
+    const STORAGE_TYPE: u32 = 0xe4bf_15e8;
+    const LIST_ITEM_TYPE: u32 = 0x4b8d_3a8d;
+    const SETTINGS_LIST: usize = 0x90;
+    const ITEM_LABEL: usize = 0x10;
+    /// The field notify's handler from its entry through its call of the notify implementation: the UI lock
+    /// (`lea rdi, [0x14AAD44E0]; call 0x140004B40`) is taken before the call, and rcx is the field address
+    /// (`mov rax, [rsi]; mov rcx, [rax]`). The call at FIELD_CALL (`E8 47 B5 04 FD`) is redirected to `h_field`.
+    const FIELD_HANDLER: (u32, &[u8]) = (0x044c_c9a0, &[
+        0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xce, 0x78, 0x28, 0x48, 0x8d, 0x3d, 0x2a, 0x7b, 0x60, 0x06,
+        0x48, 0x89, 0xf9, 0xe8, 0x82, 0x81, 0xb3, 0xfb, 0x48, 0x8b, 0x06, 0x48, 0x8b, 0x08, 0xe8, 0x47, 0xb5, 0x04, 0xfd,
+    ]);
+    const FIELD_CALL: u32 = 0x044c_c9c4;
+    /// The field notify implementation `(field)` (sixm checks the same bytes).
+    const FIELD_IMPL: (u32, &[u8]) = (0x0151_7f10, &[0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce, 0xe8]);
+    /// The list's removed notify `(field, index)` (sixm `NOTIFY_REMOVED`), called with the UI lock held.
+    const REMOVED: (u32, &[u8]) = (0x05e5_26e0, &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x68, 0x89, 0xd6, 0x48, 0x8d, 0x54, 0x24, 0x28, 0x48, 0xc7, 0x02, 0x00, 0x00, 0x00, 0x00]);
+    const _: () = assert!(LIST_TEXTS == crate::shop::PHONE_ROWS.len());
+    /// Settings-object lines per page, and how long the page mark waits for the header's lookup.
+    const FIELD_LINES_MAX: u32 = 4;
+    const HEADER_WAIT_MS: u64 = 3000;
+    const NO_INDEX: u32 = u32::MAX;
 
     struct Hook {
         name: &'static str,
@@ -407,87 +638,86 @@ mod live {
         f: *const c_void,
         orig: &'static AtomicUsize,
     }
-    static ORIG: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+    static ORIG: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 
-    /// Off for the session (a failed check); the hooks pass through.
-    static OFF: AtomicBool = AtomicBool::new(false);
-    /// The hooks record (stage a2 with every hook in).
-    static RECORDING: AtomicBool = AtomicBool::new(false);
-    /// The tile and the selection are on: the one flag both the tick and the detours follow (set by `configure`,
-    /// confirmed by `start`, cleared for the session by an unsafe state). BUSY: the peek detour is in the tile's code
-    /// (also keeps our own append out of the appended count); TICK counts mod ticks for `Fill`.
+    /// The tile and the page are on: the one flag both the tick and the detours follow (set by `configure`, confirmed
+    /// by `start`, cleared for the session by an unsafe state). BUSY: a detour is in the tile's code (also keeps our
+    /// own append and notifies out of our detours); TICK counts mod ticks for `Fill`.
     static TILE: AtomicBool = AtomicBool::new(false);
     /// TILE is final for the session: `configure` left it off, or `start` has run (before that TILE is only the wish).
     static DECIDED: AtomicBool = AtomicBool::new(false);
     static BUSY: AtomicBool = AtomicBool::new(false);
     static TICK: AtomicU32 = AtomicU32::new(0);
-    /// Our tile was selected (at tick SELECTED_AT); the tick opens the store once the phone is away. STORE: the store
-    /// can open this run (shop.rs `active`, copied at configure for the detour's thread).
-    static SELECTED: AtomicBool = AtomicBool::new(false);
-    static SELECTED_AT: AtomicU32 = AtomicU32::new(0);
-    static STORE: AtomicBool = AtomicBool::new(false);
-    /// Stage D: STYLED, our picture and label on the tile; NAME, the name under the grid (its text detour is in and
-    /// no check failed); NAMES counts the writes, for stage a2's dump.
-    static STYLED: AtomicBool = AtomicBool::new(false);
+    /// Stage D: the name under the grid and our label (its text detour is in and no check failed).
     static NAME_ON: AtomicBool = AtomicBool::new(false);
-    static NAMES: AtomicU32 = AtomicU32::new(0);
-    /// Stage a2: landings of our tile and the index of the last one, for the tick's dump after the append.
-    static LANDINGS: AtomicU32 = AtomicU32::new(0);
-    static LANDED_AT: AtomicU32 = AtomicU32::new(0);
     /// The class instance sizes were logged (once per session, when the gate first passes).
     static SIZES_SAID: AtomicBool = AtomicBool::new(false);
-    static PEEKS: AtomicU32 = AtomicU32::new(0);
-    static PEEK_HITS: AtomicU32 = AtomicU32::new(0);
-    static PEEK_SCRIPT: AtomicU32 = AtomicU32::new(0);
     static APPENDS: AtomicU32 = AtomicU32::new(0);
-    static CLEARS: AtomicU32 = AtomicU32::new(0);
     /// The home grid's last event: the tick of its last append, and whether a clear came after it (`Fill`).
     static APPEND_TICK: AtomicU32 = AtomicU32::new(0);
     static CLEARED: AtomicBool = AtomicBool::new(false);
     static GRID_HOME: AtomicUsize = AtomicUsize::new(0);
-    static REGS: AtomicU32 = AtomicU32::new(0);
-    static REG_HOME: AtomicUsize = AtomicUsize::new(0);
-    static TEXT: AtomicU32 = AtomicU32::new(0);
 
-    struct Chan {
-        key: u32,
-        cap: u32,
-        buf: usize,
-        next: u32,
-        head: u32,
-        count: u32,
-    }
+    /// PAGE: the page state (`open`), shared by the peek detour, the text detour and the tick. OUR_INDEX: our tile's
+    /// grid index, NO_INDEX from a change of the grid until our tile is on it again.
+    static PAGE: AtomicU32 = AtomicU32::new(0);
+    static OUR_INDEX: AtomicU32 = AtomicU32::new(NO_INDEX);
+    /// The six Settings labels are the game's (checked with the phone out): only then are they answered.
+    static WORDS_ON: AtomicBool = AtomicBool::new(false);
+    /// A failure while the page was open: nothing is ours any more, the phone is asked away, the tile goes off at
+    /// the page's close (`cleanup`).
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    /// The last captured press for the tick (`press_word`, 0: none) and its parameter. The parameter is stored first
+    /// but may be a later press's when two come within nanoseconds; only row 1's LIST_OPEN check and logs read it.
+    static PRESS: AtomicU64 = AtomicU64::new(0);
+    static PRESS_PARAM: AtomicU32 = AtomicU32::new(0);
+    static LAUNCHES: AtomicU32 = AtomicU32::new(0);
+    static CLOSES: AtomicU32 = AtomicU32::new(0);
+    /// The status line's entry (shop.rs `phone_status`), set by the tick.
+    static STATUS: AtomicUsize = AtomicUsize::new(0);
+    /// The page state whose header was first answered (the `page` mark).
+    static HEADER_AT: AtomicU32 = AtomicU32::new(0);
+    /// For the tick's marks: the focus moved onto our tile; a Settings tile not ours was launched.
+    static MARK_OURS: AtomicBool = AtomicBool::new(false);
+    static MARK_STOCK: AtomicBool = AtomicBool::new(false);
+    /// The list page: NOLIST (`nolist`, D3: the order on main-page row 1); LIST_OFF, the list cannot be used this
+    /// session (a start check, or a failure on it).
+    static NOLIST: AtomicBool = AtomicBool::new(false);
+    static LIST_OFF: AtomicBool = AtomicBool::new(false);
+    /// LAUNCHES when the list went off (`row1_orders`); NO_INDEX until then.
+    static LIST_OFF_AT: AtomicU32 = AtomicU32::new(NO_INDEX);
+    /// The Settings object a field notify showed in this page (forgotten at each launch: the screen builds a new one),
+    /// checked again before any use. FIELD_LINES: its log lines left in this page.
+    static SETTINGS_AT: AtomicUsize = AtomicUsize::new(0);
+    static FIELD_LINES: AtomicU32 = AtomicU32::new(FIELD_LINES_MAX);
+    /// The store's rows for the list (`pack_rows`, the tick publishes); REFILL: redraw them after a press.
+    static ROWS_WANT: AtomicU32 = AtomicU32::new(0);
+    static REFILL: AtomicBool = AtomicBool::new(false);
+    /// For the tick: the page state our rows were filled in (NO_INDEX: none shown), fills, refills, backs to the main
+    /// page, a list failure to tell the player.
+    static LIST_SHOWN: AtomicU32 = AtomicU32::new(NO_INDEX);
+    static LIST_FILLS: AtomicU32 = AtomicU32::new(0);
+    static REFILLS: AtomicU32 = AtomicU32::new(0);
+    static LIST_BACKS: AtomicU32 = AtomicU32::new(0);
+    static LIST_NOTICE: AtomicBool = AtomicBool::new(false);
 
+    /// The tick's own state: `marks` (SHOT lines for the runner), `done=<n>`, whether the six Settings labels were
+    /// decided, and what the tick last saw of the page, the closes and the list.
     struct State {
-        probe: bool,
-        /// Our selection was acted on then; the store opens once the phone is away.
-        closing: Option<u64>,
-        /// The tick `open_menu` was asked at; OPEN_TICKS later the store must be open.
-        opening: Option<u32>,
-        a2: bool,
-        app: u32,
         started: bool,
-        nursery: usize,
-        chans: Vec<Chan>,
-        rule: Rule,
-        cell_entries: u32,
-        phone_since: u64,
-        player_since: u64,
-        done: bool,
-        /// The last queue summary logged, and whether this tick's scan found a CELLPHONE slot.
-        queue_seen: String,
-        cell_slot: bool,
-        cell_absent: bool,
-        seen_appends: u32,
-        fill_pending: bool,
-        fills: u32,
-        landings: u32,
-        last_home: usize,
-        script_logged: bool,
-        regs_logged: u32,
-        names: u32,
-        budget: u32,
-        dropped: u32,
+        marks: bool,
+        done_pages: Option<u32>,
+        done_said: bool,
+        words: Option<bool>,
+        page_seen: u32,
+        page_since: u64,
+        page_marked: bool,
+        closes: u32,
+        cancels: u32,
+        list_fills: u32,
+        list_backs: u32,
+        /// After a list press: the REFILLS count whose arrival is marked `refilled`.
+        refill_at: Option<u32>,
     }
 
     struct Slot(UnsafeCell<Option<State>>);
@@ -518,74 +748,36 @@ mod live {
         rd::<usize>(obj).and_then(|c| rd::<u32>(c + 0x18))
     }
 
-    impl State {
-        fn line(&mut self) -> bool {
-            if self.budget == 0 {
-                self.dropped += 1;
-                return false;
-            }
-            self.budget -= 1;
-            true
-        }
-
-        fn fail(&mut self, check: &str) {
-            OFF.store(true, Relaxed);
-            log!("larp-fpv: phoneapp: off: {check} failed");
-        }
-    }
-
-    /// Reads FPVHOST_PHONE_APP once while the mod registers (after shop::configure): inert with the shop off and the
-    /// variable unset.
+    /// Reads FPVHOST_PHONE_APP once while the mod registers (after shop::configure): inert with the shop off.
     pub fn configure() {
         let v = zrox_rt::win32::env_var("FPVHOST_PHONE_APP").unwrap_or_default();
         let words: Vec<&str> = v.split(',').map(str::trim).filter(|w| !matches!(*w, "" | "0")).collect();
-        let mut app = OUR_APP;
-        for h in words.iter().filter_map(|w| w.strip_prefix("app=")) {
-            match u32::from_str_radix(h.trim_start_matches("0x"), 16) {
-                Ok(id) => app = id,
-                Err(_) => log!("larp-fpv: phoneapp: app {h:?} ignored (hex)"),
-            }
-        }
         let has = |w: &str| words.contains(&w);
-        let a2 = has("a2");
-        let probe = a2 || has("a1");
-        let tile = (crate::shop::active() || has("tile")) && !has("notile");
+        let tile = crate::shop::active() && !has("notile");
         DECIDED.store(!tile, Relaxed);
-        if !probe && !tile {
+        if !tile {
             return;
         }
-        let styled = tile && !has("plain");
-        log!("larp-fpv: phoneapp: on ({}), probe {}, tile {tile} (id {OUR_APP:#010x}), stage D {styled}, probe app {app:#010x}", v.trim(), if a2 { "a2" } else if probe { "a1" } else { "off" });
-        TILE.store(tile, Relaxed);
-        STYLED.store(styled, Relaxed);
-        STORE.store(crate::shop::active(), Relaxed);
+        log!("larp-fpv: phoneapp: on ({}): the Drone Store tile borrows the Settings screen", v.trim());
+        TILE.store(true, Relaxed);
+        NOLIST.store(has("nolist"), Relaxed);
+        if has("nofield") && !has("nolist") {
+            list_off("nofield: no field-notify redirect, so no Settings object");
+        }
         *state() = Some(State {
-            probe,
-            closing: None,
-            opening: None,
-            a2,
-            app,
             started: false,
-            nursery: 0,
-            chans: Vec::new(),
-            rule: Rule::default(),
-            cell_entries: 0,
-            phone_since: 0,
-            player_since: 0,
-            done: false,
-            queue_seen: String::new(),
-            cell_slot: false,
-            cell_absent: false,
-            seen_appends: 0,
-            fill_pending: false,
-            fills: 0,
-            landings: 0,
-            last_home: 0,
-            script_logged: false,
-            regs_logged: 0,
-            names: 0,
-            budget: 0,
-            dropped: 0,
+            marks: has("marks"),
+            done_pages: words.iter().filter_map(|w| w.strip_prefix("done=")).find_map(|n| n.parse::<u32>().ok()),
+            done_said: false,
+            words: None,
+            page_seen: 0,
+            page_since: 0,
+            page_marked: false,
+            closes: 0,
+            cancels: 0,
+            list_fills: 0,
+            list_backs: 0,
+            refill_at: None,
         });
     }
 
@@ -601,337 +793,280 @@ mod live {
         TICK.fetch_add(1, Relaxed);
         if !s.started {
             s.started = true;
-            start(game, s);
+            start(game);
             DECIDED.store(true, Relaxed);
         }
-        if TILE.load(Relaxed) {
-            select(game, s);
-        }
-        if !s.probe || OFF.load(Relaxed) || s.done {
-            return;
-        }
-        s.budget = LINES_PER_TICK;
-        if s.dropped > 0 {
-            log!("larp-fpv: phoneapp: {} lines not logged (rate limit)", s.dropped);
-            s.dropped = 0;
-        }
-        if s.nursery == 0 && NURSERY_SITES.iter().all(|(rva, b)| code_is(*rva, b)) {
-            s.nursery = rd::<usize>(game_addr(NURSERY_START)).unwrap_or(0);
-            if s.nursery != 0 {
-                log!("larp-fpv: phoneapp: nursery {:#x}..{:#x}", s.nursery, s.nursery + NURSERY_SIZE);
-            }
-        }
-        read_queue(s);
-        if OFF.load(Relaxed) {
-            return;
-        }
-        if RECORDING.load(Relaxed) {
-            report_hooks(s);
-        }
-        let now = game.now_ms();
-        let player = game.player().is_ok();
-        if s.player_since == 0 && player {
-            s.player_since = now;
-        }
-        let out = player && phone_out(game);
-        let absent = out && !s.cell_slot;
-        if absent && !s.cell_absent && s.line() {
-            log!("larp-fpv: phoneapp: phone out but the queue has no CELLPHONE slot");
-        }
-        s.cell_absent = absent;
-        if s.phone_since == 0 && out {
-            s.phone_since = now;
-            log!("larp-fpv: phoneapp: phone out");
-        }
-        let why = if s.phone_since != 0 && now >= s.phone_since + WATCH_MS {
-            ""
-        } else if s.phone_since == 0 && s.player_since != 0 && now >= s.player_since + NO_PHONE_MS {
-            "no_phone_out_150s "
-        } else {
-            return;
-        };
-        s.done = true;
-        let stage = if RECORDING.swap(false, Relaxed) { "a2" } else { "a1" }; // the hooks stop recording here
-        log!(
-            "larp-fpv: phoneapp: DONE {stage} {why}cellphone_entries={} fills={} appends={} clears={} peeks={} peek_hits={} registers={}",
-            s.cell_entries,
-            s.fills,
-            APPENDS.load(Relaxed),
-            CLEARS.load(Relaxed),
-            PEEKS.load(Relaxed),
-            PEEK_HITS.load(Relaxed),
-            REGS.load(Relaxed)
-        );
+        page_tick(game, s);
     }
 
     /// The first tick: the checks and the detours.
-    fn start(game: &Game<'_>, s: &mut State) {
-        if s.probe && !code_is(QUEUE_GETTER.0, QUEUE_GETTER.1.as_slice()) {
-            s.fail("queue getter bytes at 0x1444D1120");
+    fn start(game: &Game<'_>) {
+        TILE.store(false, Relaxed); // on again only once its detours are in
+        let missing = [
+            (!crate::peds::checked(game, NOTIFY_APPENDED), "NOTIFY_ARRAY_APPENDED handler"),
+            (!crate::peds::checked(game, NOTIFY_FIELD), "NOTIFY_FIELD_CHANGED handler"),
+            (!code_is(NEW.0, NEW.1), "new() bytes"),
+            (!code_is(ARRAY_STORE.0, ARRAY_STORE.1), "array store bytes"),
+            (!code_is(BARRIER.0, BARRIER.1), "array store barrier bytes"),
+            // Without them a page is never closed by the phone going away.
+            (!(crate::peds::checked(game, PHONE_STATE) && crate::peds::checked(game, PHONE_ACTIVE)), "phone state handlers"),
+            (!crate::peds::checked(game, CANCEL), "SET_CONTROL_VALUE_NEXT_FRAME handler"),
+            (!TEXT_LOCK_SITES.iter().all(|(rva, b)| code_is(*rva, b)), "text lock sites"),
+            (!code_is(TABLE_SET.0, TABLE_SET.1), "table handle setter"),
+        ];
+        if let Some((_, what)) = missing.iter().find(|m| m.0) {
+            log!("larp-fpv: phoneapp: tile off: {what} not as on 1.0.2.1");
+            return;
         }
-        let mut tile = TILE.swap(false, Relaxed); // on again only once its detours are in
-        if tile {
-            let missing = [
-                (!crate::peds::checked(game, NOTIFY_APPENDED), "NOTIFY_ARRAY_APPENDED handler"),
-                (!code_is(NEW.0, NEW.1), "new() bytes"),
-                (!code_is(ARRAY_STORE.0, ARRAY_STORE.1), "array store bytes"),
-                (!code_is(BARRIER.0, BARRIER.1), "array store barrier bytes"),
-                // Without them the store's wait for the phone to go away can never end: off before any rewrite.
-                (STORE.load(Relaxed) && !(crate::peds::checked(game, PHONE_STATE) && crate::peds::checked(game, PHONE_ACTIVE)), "phone state handlers"),
-            ];
-            if let Some((_, what)) = missing.iter().find(|m| m.0) {
-                log!("larp-fpv: phoneapp: tile off: {what} not as on 1.0.2.1");
-                tile = false;
-            }
+        // Our labels must be no labels of the game's (else it would read our texts there too); before the detour.
+        if let Some(t) = game.text(LABEL) {
+            log!("larp-fpv: phoneapp: tile off: label {LABEL:#010x} is the game's ({t:?})");
+            return;
         }
-        if !(s.a2 || tile) {
+        // The list labels too, list or not: the text detour answers them at all times.
+        if let Some(l) = LIST_LABELS.iter().flatten().copied().find(|&l| game.text(l).is_some()) {
+            log!("larp-fpv: phoneapp: tile off: our list label {l:#010x} is the game's ({:?})", game.text(l));
             return;
         }
         game.command_count(); // build Z-ROX's command index while the text handler's bytes are still the game's
         // The text handler can also run outside the script lock: a small residual race, as camera_guard accepts.
-        let all = zrox_rt::engine::script_locked(|| install_hooks(if s.a2 { &[0, 1, 2, 3, 4] } else { &[0, 1, 2] }));
-        if !all && tile {
+        if !zrox_rt::engine::script_locked(|| install_hooks(&[0, 1, 2])) {
             log!("larp-fpv: phoneapp: tile off: its detours are not in");
-            tile = false;
+            return;
         }
-        RECORDING.store(all && s.a2, Relaxed);
-        TILE.store(all && tile, Relaxed);
-        if tile && STYLED.load(Relaxed) {
-            // Our label must be no label of the game's (else it would read our text there too).
-            let name = if !crate::peds::checked(game, NOTIFY_FIELD) {
-                log!("larp-fpv: phoneapp: name off: NOTIFY_FIELD_CHANGED handler not as on 1.0.2.1");
-                false
-            } else if !TEXT_LOCK_SITES.iter().all(|(rva, b)| code_is(*rva, b)) {
-                log!("larp-fpv: phoneapp: name off: the text lock sites are not as on 1.0.2.1");
-                false
-            } else if !code_is(TABLE_SET.0, TABLE_SET.1) {
-                log!("larp-fpv: phoneapp: name off: the table handle setter is not as on 1.0.2.1");
-                false
-            } else if let Some(t) = game.text(LABEL) {
-                log!("larp-fpv: phoneapp: name off: label {LABEL:#010x} is the game's ({t:?})");
-                false
-            } else {
-                // SAFETY: the game's own recursive lock functions (patcher-verified sites) on the lock checked above.
-                let enter: extern "C" fn(usize) = unsafe { core::mem::transmute(game_addr(LOCK_ENTER.rva)) };
-                let leave: extern "C" fn(usize) = unsafe { core::mem::transmute(game_addr(LOCK_LEAVE.rva)) };
-                enter(game_addr(TEXT_LOCK));
-                let ok = install_hooks(&[5]);
-                leave(game_addr(TEXT_LOCK));
-                ok
-            };
-            NAME_ON.store(name, Relaxed);
-            if name {
-                log!("larp-fpv: phoneapp: name on: label {LABEL:#010x} reads {:?}; picture {ICON:#018x}", game.text(LABEL));
+        // The list page needs the Settings object, which the field redirect finds (decision D2, option 2).
+        if !NOLIST.load(Relaxed) && !LIST_OFF.load(Relaxed) {
+            // The script lock is the UI lock the handler takes before the call: no thread is inside it meanwhile.
+            match zrox_rt::engine::script_locked(install_field) {
+                Ok(()) => log!("larp-fpv: phoneapp: field redirect installed at {FIELD_CALL:#x} (call of {:#x})", FIELD_IMPL.0),
+                Err(e) => list_off(&alloc::format!("the field redirect at {FIELD_CALL:#x} is not in ({e})")),
             }
         }
-    }
-
-    /// _GET_MOBILE_PHONE_STATE_FOR_PED of the player (None: the handler is not the listed one).
-    fn phone_state(game: &Game<'_>) -> Option<i32> {
-        if !crate::peds::checked(game, PHONE_STATE) {
-            return None;
+        if !NOLIST.load(Relaxed) && !code_is(REMOVED.0, REMOVED.1) {
+            list_off("the list's removed-notify bytes at 0x145E526E0 are not as on 1.0.2.1");
         }
-        let mut a = zrox::commands::Args::new();
-        a.handle(zrox::commands::player_ped(game));
-        // SAFETY: (Ped) -> int; checked handler.
-        unsafe { game.call_by_hash(PHONE_STATE.0, &a, 1) }.map(|r| r.i32())
-    }
-
-    /// The phone is out (state 9; _IS_PED_MOBILE_PHONE_ACTIVE is true only while it comes out).
-    fn phone_out(game: &Game<'_>) -> bool {
-        phone_state(game) == Some(PHONE_OUT)
-    }
-
-    /// Stage C in the tick: our tile was selected, so B closes the phone the way the player would, and once it is
-    /// away the store opens.
-    fn select(game: &Game<'_>, s: &mut State) {
-        let (now, tick) = (game.now_ms(), TICK.load(Relaxed));
-        if let Some(at) = s.opening {
-            if tick.wrapping_sub(at) < OPEN_TICKS {
-                return;
-            }
-            s.opening = None;
-            // Z-ROX's open_menu reports nothing: a handler error (the shop without a readable record) or a menu that
-            // cannot be shown leaves the menu closed, with a `menu:` line of its own.
-            if !game.menu_open() {
-                TILE.store(false, Relaxed);
-                log!("larp-fpv: phoneapp: tile off: the store did not open after a selection (see the `menu:` line); the detours pass through for the rest of the session");
-                return;
-            }
-        }
-        // The detour already turned the selection into the exit message (the phone was out: its home grid sent it);
-        // here only a selection the tick sees late is dropped, as the phone may have been closed and reopened since.
-        if SELECTED.swap(false, Relaxed) && s.closing.is_none() {
-            let age = TICK.load(Relaxed).wrapping_sub(SELECTED_AT.load(Relaxed));
-            if age > FRESH_TICKS {
-                log!("larp-fpv: phoneapp: our tile's selection is {age} ticks old: dropped, no store");
-            } else {
-                s.closing = Some(now);
-            }
-        }
-        let Some(since) = s.closing else { return };
-        // The shop's watch (shop::tick runs after this tick, so it reads as of the previous tick).
-        match crate::shop::phone_out() {
-            Some(true) if now < since + CLOSE_MS => {}
-            Some(true) => {
-                s.closing = None;
-                log!("larp-fpv: phoneapp: the phone was still out {CLOSE_MS} ms after the exit message: store not opened");
-            }
-            None => {
-                s.closing = None;
-                TILE.store(false, Relaxed);
-                log!("larp-fpv: phoneapp: tile off: the phone state cannot be read, so the store can never open after a selection; the detours pass through for the rest of the session");
-            }
-            Some(false) => {
-                s.closing = None;
-                log!("larp-fpv: phoneapp: phone away {} ms after the exit message: store asked to open", now - since);
-                game.open_menu();
-                s.opening = Some(tick);
-            }
-        }
-    }
-
-    /// Copies every new ring entry of every channel under the queue lock, then logs them.
-    fn read_queue(s: &mut State) {
-        let Some(mgr) = rd::<usize>(game_addr(QUEUE_MGR)) else { return s.fail("queue manager pointer") };
-        s.cell_slot = false;
-        if mgr == 0 {
-            return note_queue(s, String::from("mgr=0")); // the UI is not up yet
-        }
-        if !readable(mgr, 0x38) {
-            return s.fail("queue manager");
-        }
-        // SAFETY: the game's own recursive lock functions (patcher-verified sites), on the lock the queue code takes.
+        // SAFETY: the game's own recursive lock functions (patcher-verified sites) on the lock checked above.
         let enter: extern "C" fn(usize) = unsafe { core::mem::transmute(game_addr(LOCK_ENTER.rva)) };
         let leave: extern "C" fn(usize) = unsafe { core::mem::transmute(game_addr(LOCK_LEAVE.rva)) };
-        let mut new: Vec<(u32, Entry)> = Vec::new();
-        let mut slots: Vec<(u32, u32, u32, u32, usize)> = Vec::new();
-        let mut seen = String::from("mgr=nonzero ");
-        enter(mgr + 8);
-        let failed = collect(s, mgr, &mut new, &mut slots, &mut seen);
-        leave(mgr + 8);
-        if let Err(check) = failed {
-            return s.fail(check);
+        enter(game_addr(TEXT_LOCK));
+        let name = install_hooks(&[3]);
+        leave(game_addr(TEXT_LOCK));
+        if !name {
+            log!("larp-fpv: phoneapp: tile off: the text detour is not in");
+            return;
         }
-        note_queue(s, seen);
-        for (key, cap, count, head, buf) in slots {
-            if key == CELLPHONE && s.line() {
-                log!("larp-fpv: phoneapp: CELLPHONE slot cap={cap} count={count} head={head} buf={buf:#x}");
-            }
-            if count == cap && s.line() {
-                log!("larp-fpv: phoneapp: chan {key:#010x}({}) ring full (count=cap={cap}): pushes since the last read may be unseen", name(key));
-            }
-        }
-        for (key, e) in new {
-            if key != CELLPHONE {
-                if s.line() {
-                    log!("larp-fpv: phoneapp: chan {key:#010x}({}) type={:#010x}({})", name(key), e.kind, name(e.kind));
-                }
-                continue;
-            }
-            s.cell_entries += 1;
-            if s.line() {
-                log!(
-                    "larp-fpv: phoneapp: CELLPHONE entry #{} type={:#010x}({}) index={} param={:#010x}({}) extra={:#x}",
-                    s.cell_entries,
-                    e.kind,
-                    name(e.kind),
-                    e.index,
-                    e.param,
-                    name(e.param),
-                    e.extra
-                );
-            }
-            if s.rule.step(&e, s.app) && s.line() {
-                log!("larp-fpv: phoneapp: rule: selection of app {:#010x} (the store would open)", s.app);
-            }
+        NAME_ON.store(true, Relaxed);
+        TILE.store(true, Relaxed);
+        log!("larp-fpv: phoneapp: tile on: label {LABEL:#010x} reads {:?}; picture {ICON:#018x}", game.text(LABEL));
+    }
+    // --- Route A: the borrowed Settings screen ------------------------------------------------------------------
+
+    fn our_index() -> Option<u32> {
+        let i = OUR_INDEX.load(Relaxed);
+        (i != NO_INDEX).then_some(i)
+    }
+
+    /// The one cleanup of a page, run by whoever moved PAGE from open to closed (the peek detour on back or exit,
+    /// the tick on phone-away). The words are the game's again from that store on; nothing else was changed.
+    fn cleanup(why: &str) {
+        CLOSES.fetch_add(1, Release);
+        log!("larp-fpv: phoneapp: page closed: {why}; the Settings labels are the game's again");
+        if FAILED.load(Relaxed) && TILE.swap(false, Relaxed) {
+            log!("larp-fpv: phoneapp: tile off: after the failure above; the detours pass through for the rest of the session");
         }
     }
 
-    /// Logs what the queue reader sees, when it changed.
-    fn note_queue(s: &mut State, seen: String) {
-        if seen != s.queue_seen {
-            if s.line() {
-                log!("larp-fpv: phoneapp: queue {seen}");
-            }
-            s.queue_seen = seen;
+    /// The list page cannot be used this session: row 1 is consumed with a notice in this launch, and orders (the
+    /// store's first row, as with `nolist`) from the next launch on (the page itself stays).
+    fn list_off(why: &str) {
+        if !LIST_OFF.swap(true, Relaxed) {
+            LIST_OFF_AT.store(LAUNCHES.load(Relaxed), Relaxed);
+            log!("larp-fpv: phoneapp: list off: {why}; row 1 orders from the next launch on, as with nolist");
         }
     }
 
-    /// Under the queue lock: the bounded scan of the channel map (see the notes for the layout).
-    fn collect(
-        s: &mut State,
-        mgr: usize,
-        new: &mut Vec<(u32, Entry)>,
-        slots: &mut Vec<(u32, u32, u32, u32, usize)>,
-        seen: &mut String,
-    ) -> Result<(), &'static str> {
-        let groups = rd::<u32>(mgr + 0x28).ok_or("queue group count")?;
-        let table = rd::<usize>(mgr + 0x30).ok_or("queue table pointer")?;
-        if groups == 0 {
-            seen.push_str("groups=0");
-            return Ok(());
-        }
-        if groups > MAX_GROUPS || !readable(table, groups as usize * GROUP) {
-            return Err("queue table");
-        }
-        let (mut with_cap, mut list) = (0, String::new());
-        for g in 0..groups as usize {
-            for i in 0..16 {
-                // SAFETY: inside the table checked above.
-                let ctrl = unsafe { read_volatile((table + g * GROUP + i) as *const u8) };
-                if ctrl & 0x80 != 0 {
-                    continue; // empty or deleted
-                }
-                let slot = table + g * GROUP + 0x10 + i * 0x20;
-                // SAFETY: inside the table checked above.
-                let (key, cap, count, head, buf) = unsafe {
-                    (
-                        read_volatile(slot as *const u32),
-                        read_volatile((slot + 8) as *const u32),
-                        read_volatile((slot + 0xc) as *const u32),
-                        read_volatile((slot + 0x10) as *const u32),
-                        read_volatile((slot + 0x18) as *const usize),
-                    )
-                };
-                s.cell_slot |= key == CELLPHONE;
-                let _ = write!(list, " {key:#010x}({})={cap}/{count}/{head}", name(key));
-                if cap == 0 {
-                    continue; // a channel that never held a message
-                }
-                with_cap += 1;
-                if cap > MAX_CAP || !readable(buf, cap as usize * 24) {
-                    return Err("queue ring buffer");
-                }
-                let c = match s.chans.iter().position(|c| c.key == key) {
-                    Some(at) => &mut s.chans[at],
-                    None => {
-                        s.chans.push(Chan { key, cap, buf, next: head, head: u32::MAX, count: u32::MAX });
-                        s.chans.last_mut().unwrap()
-                    }
-                };
-                if c.cap != cap || c.buf != buf {
-                    (c.cap, c.buf, c.next) = (cap, buf, head); // the ring was replaced
-                }
-                if (c.head, c.count) != (head, count) {
-                    (c.head, c.count) = (head, count);
-                    slots.push((key, cap, count, head, buf));
-                }
-                let Some(n) = new_entries(c.next, head, count, cap) else { return Err("queue ring indices") };
-                for k in 0..n {
-                    let at = (c.next + k) % cap;
-                    // SAFETY: inside the ring checked above.
-                    let b = unsafe { read_volatile((buf + at as usize * 24) as *const [u8; 24]) };
-                    new.push((key, decode(&b)));
-                }
-                c.next = (c.next + n) % cap;
-            }
-        }
-        let _ = write!(seen, "groups={groups} slots_with_cap={with_cap} slots(cap/count/head):{list}");
-        Ok(())
+    fn row1_orders_now() -> bool {
+        let at = LIST_OFF_AT.load(Relaxed);
+        row1_orders(NOLIST.load(Relaxed), (at != NO_INDEX).then_some(at), LAUNCHES.load(Relaxed))
     }
 
-    // --- Stage a2: log-only detours ------------------------------------------------------------------------------
+    /// A failure in page mode. With the page open, it stays answered (and its presses captured where they can be)
+    /// until it closes; nothing is ours any more and the tick asks the phone away; `cleanup` then switches the tile off.
+    fn tile_off(why: &str) {
+        if open(PAGE.load(Acquire)) {
+            FAILED.store(true, Relaxed);
+            log!("larp-fpv: phoneapp: {why}: the page stays until it closes (the phone is asked away), then the tile is off");
+        } else {
+            TILE.store(false, Relaxed);
+            log!("larp-fpv: phoneapp: tile off: {why}; the detours pass through for the rest of the session");
+        }
+    }
+
+    fn mark(s: &State, word: &str) {
+        if s.marks {
+            log!("larp-fpv: phoneapp: SHOT {word}");
+        }
+    }
+
+    /// The page in the tick: the label check, the status line and the list's rows, the close on phone-away, the
+    /// captured presses, marks, `done=`, and the phone asked away after a failure.
+    fn page_tick(game: &Game<'_>, s: &mut State) {
+        let now = game.now_ms();
+        // The shop's watch, as of its previous tick (shop::tick runs after this one).
+        let out = crate::shop::phone_out();
+        if s.words.is_none() && TILE.load(Relaxed) {
+            words_check(game, s, out == Some(true));
+        }
+        let state = PAGE.load(Acquire);
+        if let (Some(false), Some(next)) = (out, close(state)) {
+            if PAGE.compare_exchange(state, next, AcqRel, Acquire).is_ok() {
+                cleanup("phone put away");
+            }
+        }
+        let state = PAGE.load(Acquire);
+        if state != s.page_seen {
+            log!("larp-fpv: phoneapp: page {} -> {state} ({})", s.page_seen, if open(state) { "open" } else { "closed" });
+            // The list page's opening and leaving are new generations of the same launch: one `page` mark per launch.
+            if open(state) && !open(s.page_seen) {
+                (s.page_since, s.page_marked) = (now, false);
+            }
+            s.page_seen = state;
+            s.refill_at = None;
+        }
+        if let Some((from, list, row)) = press_of(PRESS.swap(0, Acquire)) {
+            press(game, s, from, list, row, PRESS_PARAM.load(Relaxed), state);
+        }
+        publish_rows(game);
+        if LIST_NOTICE.swap(false, Relaxed) {
+            crate::shop::notice(game, "Drone Shop: the store list is not available this session. Press B to go back.");
+        }
+        let fills = LIST_FILLS.load(Acquire);
+        if fills != s.list_fills {
+            s.list_fills = fills;
+            mark(s, "list");
+        }
+        if s.refill_at.is_some_and(|n| REFILLS.load(Acquire).wrapping_sub(n) < u32::MAX / 2) {
+            s.refill_at = None;
+            mark(s, "refilled");
+        }
+        let backs = LIST_BACKS.load(Acquire);
+        if backs != s.list_backs {
+            s.list_backs = backs;
+            s.refill_at = None;
+            mark(s, "main");
+        }
+        if MARK_OURS.swap(false, Relaxed) {
+            mark(s, "grid-ours");
+        }
+        if MARK_STOCK.swap(false, Relaxed) {
+            mark(s, "real-settings");
+        }
+        if open(state) && !s.page_marked {
+            let asked = HEADER_AT.load(Relaxed) == state;
+            if asked || now >= s.page_since + HEADER_WAIT_MS {
+                s.page_marked = true;
+                if !asked {
+                    log!("larp-fpv: phoneapp: page {state}: the header was not asked within {HEADER_WAIT_MS} ms of the launch");
+                }
+                mark(s, "page");
+            }
+        }
+        let closes = CLOSES.load(Acquire);
+        if closes != s.closes {
+            s.closes = closes;
+            if out == Some(true) {
+                mark(s, "grid-again");
+            }
+        }
+        if let Some(n) = s.done_pages {
+            if !s.done_said && closes >= n && out == Some(false) && !open(state) {
+                s.done_said = true;
+                log!("larp-fpv: phoneapp: DONE pages={n}");
+            }
+        }
+        if FAILED.load(Relaxed) && open(state) && s.cancels < CANCELS {
+            s.cancels += 1;
+            ask_phone_away(game, s.cancels);
+        }
+    }
+
+    /// The store's state for the page: the line under the header and the list's rows (the detour refills when they
+    /// change). The entries are static, so this may change while a page shows them.
+    fn publish_rows(game: &Game<'_>) {
+        let st = crate::shop::state_now(game);
+        STATUS.store(crate::shop::phone_status(st), Relaxed);
+        ROWS_WANT.store(st.map_or(0, |st| pack_rows(crate::shop::phone_rows(st))), Relaxed);
+    }
+
+    /// A captured press of page `from` (on its list page or not), as the tick sees it with page `state` open now.
+    fn press(game: &Game<'_>, s: &mut State, from: u32, list: bool, row: u32, param: u32, state: u32) {
+        if !press_due(from, state) {
+            log!("larp-fpv: phoneapp: row {row} press of page {from} dropped: page {state} now");
+            return;
+        }
+        if list {
+            mark(s, &alloc::format!("list-press-{row}"));
+            if LIST_SHOWN.load(Relaxed) != from {
+                log!("larp-fpv: phoneapp: row {row} pressed on the stock list page (param {param:#010x}): captured only, our rows are not on it");
+                return;
+            }
+            log!("larp-fpv: phoneapp: row {row} pressed on List (param {param:#010x}): the store's row {row}");
+            if let Some(why) = crate::shop::select_row(game, row as usize) {
+                crate::shop::notice(game, &alloc::format!("Drone Shop: {why}"));
+            }
+            publish_rows(game);
+            s.refill_at = Some(REFILLS.load(Acquire).wrapping_add(1));
+            REFILL.store(true, Release);
+            return;
+        }
+        mark(s, &alloc::format!("press-{row}"));
+        match (row, param) {
+            (LIST_ROW, LIST_OPEN) if row1_orders_now() => {
+                log!("larp-fpv: phoneapp: row {row} pressed on Main (param {param:#010x}): nolist or list off, the store's row 0");
+                if let Some(why) = crate::shop::select_row(game, 0) {
+                    crate::shop::notice(game, &alloc::format!("Drone Shop: {why}"));
+                }
+            }
+            (LIST_ROW, LIST_OPEN) => {
+                log!("larp-fpv: phoneapp: row {row} pressed on Main (param {param:#010x}): the list cannot open (see the `kept from the script` line), consumed with a notice");
+                crate::shop::notice(game, "Drone Shop: the store list is not available right now.");
+            }
+            _ => log!("larp-fpv: phoneapp: row {row} pressed on Main (param {param:#010x}): logged only"),
+        }
+    }
+
+    /// The six Settings labels must be the game's (the phone UI's text may load only with the phone): decided as
+    /// soon as all read, or with the phone out. Read through the text detour while it answers none of them.
+    fn words_check(game: &Game<'_>, s: &mut State, phone_out: bool) {
+        match CHECKED.iter().copied().find(|&l| game.text(l).is_none()) {
+            None => {
+                s.words = Some(true);
+                WORDS_ON.store(true, Relaxed);
+                log!("larp-fpv: phoneapp: page words on: the six Settings labels are the game's (header {:?}, line {:?})", game.text(HEADER), game.text(STATUS_LABEL));
+            }
+            Some(l) if phone_out => {
+                s.words = Some(false);
+                tile_off(&alloc::format!("Settings label {l:#010x} has no text of the game's with the phone out"));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Asks the phone away (the menu's cancel) after a failure in the page; `n`: the how-many-th time.
+    fn ask_phone_away(game: &Game<'_>, n: u32) {
+        if !crate::peds::checked(game, CANCEL) {
+            return;
+        }
+        let mut a = zrox::commands::Args::new();
+        a.i32(0).u32(MENU_CANCEL).f32(1.0);
+        // SAFETY: (int control, Hash action, float value) -> BOOL; checked handler.
+        let r = unsafe { game.call_by_hash(CANCEL.0, &a, 1) }.map(|r| r.bool());
+        if n == 1 || n == CANCELS {
+            log!("larp-fpv: phoneapp: phone asked away (menu cancel #{n}, {r:?}){}", if n == CANCELS { "; no more: the page closes when the phone is put away" } else { "" });
+        }
+    }
+
+    // --- The detours -----------------------------------------------------------------------------------------------
 
     type Raw = unsafe extern "system" fn(usize, usize, usize, usize) -> usize;
 
@@ -940,28 +1075,16 @@ mod live {
         f(a, b, c, d)
     }
 
-    fn recording() -> bool {
-        RECORDING.load(Relaxed) && !OFF.load(Relaxed)
-    }
-
     /// Queue peek implementation (mgr, channel, out) -> bool in al.
     unsafe extern "system" fn h_peek(a: usize, b: usize, c: usize, d: usize) -> usize {
         let r = original(0, a, b, c, d);
         if b as u32 != CELLPHONE {
             return r;
         }
-        if TILE.load(Relaxed) && !BUSY.swap(true, Acquire) {
+        // An open page keeps its records handled after a tile-off, until it closes.
+        if (TILE.load(Relaxed) || open(PAGE.load(Relaxed))) && !BUSY.swap(true, Acquire) {
             tile_peek(r as u8 != 0, c);
             BUSY.store(false, Release);
-        }
-        if recording() {
-            PEEKS.fetch_add(1, Relaxed);
-            if r as u8 != 0 {
-                PEEK_HITS.fetch_add(1, Relaxed);
-            }
-            if PEEK_SCRIPT.load(Relaxed) == 0 {
-                PEEK_SCRIPT.store(zrox_rt::script::current().unwrap_or(u32::MAX), Relaxed);
-            }
         }
         r
     }
@@ -984,9 +1107,10 @@ mod live {
 
     /// ARRAY_APPENDED implementation (field address).
     unsafe extern "system" fn h_app(a: usize, b: usize, c: usize, d: usize) -> usize {
-        if (recording() || TILE.load(Relaxed)) && !BUSY.load(Relaxed) {
+        if TILE.load(Relaxed) && !BUSY.load(Relaxed) {
             if let Some(home) = home_of(a) {
                 GRID_HOME.store(home, Relaxed);
+                OUR_INDEX.store(NO_INDEX, Relaxed);
                 APPEND_TICK.store(TICK.load(Relaxed), Relaxed);
                 CLEARED.store(false, Relaxed);
                 APPENDS.fetch_add(1, Release);
@@ -997,73 +1121,89 @@ mod live {
 
     /// ARRAY_CLEARED implementation (field address).
     unsafe extern "system" fn h_clr(a: usize, b: usize, c: usize, d: usize) -> usize {
-        if (recording() || TILE.load(Relaxed)) && !BUSY.load(Relaxed) {
+        if TILE.load(Relaxed) && !BUSY.load(Relaxed) {
             if let Some(home) = home_of(a) {
                 GRID_HOME.store(home, Relaxed);
+                OUR_INDEX.store(NO_INDEX, Relaxed);
                 CLEARED.store(true, Relaxed);
-                CLEARS.fetch_add(1, Relaxed);
+
             }
         }
         original(2, a, b, c, d)
-    }
-
-    /// REGISTER_OBJECT implementation (name, &object).
-    unsafe extern "system" fn h_reg(a: usize, b: usize, c: usize, d: usize) -> usize {
-        if recording() && a as u32 == HOME_NAME {
-            if let Some(obj) = rd::<usize>(b) {
-                if class_type(obj) == Some(HOME_TYPE) {
-                    REG_HOME.store(obj + 8, Relaxed);
-                    REGS.fetch_add(1, Relaxed);
-                }
-            }
-        }
-        original(3, a, b, c, d)
-    }
-
-    /// CREATE_LOCALIZED_TEXT handler (native call context: argument array at +0).
-    unsafe extern "system" fn h_text(a: usize, b: usize, c: usize, d: usize) -> usize {
-        if recording() {
-            // Read the way the handler itself reads them; no query on this hot path.
-            let args = read_volatile(a as *const usize);
-            if args != 0 {
-                for k in 0..3 {
-                    let v = read_volatile((args + 8 * k) as *const u64) as u32;
-                    if HEADER_TEXTS.contains(&v) {
-                        TEXT.store(v, Relaxed);
-                    }
-                }
-            }
-        }
-        original(4, a, b, c, d)
     }
 
     // --- Stage D: our name's text --------------------------------------------------------------------------------
 
     /// A text entry as the game's text lookup returns it: a table whose slot 1 `(entry, int, record)` puts the text's
     /// address at record + 0x18 (0x14375D2B3 reads it from there), as VISE's TextHook answers.
+    /// Every entry and its text are statics: the game may keep a pointer to either.
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct TextEntry {
         vtable: &'static [unsafe extern "system" fn(usize, i32, usize) -> bool; 6],
         text: *const u8,
     }
     unsafe impl Sync for TextEntry {}
-    unsafe extern "system" fn entry_text(_: usize, _: i32, record: usize) -> bool {
+    unsafe extern "system" fn entry_text(entry: usize, _: i32, record: usize) -> bool {
         if record == 0 {
             return false;
         }
-        core::ptr::write_volatile((record + 0x18) as *mut *const u8, NAME.as_ptr());
+        core::ptr::write_volatile((record + 0x18) as *mut *const u8, text_of(entry));
         true
+    }
+
+    /// The text of the entry the call is made on: matched against our statics, never read through the argument
+    /// (NAME if it is none of them).
+    fn text_of(entry: usize) -> *const u8 {
+        let ours = [&ENTRY, &UNAVAILABLE_ENTRY].into_iter().chain(&WORD_ENTRIES).chain(&STATUS_ENTRIES).chain(&ROW_ENTRIES).find(|e| *e as *const TextEntry as usize == entry);
+        ours.map_or(NAME.as_ptr(), |e| e.text)
     }
     unsafe extern "system" fn entry_other(_: usize, _: i32, _: usize) -> bool {
         false
     }
     static ENTRY_TABLE: [unsafe extern "system" fn(usize, i32, usize) -> bool; 6] = [entry_other, entry_text, entry_other, entry_other, entry_other, entry_other];
     static ENTRY: TextEntry = TextEntry { vtable: &ENTRY_TABLE, text: NAME.as_ptr() };
+    const fn entry(text: &'static [u8]) -> TextEntry {
+        TextEntry { vtable: &ENTRY_TABLE, text: text.as_ptr() }
+    }
+    static WORD_ENTRIES: [TextEntry; WORDS.len()] = [entry(WORDS[0].1), entry(WORDS[1].1), entry(WORDS[2].1), entry(WORDS[3].1), entry(WORDS[4].1), entry(WORDS[5].1), entry(WORDS[6].1)];
+    static STATUS_ENTRIES: [TextEntry; crate::shop::PHONE_STATUS.len()] = {
+        let t = crate::shop::PHONE_STATUS;
+        [entry(t[0]), entry(t[1]), entry(t[2]), entry(t[3]), entry(t[4]), entry(t[5])]
+    };
+    static ROW_ENTRIES: [TextEntry; LIST_TEXTS] = {
+        let t = crate::shop::PHONE_ROWS;
+        [entry(t[0]), entry(t[1]), entry(t[2]), entry(t[3]), entry(t[4]), entry(t[5])]
+    };
+    static UNAVAILABLE_ENTRY: TextEntry = entry(UNAVAILABLE);
 
-    /// The game's text lookup (table*, label, exact, table_found*) -> entry: ours for LABEL, the game's otherwise.
+    /// Our answer for a label: the list rows' at all times (a row the game still holds reads ours); the Settings
+    /// labels only while the page is open and they were checked.
+    fn page_words(label: u32) -> Option<&'static TextEntry> {
+        if let Some(t) = list_text(label) {
+            return ROW_ENTRIES.get(t);
+        }
+        if !(open(PAGE.load(Relaxed)) && WORDS_ON.load(Relaxed)) {
+            return None;
+        }
+        match label {
+            STATUS_LABEL => STATUS_ENTRIES.get(STATUS.load(Relaxed)),
+            ROW1_LABEL if row1_orders_now() => ROW_ENTRIES.get(unpack_rows(ROWS_WANT.load(Relaxed)).1[0]),
+            ROW1_LABEL if LIST_OFF.load(Relaxed) => Some(&UNAVAILABLE_ENTRY),
+            _ => WORDS.iter().position(|w| w.0 == label).map(|i| &WORD_ENTRIES[i]),
+        }
+    }
+
+    /// The game's text lookup (table*, label, exact, table_found*) -> entry: ours for LABEL and, while our page is
+    /// open, for the Settings screen's labels; the game's otherwise.
     unsafe extern "system" fn h_lookup(a: usize, b: usize, c: usize, d: usize) -> usize {
+        let label = b as u32;
+        let ours = if label == LABEL && NAME_ON.load(Relaxed) { Some(&ENTRY) } else { page_words(label) };
         // Only while the default handle is ours: else the setter would take a reference on table index 0xFFFFFFFE.
-        if b as u32 == LABEL && NAME_ON.load(Relaxed) && rd::<u64>(game_addr(DEFAULT_TABLE)) == Some(TEXT_ANY_TABLE) {
+        if let Some(ours) = ours.filter(|_| rd::<u64>(game_addr(DEFAULT_TABLE)) == Some(TEXT_ANY_TABLE)) {
+            if label == HEADER || NAME_LABELS.contains(&label) {
+                HEADER_AT.store(PAGE.load(Relaxed), Relaxed);
+            }
             if a != 0 {
                 core::ptr::write_volatile(a as *mut u64, TEXT_ANY_TABLE); // raw, as the original (0x143758257)
             }
@@ -1072,9 +1212,9 @@ mod live {
                 let set: extern "C" fn(usize, u64, u32) = core::mem::transmute(game_addr(TABLE_SET.0));
                 set(d, TEXT_ANY_TABLE, 0);
             }
-            return &ENTRY as *const TextEntry as usize;
+            return ours as *const TextEntry as usize;
         }
-        original(5, a, b, c, d)
+        original(3, a, b, c, d)
     }
 
     /// The name under the grid, as the script's setter 0x16991 does it for an app it knows: +0x90 shown, notify;
@@ -1090,33 +1230,42 @@ mod live {
         write(home + 0x48, LABEL)?;
         notify(NOTIFY_FIELD, home + 0x48);
         notify(NOTIFY_FIELD, home + 0x44);
-        NAMES.fetch_add(1, Release);
         Ok(())
     }
 
-    // --- Stage B and C: the tile, on the cellphone script's thread ----------------------------------------------
+    // --- The tile and the page, on the cellphone script's thread ------------------------------------------------
 
     /// The peek detour's own state: touched only under BUSY.
     struct HookState {
         fill: Fill,
-        rule: Rule,
         name: Name,
         refusals: Refusals,
+        page: Page,
         focus_log: Option<u32>,
-        select_log: Option<u32>,
+        /// Our rows on the Settings list page.
+        list: Option<Saved>,
+    }
+    /// A list page filled in page state `gen`, and what shows. Nothing is put back on leaving it: the script clears
+    /// the list when it leaves its list page and builds it anew on each entry, on a Settings object new at each
+    /// launch (run E2b).
+    #[derive(Clone, Copy)]
+    struct Saved {
+        gen: u32,
+        shown: Shown,
     }
     struct HookSlot(UnsafeCell<HookState>);
     unsafe impl Sync for HookSlot {}
     static HOOK: HookSlot = HookSlot(UnsafeCell::new(HookState {
         fill: Fill { appends: 0, handled: 0, noted: 0 },
-        rule: Rule { focused: false },
         name: Name { pending: None },
         refusals: Refusals(0),
+        page: Page::new(),
         focus_log: None,
-        select_log: None,
+        list: None,
     }));
 
-    /// Called by the peek detour for the CELLPHONE channel, BUSY held: the entry for the rule, then the append.
+    /// Called by the peek detour for the CELLPHONE channel, BUSY held: the returned record for the page, the list's
+    /// refill, then the append.
     unsafe fn tile_peek(got: bool, out: usize) {
         let h = &mut *HOOK.0.get();
         let tick = TICK.load(Relaxed);
@@ -1131,29 +1280,17 @@ mod live {
             // The peek just wrote these 24 bytes.
             let b = read_volatile(out as *const [u8; 24]);
             let e = decode(&b);
-            if e.kind == ITEM_FOCUSED && e.param == OUR_APP && due(&mut h.focus_log, tick) {
-                log!("larp-fpv: phoneapp: our tile focused (index {})", e.index);
-            }
-            h.name.entry(&e, APPENDS.load(Acquire));
-            let ours = h.rule.step(&e, OUR_APP);
-            // The home grid just sent this selection, so the phone is out: the rewrite is the act of closing it.
-            let outcome = match exit_entry(&b, ours, STORE.load(Relaxed)) {
-                None if !ours => None,
-                None => Some("the shop is off this run: entry left as it is, no store"),
-                Some(_) if !writable(out, 24) => Some("the entry is not writable: left as it is, no store"),
-                Some(x) => {
-                    // SAFETY: the OS reports [out, out + 24) writable; only the parameter changes.
-                    core::ptr::write_volatile((out + 8) as *mut [u8; 4], [x[8], x[9], x[10], x[11]]);
-                    SELECTED_AT.store(tick, Relaxed);
-                    SELECTED.store(true, Relaxed);
-                    Some("handed to the script as TEMP_EXIT_SCREEN; the store opens once the phone is away")
-                }
-            };
-            if let Some(what) = outcome {
-                if due(&mut h.select_log, tick) {
-                    log!("larp-fpv: phoneapp: our tile selected ({}, index {}): {what}", name(e.param), e.index);
-                }
-            }
+            h.name.entry(&e, is_ours(&e, our_index()), APPENDS.load(Acquire));
+            page_peek(h, &b, &e, out, tick);
+        }
+        // At every peek, a record or not: the list page sends nothing while the player only looks at it, and a press
+        // is popped before the tick has bought, so the rows after a purchase must not wait for the next input.
+        if h.page.list && !FAILED.load(Relaxed) {
+            list_refill(h, PAGE.load(Acquire));
+        }
+        // A tile-off leaves an open page its records (above), but adds no tile.
+        if !TILE.load(Relaxed) || FAILED.load(Relaxed) {
+            return;
         }
         let appends = APPENDS.load(Acquire);
         match h.fill.step(appends, APPEND_TICK.load(Relaxed), CLEARED.load(Relaxed), tick) {
@@ -1166,11 +1303,13 @@ mod live {
                     match added {
                         Added::Landed(count) => {
                             h.refusals.on_grid();
+                            OUR_INDEX.store(count, Relaxed);
                             log!("larp-fpv: phoneapp: tile landed, count {count} -> {}", count + 1);
-                            LANDED_AT.store(count, Relaxed);
-                            LANDINGS.fetch_add(1, Release);
                         }
-                        Added::There => h.refusals.on_grid(),
+                        Added::There(i) => {
+                            OUR_INDEX.store(i, Relaxed);
+                            h.refusals.on_grid();
+                        }
                         Added::Young => {}
                     }
                 }
@@ -1196,10 +1335,273 @@ mod live {
         }
     }
 
+    /// The page at a CELLPHONE record, BUSY held: the page machine, and what its verdict asks of this record.
+    unsafe fn page_peek(h: &mut HookState, b: &[u8; 24], e: &Entry, out: usize, tick: u32) {
+        let before = PAGE.load(Acquire);
+        h.page.state = before;
+        // Nothing is ours before the labels are checked, or after a failure.
+        let usable = TILE.load(Relaxed) && WORDS_ON.load(Relaxed) && !FAILED.load(Relaxed);
+        // Row 1 opens the list page only with its object found and checked now (else it is consumed).
+        h.page.list_ok = open(before)
+            && !h.page.list
+            && (e.kind, e.param) == (ITEM_SELECTED, LIST_OPEN)
+            && !NOLIST.load(Relaxed)
+            && !LIST_OFF.load(Relaxed)
+            && !FAILED.load(Relaxed)
+            && settings_now().and_then(settings_list).is_some();
+        let mut act = h.page.step(b, our_index().filter(|_| usable));
+        if h.page.state != before {
+            if let Err(now) = PAGE.compare_exchange(before, h.page.state, AcqRel, Acquire) {
+                // The tick closed the page in between (the phone was put away) and cleaned up.
+                h.page.state = now;
+                h.page.list = false;
+                if matches!(act, Act::Open | Act::Close | Act::ListOpen | Act::ListBack) {
+                    act = Act::Pass;
+                }
+            }
+        }
+        let state = h.page.state;
+        match act {
+            Act::Pass => {}
+            // Checked before any launch, so a page never opens whose presses could not be captured.
+            Act::OursFocused if !writable(out, 24) => tile_off("the peek's record is not writable at our tile's focus"),
+            Act::OursFocused => {
+                MARK_OURS.store(true, Relaxed);
+                if due(&mut h.focus_log, tick) {
+                    log!("larp-fpv: phoneapp: our tile focused (index {})", e.index);
+                }
+            }
+            Act::Open => {
+                // The screen builds a new Settings object at each launch (run E2b): the notify of one of its fields
+                // after this gives it.
+                h.list = None;
+                SETTINGS_AT.store(0, Relaxed);
+                FIELD_LINES.store(FIELD_LINES_MAX, Relaxed);
+                let n = LAUNCHES.fetch_add(1, Relaxed) + 1;
+                log!("larp-fpv: phoneapp: our tile launched ({}, index {}): page {state} open (launch {n}), the record goes to the script as it is", name(e.param), e.index);
+            }
+            Act::Stock => {
+                MARK_STOCK.store(true, Relaxed);
+                log!("larp-fpv: phoneapp: a Settings tile that is not ours launched ({}, index {}): stock words", name(e.param), e.index);
+            }
+            Act::Capture | Act::Again | Act::Drop if writable(out, 24) => {
+                // SAFETY: the OS reports [out, out + 24) writable; only the type changes.
+                core::ptr::write_volatile(out as *mut u32, 0);
+                if act == Act::Drop {
+                    log!("larp-fpv: phoneapp: page {state}: record {:#010x} (index {}, param {:#010x}) zeroed: not a focus or a selection", e.kind, e.index, e.param);
+                }
+                if act == Act::Capture && !h.page.list && (e.kind, e.param, e.index) == (ITEM_SELECTED, LIST_OPEN, LIST_ROW) && !row1_orders_now() {
+                    let why = if LIST_OFF.load(Relaxed) {
+                        "the list is off"
+                    } else if FAILED.load(Relaxed) {
+                        "a capture failed in this page"
+                    } else if SETTINGS_AT.load(Relaxed) == 0 {
+                        "no Settings object seen in a field notify yet"
+                    } else if settings_now().is_none() {
+                        "the Settings object last seen no longer checks out (it moved or is gone)"
+                    } else {
+                        "the Settings list at +0x90 is not as expected, or young"
+                    };
+                    log!("larp-fpv: phoneapp: page {state}: row 1 kept from the script (no stock list page): {why}; SETTINGS_AT {:#x}", SETTINGS_AT.load(Relaxed));
+                }
+                if act == Act::Capture {
+                    PRESS_PARAM.store(e.param, Relaxed);
+                    PRESS.store(press_word(state, h.page.list, e.index), Release);
+                    log!("larp-fpv: phoneapp: page {state}: {} row {} press captured (param {:#010x}), the script ignores it", if h.page.list { "list" } else { "main" }, e.index, e.param);
+                }
+            }
+            Act::Capture | Act::Again | Act::Drop => {
+                FAILED.store(true, Relaxed);
+                log!("larp-fpv: phoneapp: page {state}: row {} record NOT captured (the record is not writable): it reaches the Settings screen; the phone is asked away, the tile goes off when the page closes", e.index);
+            }
+            Act::Close => {
+                h.list = None;
+                cleanup(name(e.param));
+            }
+            Act::ListOpen => log!("larp-fpv: phoneapp: page {state}: row {} opens the list page (the record goes to the script as it is)", e.index),
+            Act::ListBack => {
+                log!("larp-fpv: phoneapp: page {state}: back from the list page ({})", name(e.param));
+                h.list = None;
+                LIST_BACKS.fetch_add(1, Release);
+            }
+            Act::ListFocus if h.list.is_none() && !LIST_OFF.load(Relaxed) => match list_fill(h, state) {
+                Ok(sh) => {
+                    LIST_SHOWN.store(state, Relaxed);
+                    LIST_FILLS.fetch_add(1, Release);
+                    log!("larp-fpv: phoneapp: page {state}: list page filled: {} rows of ours (bank {}) in place of {} stock rows", sh.n, sh.bank, sh.stock);
+                }
+                Err(why) => {
+                    list_off(&alloc::format!("page {state}: the list page could not be filled ({why}); its stock rows stay, their presses captured"));
+                    LIST_NOTICE.store(true, Relaxed);
+                }
+            },
+            Act::ListFocus => {}
+        }
+    }
+
+    // --- The Settings object and its list page (script thread, UI lock held) -----------------------------------
+
+    fn install_field() -> Result<(), String> {
+        if !code_is(FIELD_HANDLER.0, FIELD_HANDLER.1) {
+            return Err(String::from("the NOTIFY_FIELD_CHANGED handler through its call is not as on 1.0.2.1"));
+        }
+        if !code_is(FIELD_IMPL.0, FIELD_IMPL.1) {
+            return Err(String::from("the field notify implementation's bytes are not as on 1.0.2.1"));
+        }
+        let site = zrox_rt::hooks::CallSite { call_rva: FIELD_CALL, original_rva: FIELD_IMPL.0, replacement: h_field as *const c_void };
+        // SAFETY: game build 1.0.2.1; the SDK checks the site is still `call FIELD_IMPL`; h_field has its signature.
+        match unsafe { hooks::redirect_with_tail_jumps(hooks::game_base(), SUPPORTED.size_of_image as usize, &[site], &[]) }? {
+            zrox_rt::hooks::HookStatus::Installed => Ok(()),
+            zrox_rt::hooks::HookStatus::AlreadyPatched => Err(String::from("the call is already redirected by someone else")),
+        }
+    }
+
+    /// The field notify implementation `(field)`, from its call in the NOTIFY_FIELD_CHANGED handler (UI lock held):
+    /// the script's notify as it was; then, while a page of ours is open, the Settings object a notify of one of its
+    /// fields gives. Only the address is kept; every use checks the object again.
+    unsafe extern "system" fn h_field(a: usize, b: usize, c: usize, d: usize) -> usize {
+        let f: Raw = core::mem::transmute(game_addr(FIELD_IMPL.0));
+        let r = f(a, b, c, d);
+        // BUSY: our own notifies (from the peek detour) pass straight through.
+        if open(PAGE.load(Relaxed)) && !BUSY.swap(true, Acquire) {
+            if let Some(o) = settings_at(a) {
+                if SETTINGS_AT.swap(o, Relaxed) != o && FIELD_LINES.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
+                    let young = rd::<usize>(game_addr(NURSERY_START)).map(|y| in_nursery(o, y));
+                    log!("larp-fpv: phoneapp: page {}: Settings object at {o:#x} (young {young:?}), from a notify of +{:#x}", PAGE.load(Relaxed), a - o);
+                }
+            }
+            BUSY.store(false, Release);
+        }
+        r
+    }
+
+    /// The Settings object a notify of `field` belongs to (`settings_base`: its labels, one OS query), class-checked.
+    fn settings_at(field: usize) -> Option<usize> {
+        let r = zrox_rt::sys::query(field).filter(|r| r.readable())?;
+        let end = r.base + r.size;
+        // SAFETY: only inside the region the OS reports readable (`settings_labels` asks aligned words only).
+        let rd32 = |x: usize| (x >= r.base && x + 4 <= end).then(|| unsafe { read_volatile(x as *const u32) });
+        settings_base(field, &rd32).filter(|&o| class_type(o) == Some(SETTINGS_TYPE))
+    }
+
+    fn settings_ok(o: usize) -> bool {
+        class_type(o) == Some(SETTINGS_TYPE) && settings_labels(o, &|x| rd::<u32>(x))
+    }
+
+    /// This page's Settings object, checked again now (it may have moved since its notify).
+    fn settings_now() -> Option<usize> {
+        Some(SETTINGS_AT.load(Relaxed)).filter(|&o| o != 0 && settings_ok(o))
+    }
+
+    /// The Settings list page's list (+0x90), checked: (list field, list, storage, count, changes, storage length).
+    struct SList {
+        field: usize,
+        list: usize,
+        storage: usize,
+        count: u32,
+        changes: u32,
+        length: u32,
+    }
+
+    /// The list, its storage and its items must be out of the nursery: a notify between our writes might move a young
+    /// one (as `append` refuses a young home). None (not usable now) if the nursery's start cannot be read.
+    fn old(addr: usize) -> bool {
+        rd::<usize>(game_addr(NURSERY_START)).is_some_and(|y| !in_nursery(addr, y))
+    }
+
+    fn settings_list(obj: usize) -> Option<SList> {
+        let field = obj + SETTINGS_LIST;
+        let list = rd::<usize>(field).filter(|&l| class_type(l) == Some(LIST_TYPE) && old(l))?;
+        let storage = rd::<usize>(list + 8).filter(|&s| class_type(s) == Some(STORAGE_TYPE) && old(s))?;
+        let l = SList { field, list, storage, count: rd(list + 0x10)?, changes: rd(list + 0x14)?, length: rd(storage + 8)? };
+        (l.count <= l.length && l.length <= MAX_GRID && writable(list + 0x10, 8)).then_some(l)
+    }
+
+    /// The list item at `i` (inside the storage's length, the count or past it), class-checked, its label writable.
+    fn list_item(l: &SList, i: u32) -> Option<usize> {
+        if i >= l.length {
+            return None;
+        }
+        let w = rd::<usize>(l.storage + 0x28 + 8 * i as usize).filter(|&w| class_type(w) == Some(WRAPPER_TYPE))?;
+        rd::<usize>(w + 8).filter(|&it| class_type(it) == Some(LIST_ITEM_TYPE) && old(it) && writable(it + ITEM_LABEL, 4))
+    }
+
+    /// The count from `from` to `to`, told to the UI step by step (`resize`), every row involved checked first.
+    fn list_resize(l: &SList, from: u32, to: u32) -> Result<(), &'static str> {
+        if !(0..from.max(to)).all(|i| list_item(l, i).is_some()) {
+            return Err("a list row is not an item, or young");
+        }
+        let mut changes = l.changes;
+        for (count, step) in resize(from, to) {
+            changes = changes.wrapping_add(1);
+            write(l.list + 0x10, count)?;
+            write(l.list + 0x14, changes)?;
+            match step {
+                // SAFETY: bytes checked at start; (field, index); the UI lock is held (peek detour or field redirect).
+                Resize::Removed(i) => unsafe { core::mem::transmute::<usize, extern "C" fn(usize, u32)>(game_addr(REMOVED.0))(l.field, i) },
+                Resize::Appended => notify(NOTIFY_APPENDED, l.field),
+            }
+        }
+        Ok(())
+    }
+
+    /// Our rows' labels as `shown` says, each notified.
+    fn list_labels(l: &SList, shown: &Shown) -> Result<(), &'static str> {
+        for r in 0..shown.n {
+            let it = list_item(l, r).ok_or("a list row is not an item, or young")?;
+            write(it + ITEM_LABEL, shown.label(r))?;
+            notify(NOTIFY_FIELD, it + ITEM_LABEL);
+        }
+        Ok(())
+    }
+
+    /// At the list page's first focus: the count cut to the store's rows (notified first), then our labels.
+    fn list_fill(h: &mut HookState, state: u32) -> Result<Shown, &'static str> {
+        let obj = settings_now().ok_or("no checked Settings object in this page")?;
+        let l = settings_list(obj).ok_or("the Settings list at +0x90 is not as expected, or young")?;
+        let shown = Shown::first(l.count, ROWS_WANT.load(Relaxed)).ok_or("no store rows, or no stock rows")?;
+        list_resize(&l, l.count, shown.n)?;
+        list_labels(&l, &shown)?;
+        // Only once all is written: a failed fill must leave nothing for `list_refill` to retry at every peek.
+        h.list = Some(Saved { gen: state, shown });
+        Ok(shown)
+    }
+
+    /// At each peek on the list page we filled: the store's rows again when they changed or a press asked (REFILL), in
+    /// the other label bank; only on the list as we left it (our count and labels). A failure forgets the list: no
+    /// retry at the next peek, and its presses are captured only.
+    fn list_refill(h: &mut HookState, state: u32) {
+        let Some(saved) = h.list.as_mut().filter(|s| s.gen == state) else { return };
+        let force = REFILL.swap(false, Relaxed);
+        let Some(next) = saved.shown.refill(ROWS_WANT.load(Relaxed), force) else { return };
+        let was = saved.shown;
+        let r = (|| {
+            let l = settings_now().and_then(settings_list).ok_or("no checked Settings object or list, or a young one")?;
+            if l.count != was.n || !(0..was.n).all(|r| list_item(&l, r).and_then(|it| rd::<u32>(it + ITEM_LABEL)) == Some(was.label(r))) {
+                return Err("the list is not as we left it");
+            }
+            list_resize(&l, was.n, next.n)?;
+            list_labels(&l, &next)
+        })();
+        match r {
+            Ok(()) => {
+                saved.shown = next;
+                REFILLS.fetch_add(1, Release);
+                log!("larp-fpv: phoneapp: page {state}: list refilled: {} -> {} rows (bank {}){}", was.n, next.n, next.bank, if force { ", after a press" } else { "" });
+            }
+            Err(why) => {
+                h.list = None;
+                LIST_SHOWN.store(NO_INDEX, Relaxed);
+                list_off(&alloc::format!("page {state}: the list could not be refilled ({why})"));
+                LIST_NOTICE.store(true, Relaxed);
+            }
+        }
+    }
+
     /// How an append ended without a Stop: ours landed (count before), ours is already there, or home is young.
     enum Added {
         Landed(u32),
-        There,
+        There(u32),
         Young,
     }
 
@@ -1319,9 +1721,9 @@ mod live {
         let mut items = Vec::new();
         for i in 0..g.count {
             let (_, wclass, item) = element(&g, i)?;
-            if rd::<u32>(item + 8) == Some(OUR_APP) {
+            if our_item(rd::<u32>(item + 8).unwrap_or(0), rd::<u32>(item + 0xc).unwrap_or(0)) {
                 log!("larp-fpv: phoneapp: tile already in the grid at {i} (count {})", g.count);
-                return Ok(Added::There);
+                return Ok(Added::There(i));
             }
             items.push((rd::<u32>(wclass + 0x6c).ok_or("wrapper flags read")?, rd::<u64>(item + 0x10).ok_or("item icon read")?));
         }
@@ -1370,7 +1772,7 @@ mod live {
         let (tw, _, titem) = element(&g, t).map_err(|_| Stop::Off("template after the allocations"))?; // the template again: the allocations may have moved it
         let fields = rd::<[u8; FIELDS]>(titem + 8).ok_or("template fields read")?;
         let word = rd::<u32>(tw + 0x10).ok_or("template word read")?;
-        write(item + 8, our_fields(fields, STYLED.load(Relaxed)))?;
+        write(item + 8, our_fields(fields))?;
         write(live + 8, item)?;
         // Re-read here, after both allocations: a collection in them may have moved the young region.
         let (young, base, cards) = (
@@ -1385,7 +1787,7 @@ mod live {
 
         // Nothing above allocates; the count and our element once more before the count is committed.
         let g = grid_again(home, count, "grid count before the commit")?;
-        if !matches!(element(&g, count), Ok((wr, _, it)) if wr == live && it == item && rd::<u32>(it + 8) == Some(OUR_APP)) {
+        if !matches!(element(&g, count), Ok((wr, _, it)) if wr == live && it == item && rd::<u32>(it + 8) == Some(SETTINGS)) {
             return Err(Stop::Off("our element check before the count"));
         }
         write(g.storage + 8, g.length.max(count + 1))?;
@@ -1401,9 +1803,7 @@ mod live {
             Hook { name: "peek", rva: 0x0403_5e90, bytes: &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8d, 0x71, 0x08, 0x49, 0x89, 0xce], f: h_peek as *const c_void, orig: &ORIG[0] },
             Hook { name: "appended", rva: 0x044d_1310, bytes: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x60, 0x48, 0x8d, 0x54, 0x24, 0x20, 0x48, 0xc7, 0x02, 0x00, 0x00, 0x00, 0x00], f: h_app as *const c_void, orig: &ORIG[1] },
             Hook { name: "cleared", rva: 0x05a7_4bb0, bytes: &[0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8d, 0x54, 0x24, 0x20, 0x48, 0xc7, 0x02, 0x00, 0x00, 0x00, 0x00], f: h_clr as *const c_void, orig: &ORIG[2] },
-            Hook { name: "register", rva: 0x059d_4340, bytes: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x70, 0x89, 0x4c, 0x24, 0x2c], f: h_reg as *const c_void, orig: &ORIG[3] },
-            Hook { name: "create_text", rva: 0x0375_89b0, bytes: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xce], f: h_text as *const c_void, orig: &ORIG[4] },
-            Hook { name: "text_lookup", rva: 0x0375_80d0, bytes: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x78], f: h_lookup as *const c_void, orig: &ORIG[5] },
+            Hook { name: "text_lookup", rva: 0x0375_80d0, bytes: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x78], f: h_lookup as *const c_void, orig: &ORIG[3] },
         ];
         for h in which.iter().map(|&i| &list[i]) {
             // SAFETY: detour_prologue checks the bytes; each list is whole position-independent instructions.
@@ -1422,106 +1822,11 @@ mod live {
         }
         true
     }
-
-    /// Logs what the hooks recorded; dumps the grid once a fill has settled (appends stopped for a tick).
-    fn report_hooks(s: &mut State) {
-        let script = PEEK_SCRIPT.load(Relaxed);
-        if script != 0 && !s.script_logged {
-            s.script_logged = true;
-            log!("larp-fpv: phoneapp: peek hook: first CELLPHONE peek on script id {script:#x}");
-        }
-        let regs = REGS.load(Relaxed);
-        if regs != s.regs_logged {
-            s.regs_logged = regs;
-            let home = REG_HOME.load(Relaxed);
-            log!("larp-fpv: phoneapp: register: home {home:#x} (registration {regs}), nursery {}", in_nursery(home, s.nursery));
-        }
-        let appends = APPENDS.load(Relaxed);
-        if appends != s.seen_appends {
-            s.seen_appends = appends;
-            s.fill_pending = true;
-        } else if s.fill_pending {
-            s.fill_pending = false;
-            dump(s);
-        }
-        let names = NAMES.load(Acquire);
-        if names != s.names {
-            s.names = names;
-            let home = GRID_HOME.load(Relaxed);
-            let (label, narration, shown) = (rd::<u32>(home + 0x44), rd::<u32>(home + 0x48), rd::<u8>(home + 0x90));
-            log!("larp-fpv: phoneapp: name #{names} written: home {home:#x} +0x44={label:x?} +0x48={narration:x?} +0x90={shown:?} (ours {LABEL:#010x}, text {:?})", zrox_rt::engine::text(LABEL));
-        }
-        // The fill's dump is taken before our append: show the grid and our item after it too.
-        let landings = LANDINGS.load(Acquire);
-        if landings != s.landings {
-            s.landings = landings;
-            let at = LANDED_AT.load(Relaxed);
-            log!("larp-fpv: phoneapp: after our append #{landings} (index {at}):");
-            grid_lines(s, GRID_HOME.load(Relaxed), Some(at as usize));
-        }
-    }
-
-    fn dump(s: &mut State) {
-        s.fills += 1;
-        let home = GRID_HOME.load(Relaxed);
-        let text = TEXT.swap(0, Relaxed);
-        let moved = if s.last_home == 0 { "first" } else if s.last_home == home { "no" } else { "yes" };
-        s.last_home = home;
-        log!(
-            "larp-fpv: phoneapp: fill #{} home={home:#x} moved={moved} nursery={} registered_home={:#x} text={text:#010x} clears={} appends={}",
-            s.fills,
-            in_nursery(home, s.nursery),
-            REG_HOME.load(Relaxed),
-            CLEARS.load(Relaxed),
-            APPENDS.load(Relaxed)
-        );
-        grid_lines(s, home, None);
-    }
-
-    /// The grid line and the item lines (all, or only index `only`).
-    fn grid_lines(s: &mut State, home: usize, only: Option<usize>) {
-        // Read from the home thread while the script may run: values can be torn, never written.
-        let Some(list) = rd::<usize>(home + 0x28) else { return s.fail("grid list pointer") };
-        let Some(storage) = rd::<usize>(list + 8) else { return s.fail("grid storage pointer") };
-        let (Some(count), Some(changes), Some(length), Some(room)) = (rd::<u32>(list + 0x10), rd::<u32>(list + 0x14), rd::<u32>(storage + 8), rd::<u32>(storage + 0xc)) else {
-            return s.fail("grid header");
-        };
-        log!(
-            "larp-fpv: phoneapp: grid list={list:#x} storage={storage:#x} count={count} changes={changes} length={length} room={room} list_nursery={} storage_nursery={}",
-            in_nursery(list, s.nursery),
-            in_nursery(storage, s.nursery)
-        );
-        for i in (0..count.min(MAX_ITEMS) as usize).filter(|i| only.is_none_or(|o| o == *i)) {
-            let Some(wrapper) = rd::<usize>(storage + 0x28 + 8 * i) else { return s.fail("grid element") };
-            let wclass = rd::<usize>(wrapper).unwrap_or(0);
-            let (Some(wtype), Some(wflags), Some(item), Some(word)) = (rd::<u32>(wclass + 0x18), rd::<u32>(wclass + 0x6c), rd::<usize>(wrapper + 8), rd::<u64>(wrapper + 0x10)) else {
-                return s.fail("grid wrapper");
-            };
-            let (Some(itype), Some(f)) = (class_type(item), rd::<[u8; 0x13]>(item + 8)) else { return s.fail("grid item") };
-            let word32 = |o: usize| u32::from_le_bytes([f[o], f[o + 1], f[o + 2], f[o + 3]]);
-            let icon = u64::from(word32(8)) | u64::from(word32(12)) << 32;
-            if s.line() {
-                log!(
-                    "larp-fpv: phoneapp: item {i} wrapper={wrapper:#x} wtype={wtype:#010x} wflags={wflags:#x} word={word:#x} item={item:#x} itype={itype:#010x} id={:#010x}({}) p4={:#010x} icon={icon:#018x} dot={} enabled={} pulse={}",
-                    word32(0),
-                    name(word32(0)),
-                    word32(4),
-                    f[0x10],
-                    f[0x11],
-                    f[0x12]
-                );
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn entry(kind: u32, param: u32) -> Entry {
-        Entry { kind, index: 0, param, extra: 0 }
-    }
 
     #[test]
     fn decodes_the_24_byte_entry() {
@@ -1531,38 +1836,6 @@ mod tests {
         b[8..12].copy_from_slice(&0xa4fe_b6f7u32.to_le_bytes());
         b[16..24].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
         assert_eq!(decode(&b), Entry { kind: ITEM_FOCUSED, index: 14, param: 0xa4fe_b6f7, extra: 0x1122_3344_5566_7788 });
-    }
-
-    #[test]
-    fn counts_pushes_across_the_wrap() {
-        assert_eq!(new_entries(0, 0, 0, 16), Some(0));
-        assert_eq!(new_entries(0, 0, 3, 16), Some(3)); // three pending
-        assert_eq!(new_entries(3, 3, 0, 16), Some(0)); // all popped, nothing new
-        assert_eq!(new_entries(14, 15, 3, 16), Some(4)); // tail wrapped to 2
-        assert_eq!(new_entries(0, 16, 0, 16), None);
-        assert_eq!(new_entries(0, 0, 17, 16), None);
-        assert_eq!(new_entries(0, 0, 0, 0), None);
-        assert_eq!(new_entries(5, 5, 16, 16), Some(0)); // a full ring is still a ring (tail == head)
-        assert_eq!(new_entries(0, 0, 15, 16), Some(15)); // cap - 1 pending
-    }
-
-    #[test]
-    fn rule_needs_focus_then_launch() {
-        let app = 0x1234_5678;
-        let mut r = Rule::default();
-        assert!(!r.step(&entry(ITEM_SELECTED, LAUNCH_FOCUSED_APP), app), "launch without our focus");
-        assert!(!r.step(&entry(ITEM_FOCUSED, app), app));
-        assert!(r.step(&entry(ITEM_SELECTED, LAUNCH_FOCUSED_APP), app));
-        assert!(!r.step(&entry(ITEM_FOCUSED, 0xa4fe_b6f7), app));
-        assert!(!r.step(&entry(ITEM_SELECTED, LAUNCH_FOCUSED_APP), app), "focus moved away");
-        assert!(!r.step(&entry(ITEM_FOCUSED, app), app));
-        assert!(!r.step(&entry(ITEM_UNFOCUSED, app), app));
-        assert!(!r.step(&entry(ITEM_SELECTED, LAUNCH_FOCUSED_APP), app), "unfocused");
-        assert!(r.step(&entry(ITEM_SELECTED, app), app), "a selection carrying our id");
-        assert!(!r.step(&entry(ITEM_FOCUSED, app), app));
-        assert!(!r.step(&entry(ITEM_UNFOCUSED, 0xa4fe_b6f7), app), "another tile unfocused");
-        assert!(r.step(&entry(ITEM_SELECTED, LAUNCH_FOCUSED_APP), app), "ours stays focused");
-        assert!(!r.step(&entry(ITEM_SELECTED, 0xde4d_21cb), app), "back");
     }
 
     #[test]
@@ -1576,15 +1849,9 @@ mod tests {
 
     #[test]
     fn names_the_known_hashes() {
-        assert_eq!(name(CELLPHONE), "CELLPHONE");
         assert_eq!(name(LAUNCH_FOCUSED_APP), "LaunchFocusedApp");
+        assert_eq!(name(0xde4d_21cb), "TEMP_EXIT_SCREEN");
         assert_eq!(name(0), "");
-    }
-
-    #[test]
-    fn our_id() {
-        assert_eq!(OUR_APP, 0x0ce8_15cf);
-        assert_eq!(name(OUR_APP), "");
     }
 
     #[test]
@@ -1611,23 +1878,388 @@ mod tests {
     fn our_fields_keep_label_and_icon() {
         let mut t = [0xaau8; FIELDS];
         t[0x10..0x13].copy_from_slice(&[1, 0, 1]);
-        let f = our_fields(t, false);
+        let f = our_fields(t);
         assert_eq!(f.len() + 8, 0x20, "the item object is 0x20 bytes with its header");
-        assert_eq!(&f[..4], &OUR_APP.to_le_bytes());
-        assert_eq!(&f[4..0x10], &t[4..0x10]);
+        assert_eq!(&f[..4], &SETTINGS.to_le_bytes(), "Settings' id");
+        assert_eq!(&f[4..8], &LABEL.to_le_bytes());
+        assert_eq!(&f[8..0x10], &ICON.to_le_bytes());
         assert_eq!(&f[0x10..0x13], &[0, 1, 0]);
         assert_eq!(&f[0x13..], &t[0x13..]);
-        let d = our_fields(t, true);
-        assert_eq!(&d[..4], &OUR_APP.to_le_bytes());
-        assert_eq!(&d[4..8], &LABEL.to_le_bytes());
-        assert_eq!(&d[8..0x10], &ICON.to_le_bytes());
-        assert_eq!(&d[0x10..], &f[0x10..]);
+    }
+
+    #[test]
+    fn our_item_in_the_grid() {
+        assert!(our_item(SETTINGS, LABEL));
+        assert!(!our_item(SETTINGS, 0x1234_5678), "the real Settings tile");
+        assert!(!our_item(0x1234_5678, LABEL), "another id with our label");
+    }
+
+    fn rec(kind: u32, index: u32, param: u32) -> [u8; 24] {
+        let mut b = [0u8; 24];
+        b[..4].copy_from_slice(&kind.to_le_bytes());
+        b[4..8].copy_from_slice(&index.to_le_bytes());
+        b[8..12].copy_from_slice(&param.to_le_bytes());
+        b
+    }
+
+    /// Our tile at grid index 12 (run phoneB's count was 12), the real Settings at 11. Each record differs in its
+    /// extra word, as a fresh record would (a record peeked twice is the same 24 bytes).
+    fn fresh(kind: u32, index: u32, param: u32, n: u8) -> [u8; 24] {
+        let mut b = rec(kind, index, param);
+        b[16] = n;
+        b
+    }
+
+    #[test]
+    fn page_opens_from_our_tile_only() {
+        let mut p = Page::new();
+        let our = Some(12);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 0, 0xde4c_1007, 1), our), Act::Pass, "the first tile on opening");
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 11, SETTINGS, 2), our), Act::Pass, "the real Settings");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 3), our), Act::Stock);
+        assert!(!open(p.state));
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 4), our), Act::OursFocused);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 5), our), Act::Pass, "a repeated focus is no new focus");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 6), our), Act::Open);
+        assert!(open(p.state));
+        assert_eq!(p.state, 1, "the first page");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, EXIT, 7), our), Act::Close);
+        assert_eq!(p.state, 2);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 12, SETTINGS, 8), our), Act::Open, "a selection carrying our index");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, EXIT, 9), our), Act::Close);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 11, SETTINGS, 10), our), Act::Stock, "the real Settings' own selection");
+        assert_eq!(p.state, 4);
+    }
+
+    #[test]
+    fn unfocus_of_the_other_settings_tile_keeps_ours() {
+        let mut p = Page::new();
+        let our = Some(12);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), our), Act::OursFocused);
+        assert_eq!(p.step(&fresh(ITEM_UNFOCUSED, 11, SETTINGS, 2), our), Act::Pass);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 3), our), Act::Open);
+        let mut p = Page::new();
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), our), Act::OursFocused);
+        assert_eq!(p.step(&fresh(ITEM_UNFOCUSED, 12, SETTINGS, 2), our), Act::Pass);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 3), our), Act::Pass, "nothing focused");
+        assert!(!open(p.state));
+    }
+
+    #[test]
+    fn back_and_both_exits_close_the_page() {
+        for exit in [EXIT, TEMP_EXIT_SCREEN, EXIT_APP] {
+            let mut p = Page::new();
+            p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), Some(12));
+            assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2), Some(12)), Act::Open);
+            assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, exit, 3), Some(12)), Act::Close, "{exit:#x}");
+            assert!(!open(p.state));
+            assert_eq!(p.step(&fresh(ITEM_SELECTED, 3, 0, 4), Some(12)), Act::Pass, "on the grid nothing is captured");
+        }
+    }
+
+    #[test]
+    fn every_other_press_in_the_page_is_captured() {
+        let mut p = Page::new();
+        p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), Some(12));
+        p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2), Some(12));
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 1, 0, 3), Some(12)), Act::Pass, "row focus passes");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0, 4), Some(12)), Act::Capture);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, 0, 5), Some(12)), Act::Capture);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 6), Some(12)), Act::Capture, "any select inside");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 2, SETTINGS, 7), Some(12)), Act::Capture);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0, 8), None), Act::Capture, "captured with nothing ours too");
+        assert!(open(p.state));
+    }
+
+    #[test]
+    fn no_index_means_nothing_is_ours() {
+        let mut p = Page::new();
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), None), Act::Pass);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2), None), Act::Stock, "a Settings launch with stock words");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 12, SETTINGS, 3), None), Act::Stock);
+        assert!(!open(p.state));
+        let e = Entry { kind: ITEM_FOCUSED, index: 12, param: SETTINGS, extra: 0 };
+        assert!(!is_ours(&e, None));
+        assert!(is_ours(&e, Some(12)));
+        assert!(!is_ours(&e, Some(11)));
+        assert!(!is_ours(&Entry { param: 0x1234_5678, ..e }, Some(12)), "only Settings' id");
+    }
+
+    #[test]
+    fn phone_away_closes_from_the_tick() {
+        let mut p = Page::new();
+        p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), Some(12));
+        p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2), Some(12));
+        let next = close(p.state).expect("open");
+        assert_eq!(next, 2);
+        assert_eq!(close(next), None, "closed once");
+        p.state = next; // the detour loads the shared state before its next step
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, 0, 3), Some(12)), Act::Pass, "no capture after the close");
+        assert_eq!(close(u32::MAX), Some(0), "the generation wraps to a closed state");
+        assert!(open(u32::MAX));
+    }
+
+    #[test]
+    fn the_same_record_peeked_twice_counts_once() {
+        let mut p = Page::new();
+        let focus = fresh(ITEM_FOCUSED, 12, SETTINGS, 1);
+        let launch = fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2);
+        p.step(&focus, Some(12));
+        assert_eq!(p.step(&launch, Some(12)), Act::Open);
+        assert_eq!(p.step(&launch, Some(12)), Act::Pass, "not taken as a press inside the page");
+        assert_eq!(p.state, 1);
+        let press = fresh(ITEM_SELECTED, 1, 0, 3);
+        assert_eq!(p.step(&press, Some(12)), Act::Capture);
+        assert_eq!(p.step(&press, Some(12)), Act::Again, "zeroed again, no second press");
+        assert_eq!(p.step(&press, Some(12)), Act::Again);
+        let back = fresh(ITEM_SELECTED, 0, EXIT, 4);
+        assert_eq!(p.step(&back, Some(12)), Act::Close);
+        assert_eq!(p.step(&back, Some(12)), Act::Pass, "closed once");
+        assert_eq!(p.state, 2);
+    }
+
+    #[test]
+    fn a_press_pending_over_a_close_is_dropped() {
+        let mut p = Page::new();
+        p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), Some(12));
+        p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2), Some(12));
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0, 3), Some(12)), Act::Capture);
+        let press = p.state;
+        assert!(press_due(press, p.state), "the tick acts on it while the page stands");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, EXIT, 4), Some(12)), Act::Close);
+        assert!(!press_due(press, p.state), "the page closed before the tick saw the press");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 5), Some(12)), Act::Open);
+        assert!(!press_due(press, p.state), "another page: the generation differs");
+        assert!(!press_due(2, 2), "a closed state is never due");
+    }
+
+    #[test]
+    fn a_failed_capture_keeps_the_page_until_it_closes() {
+        // The caller found the record unwritable: from then on it passes None (nothing ours), as FAILED says.
+        let mut p = Page::new();
+        p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 1), Some(12));
+        p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 2), Some(12));
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0, 3), Some(12)), Act::Capture);
+        assert!(open(p.state), "still open: its labels stay ours");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, 0, 4), None), Act::Capture, "later presses are still captured where they can be");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, EXIT, 5), None), Act::Close);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 12, SETTINGS, 6), None), Act::Pass);
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 7), None), Act::Stock, "our tile opens no page of ours again");
+        assert!(!open(p.state));
+    }
+
+    #[test]
+    fn page_words_are_c_strings() {
+        for (label, text) in WORDS {
+            assert_eq!(text.last(), Some(&0), "{label:#x}");
+            assert!(text[..text.len() - 1].iter().all(|b| (0x20..0x7f).contains(b)), "{label:#x}");
+            assert_ne!(label, STATUS_LABEL);
+        }
+        assert_eq!(WORDS[0], (HEADER, b"Drone Store\0".as_slice()));
+        assert_eq!(&CHECKED[..2], &[HEADER, STATUS_LABEL]);
+        assert_eq!(&CHECKED[2..], &WORDS[1..5].iter().map(|w| w.0).collect::<alloc::vec::Vec<_>>()[..], "the Settings screen's own labels");
+        assert!(NAME_LABELS.iter().all(|l| WORDS.iter().any(|w| w == &(*l, b"Drone Store\0".as_slice()))), "the header reads Drone Store");
+        assert_eq!((WORDS[2].0, WORDS[4].0), (ROW1_LABEL, PLUGIN_LABEL));
+        assert!(!CHECKED.contains(&LABEL));
+        assert_eq!(UNAVAILABLE.last(), Some(&0));
+    }
+
+    /// The Settings object as run E2 had it: the player's name label at +0x40 (not HEADER), both constant labels.
+    fn settings_mem(o: usize) -> impl Fn(usize) -> Option<u32> {
+        move |x| match x.checked_sub(o) {
+            Some(0x40) => Some(0x49b6_43bb),
+            Some(0x44) => Some(STATUS_LABEL),
+            Some(0x58) => Some(PLUGIN_LABEL),
+            Some(0..0x100) => Some(0),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_settings_object_from_a_notify_of_any_of_its_fields() {
+        let o = 0x1_2da4_1a60;
+        let mem = settings_mem(o);
+        for off in SETTINGS_NOTIFIED {
+            assert_eq!(settings_base(o + off, &mem), Some(o), "+{off:#x}");
+        }
+        // E2's miss: HEADER is not at +0x40 in this save, and nothing asks it to be.
+        assert!(settings_labels(o, &mem));
+        // Other fields of the object, unaligned bases and other objects are not it.
+        assert_eq!(settings_base(o + 0x90, &mem), None);
+        assert!(!settings_labels(o + 4, &settings_mem(o + 4)));
+        let no_plugin = |x: usize| if x == o + 0x58 { Some(0) } else { mem(x) };
+        assert_eq!(settings_base(o + 0x44, &no_plugin), None);
+        let no_status = |x: usize| if x == o + 0x44 { Some(HEADER) } else { mem(x) };
+        assert_eq!(settings_base(o + 0x40, &no_status), None);
+        assert_eq!(settings_base(0x10, &mem), None);
+    }
+
+    /// Our page open from our tile at 14 (run E1's grid), on its main page.
+    fn opened() -> Page {
+        let mut p = Page::new();
+        p.step(&fresh(ITEM_FOCUSED, 14, SETTINGS, 101), Some(14));
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP, 102), Some(14)), Act::Open);
+        p
+    }
+
+    #[test]
+    fn the_list_page_opens_from_row_1_and_goes_back() {
+        let mut p = opened();
+        assert_eq!(p.state, 1);
+        p.list_ok = true;
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0xe4985cc2, 1), Some(14)), Act::Capture, "row 0 (run E1's param) stays captured");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, LIST_OPEN, 2), Some(14)), Act::Capture, "the list param on another row");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 3), Some(14)), Act::ListOpen, "row 1 goes to the script");
+        assert!(open(p.state) && p.list);
+        assert_eq!(p.state, 3, "a new generation, still open");
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 0, 0, 4), Some(14)), Act::ListFocus);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 0, 0, 4), Some(14)), Act::Pass, "the same focus peeked twice");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0x1234, 5), Some(14)), Act::Capture, "a list press");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 6), Some(14)), Act::Capture, "row 1 on the list is a list row");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, EXIT, 7), Some(14)), Act::ListBack);
+        assert!(open(p.state) && !p.list);
+        assert_eq!(p.state, 5);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 1, 0, 8), Some(14)), Act::Pass, "main page focus");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, EXIT, 9), Some(14)), Act::Close, "B again: the grid");
+        assert!(!open(p.state));
+    }
+
+    #[test]
+    fn every_exit_on_the_list_goes_back_to_the_main_page() {
+        for exit in [EXIT, TEMP_EXIT_SCREEN, EXIT_APP] {
+            let mut p = opened();
+            p.list_ok = true;
+            p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 1), Some(14));
+            assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, exit, 2), Some(14)), Act::ListBack, "{exit:#x}");
+            assert!(open(p.state));
+        }
+    }
+
+    #[test]
+    fn row_1_without_a_usable_list_is_captured() {
+        let mut p = opened();
+        p.list_ok = false;
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 1), Some(14)), Act::Capture, "consumed (notice, or D3's order)");
+        assert!(!p.list);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 0, 0, 2), Some(14)), Act::Pass, "no list focus on the main page");
+    }
+
+    #[test]
+    fn phone_away_on_the_list_page_closes_it() {
+        let mut p = opened();
+        p.list_ok = true;
+        p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 1), Some(14));
+        p.state = close(p.state).expect("open on the list page");
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 0, 2), Some(14)), Act::Pass, "nothing captured after the close");
+        assert!(!p.list, "the list sub-state goes with the page");
+    }
+
+    #[test]
+    fn a_list_press_after_back_is_dropped() {
+        let mut p = opened();
+        p.list_ok = true;
+        p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 1), Some(14));
+        assert_eq!(p.step(&fresh(ITEM_SELECTED, 0, 7, 2), Some(14)), Act::Capture);
+        let w = press_word(p.state, p.list, 0);
+        assert_eq!(press_of(w), Some((3, true, 0)));
+        assert!(press_due(3, p.state), "due while the list page stands");
+        p.step(&fresh(ITEM_SELECTED, 0, EXIT, 3), Some(14));
+        assert!(!press_due(3, p.state), "back on the main page: another generation");
+        p.step(&fresh(ITEM_SELECTED, 1, LIST_OPEN, 4), Some(14));
+        assert!(!press_due(3, p.state), "the list page again: another generation still");
+        assert_eq!(press_of(press_word(u32::MAX, false, 5)), Some((u32::MAX, false, 5)));
+        assert_eq!(press_of(press_word(8, true, 0xc000_0001)), Some((8, true, 1)), "the row stays out of the flag bits");
+        assert_eq!(press_of(press_word(0, false, 0)), Some((0, false, 0)), "a press in state 0, row 0 is still one");
+        assert_eq!(press_of(0), None, "swapped out: no press until the next one");
+    }
+
+    #[test]
+    fn other_record_kinds_inside_the_page_are_zeroed_not_pressed() {
+        let mut p = opened();
+        let toggle = fresh(0xd4e9_057d, 2, 0, 1);
+        assert_eq!(p.step(&toggle, Some(14)), Act::Drop);
+        assert_eq!(p.step(&toggle, Some(14)), Act::Again, "peeked twice: zeroed again");
+        assert_eq!(p.step(&fresh(NAVIGATED, 2, 0, 2), Some(14)), Act::Pass, "navigation goes to the script");
+        assert_eq!(p.step(&fresh(ITEM_UNFOCUSED, 2, 0, 3), Some(14)), Act::Pass);
+        assert_eq!(p.step(&fresh(ITEM_FOCUSED, 1, 0, 4), Some(14)), Act::Pass);
+        let mut grid = Page::new();
+        assert_eq!(grid.step(&fresh(0xd4e9_057d, 2, 0, 5), Some(14)), Act::Pass, "nothing of ours on the grid");
+    }
+
+    #[test]
+    fn row1_orders_with_nolist_or_from_the_launch_after_list_off() {
+        assert!(!row1_orders(false, None, 1), "the list works: row 1 opens it");
+        assert!(row1_orders(true, None, 1));
+        assert!(row1_orders(false, Some(0), 1), "off at start: the first launch orders");
+        assert!(!row1_orders(false, Some(3), 3), "off in this launch: row 1 still reads Shop, notice only");
+        assert!(row1_orders(false, Some(3), 4), "the next launch reads the order");
+    }
+
+    #[test]
+    fn rows_pack_and_clamp() {
+        assert_eq!(unpack_rows(pack_rows(&[0])), (1, [0, 0]));
+        assert_eq!(unpack_rows(pack_rows(&[3, 5])), (2, [3, 5]));
+        assert_eq!(unpack_rows(pack_rows(&[])), (0, [0, 0]));
+        assert_eq!(unpack_rows(pack_rows(&[1, 2, 4])).0, LIST_ROWS as u32, "at most LIST_ROWS");
+        assert_eq!(unpack_rows(0xff_ff_ff_ff), (LIST_ROWS as u32, [LIST_TEXTS - 1; 2]), "never past the texts");
+    }
+
+    #[test]
+    fn list_labels_are_ours_and_distinct() {
+        let all: alloc::vec::Vec<u32> = LIST_LABELS.iter().flatten().copied().collect();
+        for (i, l) in all.iter().enumerate() {
+            assert!(!all[..i].contains(l));
+            assert!(*l != LABEL && *l != SETTINGS && !CHECKED.contains(l) && !NAME_LABELS.contains(l));
+            assert_eq!(list_text(*l), Some(i % LIST_TEXTS), "both banks name the same texts");
+        }
+        assert_eq!(LIST_LABELS[0][0], zrox_rt::hash::joaat("larpfpv_store_a0"));
+        assert_eq!(list_text(LABEL), None);
+    }
+
+    #[test]
+    fn list_fill_cuts_to_the_store_rows() {
+        let one = pack_rows(&[0]);
+        let s = Shown::first(11, one).expect("11 ringtones, one store row");
+        assert_eq!((s.n, s.bank, s.stock), (1, 0, 11));
+        let steps: alloc::vec::Vec<_> = resize(11, 1).collect();
+        assert_eq!(steps.len(), 10);
+        assert_eq!(steps[0], (1, Resize::Removed(10)), "removed from the end, the count written first");
+        assert_eq!(steps[9], (1, Resize::Removed(1)));
+        assert_eq!(s.label(0), LIST_LABELS[0][0]);
+        assert_eq!(Shown::first(0, one), None, "no stock rows");
+        assert_eq!(Shown::first(11, 0), None, "no store rows");
+        assert_eq!(resize(3, 3).count(), 0);
+    }
+
+    #[test]
+    fn refill_with_a_changed_row_count() {
+        let s = Shown::first(11, pack_rows(&[2])).unwrap();
+        assert_eq!(s.refill(pack_rows(&[2]), false), None, "nothing changed, no press");
+        let r = s.refill(pack_rows(&[2]), true).expect("a press redraws");
+        assert_eq!((r.n, r.bank), (1, 1));
+        assert_ne!(r.label(0), s.label(0), "the other bank: the row redraws with the same text");
+        assert_eq!(list_text(r.label(0)), list_text(s.label(0)));
+        // Delivered: the parcel row comes; then picked up: it goes.
+        let d = r.refill(pack_rows(&[3, 5]), false).expect("the state changed");
+        assert_eq!((d.n, d.bank), (2, 0));
+        assert_eq!(resize(r.n, d.n).collect::<alloc::vec::Vec<_>>(), [(2, Resize::Appended)], "grown by one, notified");
+        assert_eq!((list_text(d.label(0)), list_text(d.label(1))), (Some(3), Some(5)));
+        let o = d.refill(pack_rows(&[4]), false).unwrap();
+        assert_eq!(o.n, 1);
+        assert_eq!(resize(d.n, o.n).collect::<alloc::vec::Vec<_>>(), [(1, Resize::Removed(1))]);
+        assert_eq!(o.stock, 11, "the stock count stays the bound");
+        // A stock list shorter than the store's rows: within it.
+        let short = Shown::first(1, pack_rows(&[3, 5])).unwrap();
+        assert_eq!(short.n, 1);
+        assert_eq!(short.refill(pack_rows(&[3, 5]), true).unwrap().n, 1);
+        assert_eq!(d.refill(0, true), None, "no rows (the record not loaded): left as it is");
     }
 
     #[test]
     fn stage_d_constants() {
         assert_eq!(LABEL, zrox_rt::hash::joaat("LARPFPV_CT_DRONE_STORE"));
-        assert_ne!(LABEL, OUR_APP);
+        assert_ne!(LABEL, SETTINGS);
+
         assert_eq!(NAME.last(), Some(&0), "a C string");
         assert_eq!(&NAME[..NAME.len() - 1], b"Drone Store");
         assert!(NAME[..NAME.len() - 1].iter().all(|b| (0x20..0x7f).contains(b)));
@@ -1639,54 +2271,25 @@ mod tests {
         let e = |kind, param| Entry { kind, index: 12, param, extra: 0 };
         let mut n = Name::default();
         assert!(!n.due(12, false), "nothing focused yet");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 12);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 12);
         assert!(n.due(12, false), "the next peek writes");
         assert!(!n.due(12, false), "once per focus entry");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 12);
-        n.entry(&e(ITEM_FOCUSED, 0xa4fe_b6f7), 12);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 12);
+        n.entry(&e(ITEM_FOCUSED, 0xa4fe_b6f7), false, 12);
         assert!(!n.due(12, false), "focus moved on before the write");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 12);
-        n.entry(&e(ITEM_UNFOCUSED, OUR_APP), 12);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 12);
+        n.entry(&e(ITEM_UNFOCUSED, SETTINGS), true, 12);
         assert!(!n.due(12, false), "unfocused");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 12);
-        n.entry(&e(ITEM_UNFOCUSED, 0xa4fe_b6f7), 12);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 12);
+        n.entry(&e(ITEM_UNFOCUSED, 0xa4fe_b6f7), false, 12);
         assert!(n.due(12, false), "another tile's unfocus leaves ours pending");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 12);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 12);
         assert!(!n.due(12, true), "a clear came");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 12);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 12);
         assert!(!n.due(24, false), "another fill since");
-        n.entry(&e(ITEM_FOCUSED, OUR_APP), 24);
-        n.entry(&e(ITEM_SELECTED, LAUNCH_FOCUSED_APP), 24);
+        n.entry(&e(ITEM_FOCUSED, SETTINGS), true, 24);
+        n.entry(&e(ITEM_SELECTED, LAUNCH_FOCUSED_APP), false, 24);
         assert!(n.due(24, false), "other entries leave it pending");
-    }
-
-    #[test]
-    fn our_selection_becomes_the_exit_message() {
-        let raw = |kind: u32, index: u32, param: u32| {
-            let mut b = [0x5au8; 24];
-            b[..4].copy_from_slice(&kind.to_le_bytes());
-            b[4..8].copy_from_slice(&index.to_le_bytes());
-            b[8..12].copy_from_slice(&param.to_le_bytes());
-            b
-        };
-        let b = raw(ITEM_SELECTED, 12, LAUNCH_FOCUSED_APP);
-        let x = exit_entry(&b, true, true).expect("ours, store on");
-        assert_eq!(decode(&x), Entry { kind: ITEM_SELECTED, index: 12, param: TEMP_EXIT_SCREEN, extra: decode(&b).extra });
-        assert_eq!(&x[..8], &b[..8], "type and index stay");
-        assert_eq!(&x[12..], &b[12..], "the rest stays");
-        assert_eq!(&x[8..12], &[0xcb, 0x21, 0x4d, 0xde]);
-        assert_eq!(exit_entry(&raw(ITEM_SELECTED, 12, OUR_APP), true, true).map(|x| decode(&x).param), Some(TEMP_EXIT_SCREEN));
-        assert_eq!(exit_entry(&b, true, false), None, "no store: untouched");
-        assert_eq!(exit_entry(&b, false, true), None, "not ours: untouched");
-        assert_eq!(exit_entry(&raw(ITEM_FOCUSED, 12, OUR_APP), true, true), None, "only a selection");
-        // With the rule: our focus, then Accept.
-        let mut r = Rule::default();
-        let focus = raw(ITEM_FOCUSED, 12, OUR_APP);
-        assert_eq!(exit_entry(&focus, r.step(&decode(&focus), OUR_APP), true), None);
-        assert!(exit_entry(&b, r.step(&decode(&b), OUR_APP), true).is_some());
-        let settings = raw(ITEM_SELECTED, 11, LAUNCH_FOCUSED_APP);
-        r.step(&decode(&raw(ITEM_FOCUSED, 11, 0xa4fe_b6f7)), OUR_APP);
-        assert_eq!(exit_entry(&settings, r.step(&decode(&settings), OUR_APP), true), None, "a stock app's selection");
     }
 
     #[test]
@@ -1791,22 +2394,5 @@ mod tests {
         assert!(f.first_retry(), "the next fill logs again");
         f.done();
         assert_eq!(f.step(24, 50, false, 53), Step::Wait);
-    }
-
-    #[test]
-    fn rule_over_the_run_entries() {
-        // phoneB's sequence: open (focus on tile 0), Gallery, accept, back; then ours.
-        let e = |kind, index, param| Entry { kind, index, param, extra: 0 };
-        let mut r = Rule::default();
-        let run = [
-            e(ITEM_FOCUSED, 0, 0),
-            e(ITEM_FOCUSED, 0, 0xde4c_1007),
-            e(ITEM_FOCUSED, 6, 0x1a7e_17bc),
-            e(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP),
-            e(ITEM_SELECTED, 0, 0xde4d_21cb),
-        ];
-        assert!(run.iter().all(|x| !r.step(x, OUR_APP)), "stock selections are not ours");
-        assert!(!r.step(&e(ITEM_FOCUSED, 12, OUR_APP), OUR_APP));
-        assert!(r.step(&e(ITEM_SELECTED, 0, LAUNCH_FOCUSED_APP), OUR_APP));
     }
 }

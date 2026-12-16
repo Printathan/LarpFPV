@@ -134,16 +134,17 @@ Off by default: F2 then gives you the drone for free. To buy it in the game inst
 it with the two lines `[mod]` and `shop = true`.
 
 1. Take out the phone. Its home screen has a **Drone Store** tile with a drone-racing picture. Select
-   it: the phone goes away and the store opens.
-2. Select **FPV drone** to order it for $500. The money comes out of your wallet cash, but the order
-   only goes through once the story has given you a bank account.
+   it: the **Drone Store** page opens inside the phone. Under the title it says how your order stands.
+2. Select **Shop**, then **FPV drone $500** to order it. The money comes out of your wallet cash, but
+   the order only goes through once the story has given you a bank account; if it can't go through, a
+   message says why. B goes back to the Drone Store page, B again to the home screen.
 3. Delivery takes 3 hours of in-game time, about 22 minutes of real play (an in-game minute is about
    7.3 real seconds). Only time while you play counts: loading screens and the pause menu don't.
 4. The parcel is left on the ground beside the mailbox next to Jason's house, at the foot of the post,
    and marked on the map. Walk up to it on foot and press the interact button once to pick it up.
    From then on F2 flies the drone as usual.
 
-If you can't get to the parcel, open the store again and pick **Bring the parcel to me**: it is put
+If you can't get to the parcel, open **Shop** again and pick **Bring the parcel to me**: it is put
 down beside you instead.
 
 Good to know:
@@ -155,9 +156,13 @@ Good to know:
 - Sleeping or skipping time in the game doesn't make the delivery come sooner.
 - Setting `shop` back to `false` gives you the drone for free again.
 - The tile's picture is one that ships with the game.
-- The store's tile changes the phone's data in the game's memory. It was made for game version
-  1.0.2.1; if anything there doesn't look as expected, the tile switches itself off until the next
-  start, and `zrox.log` says why.
+- The Drone Store page is the phone's own Settings screen, borrowed: while you're in the store it
+  shows the store's words, and what you press there changes no setting. The real Settings tile opens
+  the usual Settings screen.
+- The tile and the page change the phone's data in the game's memory, never a file. They were made for
+  game version 1.0.2.1; if anything there doesn't look as expected, the tile switches itself off until
+  the next start, and `zrox.log` says why. If only the list can't be shown, the next time you open the
+  store **Shop** is replaced by the order itself (**FPV drone $500**), so you can still buy it.
 - If the tile is off for that reason and you don't own the drone yet, F2 flies it for free until the
   next start (a message says so once); what you bought or ordered is kept.
 

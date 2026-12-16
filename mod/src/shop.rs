@@ -1,10 +1,10 @@
 //! Buying the drone (plan drone-shop, tasks T1, T3-T5): the purchase state, its record file, the F2 gate, the Drone
-//! Store (a Z-ROX menu opened by selecting the Drone Store tile on the phone, phoneapp.rs), the payment from wallet cash, and the parcel
-//! to pick up with the game's interact control. Off
-//! unless the `[mod]` setting `shop` is on (larp_fpv.toml, default off), or FPVHOST_SHOP_FORCE is set
-//! (scripted test runs: `1`, plus `state=<record>` such as `state=delivered` or `state=ordered 2` to start there); off,
-//! the mod behaves as without it. The override still writes the real record file, and without `state=` a Buy spends
-//! real cash from the loaded save.
+//! Store's rows and their actions (shown inside the phone by phoneapp.rs), the payment from wallet cash, and the parcel
+//! to pick up with the game's interact control. Off unless the `[mod]` setting `shop` is on (larp_fpv.toml, default off), or FPVHOST_SHOP_FORCE is set
+//! (scripted test runs: `1`, plus `state=<record>` such as `state=delivered` or `state=ordered 2` to start there, and
+//! `price=<n>` to charge n dollars instead of PRICE, for a test save with less cash; the store's texts still say $500);
+//! off, the mod behaves as without it. The override still writes the real record file, and without `state=` a Buy
+//! spends real cash from the loaded save.
 //!
 //! The record is `shop.txt` in the mod's folder, written atomically on every transition. A missing file (or a missing
 //! folder) is a first use (`NotOwned`); a file there that cannot be read disables the shop for the session (flying
@@ -44,6 +44,12 @@ macro_rules! log {
 
 /// The drone's price in wallet cash (plan Revision 5).
 pub const PRICE: u32 = 500;
+/// What Buy charges: PRICE, or FPVHOST_SHOP_FORCE's `price=` (scripted runs only).
+static PRICE_NOW: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(PRICE);
+
+pub fn price() -> u32 {
+    PRICE_NOW.load(core::sync::atomic::Ordering::Relaxed)
+}
 /// Where the parcel goes, beside Jason's mailbox. None: beside the player when it arrives.
 // The mailbox position was measured in probe run M1b (2026-12-12): the mailbox prop nearest Jason's house,
 // prop_am_mailbox_res_01a at (-2325.84, -5551.07, 1.82), heading 159.9 deg. The parcel is the game's small drone
@@ -146,7 +152,7 @@ impl PhoneWatch {
 /// game's untimed UI_SHOW_TEXT turns its 720 ms per word into seconds with a 0.001 factor before the same call), so a
 /// 4000 ms notice stayed 4000 s; `notify` lets the game time the text by its words. The hint box queues its texts:
 /// the clear first lets the newest state replace whatever notice is up or waiting.
-fn notice(game: &Game<'_>, text: &str) {
+pub(crate) fn notice(game: &Game<'_>, text: &str) {
     let _ = game.clear_help_text();
     let _ = game.notify(text);
 }
@@ -334,7 +340,7 @@ impl Shop {
                 return Err(why);
             }
         };
-        if !self.apply(Event::Buy { price: PRICE, cash }, write) {
+        if !self.apply(Event::Buy { price: price(), cash }, write) {
             log!("larp-fpv: shop: Buy refused: the order could not be saved; nothing charged");
             return Err("The order could not be saved. Nothing was charged.");
         }
@@ -398,7 +404,7 @@ pub fn free_pass(on: bool, state: Option<State>, tile: Option<bool>) -> bool {
 /// `cash` the wallet cash, each None when unreadable.
 pub fn may_buy(state: Option<State>, account: Option<bool>, cash: Option<u32>) -> core::result::Result<u32, &'static str> {
     match (state, account, cash) {
-        (Some(State::NotOwned), Some(true), Some(c)) if c >= PRICE => Ok(c),
+        (Some(State::NotOwned), Some(true), Some(c)) if c >= price() => Ok(c),
         (Some(State::NotOwned), Some(true), Some(_)) => Err("Not enough cash."),
         (Some(State::NotOwned), Some(true), None) => Err("Your cash cannot be read."),
         (Some(State::NotOwned), Some(false), _) => Err("No bank account yet."),
@@ -436,6 +442,52 @@ pub fn store_rows(state: State, account: Option<bool>, cash: Option<u32>, at_mai
         rows.push((zrox::Row::action("Bring the parcel to me").description("The courier brings the parcel to where you stand."), StoreAction::BringParcel));
     }
     rows
+}
+
+/// The line under the Drone Store page's header in the phone (phoneapp.rs), per purchase state (None: the record is
+/// not loaded): fixed C strings, as the game may keep a pointer to the text it was given.
+pub const PHONE_STATUS: [&[u8]; 6] = [
+    b"FPV drone $500. Order it under Shop.\0",
+    b"Your payment is going through.\0",
+    b"Your order is on its way.\0",
+    b"Your parcel is waiting (see the map).\0",
+    b"You own it.\0",
+    b"The store is not open yet.\0",
+];
+
+/// The Drone Store's list page in the phone (phoneapp.rs), one line per `store_rows` row: its label, with the price or
+/// the purchase state on the item's row (a press that does nothing shows the row's description as a notice). Fixed C
+/// strings, as the game may keep a pointer to the text it was given.
+pub const PHONE_ROWS: [&[u8]; 6] = [
+    b"FPV drone  $500\0",
+    b"FPV drone  (paying)\0",
+    b"FPV drone  (on its way)\0",
+    b"FPV drone  (delivered)\0",
+    b"FPV drone  (owned)\0",
+    b"Bring the parcel to me\0",
+];
+
+/// The PHONE_ROWS index of each `store_rows` row in `state`, in their order.
+pub fn phone_rows(state: State) -> &'static [usize] {
+    match state {
+        State::NotOwned => &[0],
+        State::Paying { .. } => &[1],
+        State::Ordered { .. } => &[2],
+        State::Delivered => &[3, 5],
+        State::Owned => &[4],
+    }
+}
+
+/// The index into PHONE_STATUS for `state`.
+pub fn phone_status(state: Option<State>) -> usize {
+    match state {
+        Some(State::NotOwned) => 0,
+        Some(State::Paying { .. }) => 1,
+        Some(State::Ordered { .. }) => 2,
+        Some(State::Delivered) => 3,
+        Some(State::Owned) => 4,
+        None => 5,
+    }
 }
 
 /// The payment as observed `waited_ms` after the spend, or None to look again on the next tick. Every outcome ends in
@@ -551,21 +603,25 @@ pub fn configure(module: &mut Mod) {
             l.spot = parse_spot(t);
             log!("larp-fpv: shop: spot={t}: parcel spot {} (Some: that point as the mailbox, None: beside the player), was {MAILBOX:?}", l.spot.map_or(String::from("not understood, unchanged"), |o| format!("{o:?}")));
         }
+        if let Some(p) = v.split(',').find_map(|s| s.trim().strip_prefix("price=")) {
+            match p.trim().parse::<u32>() {
+                Ok(n) if n > 0 => {
+                    PRICE_NOW.store(n, core::sync::atomic::Ordering::Relaxed);
+                    log!("larp-fpv: shop: price={n}: Buy charges ${n} this run instead of ${PRICE} (the store's texts still say ${PRICE})");
+                }
+                _ => {
+                    log!("larp-fpv: shop: price={p:?} ignored (a whole number above 0); Buy charges ${PRICE}");
+                }
+            }
+        }
         log!(
             "larp-fpv: shop: FPVHOST_SHOP_FORCE={v}: shop on for this run, record {:?}; writes the real {RECORD}, and without state= a Buy spends real cash from the loaded save",
             l.forced.as_deref().unwrap_or("from the file")
         );
         l.on = true;
-        #[cfg(not(test))]
-        module.menu_without_key(Store);
         return;
     }
-    if module.setting_bool("shop") != Some(true) {
-        return;
-    }
-    live().on = true;
-    #[cfg(not(test))]
-    module.menu_without_key(Store);
+    live().on = module.setting_bool("shop") == Some(true);
 }
 
 /// FPVHOST_SHOP_FORCE's `spot=`: `player` (beside the player) or `x/y/z`; None if neither.
@@ -585,6 +641,12 @@ fn mailbox() -> Option<[f32; 3]> {
 /// Whether the shop is on this run (phoneapp.rs puts the store's tile on the phone then).
 pub fn active() -> bool {
     live().on
+}
+
+/// The purchase state now (None: the shop is off, or its record is not loaded yet); for phoneapp.rs's status line.
+#[cfg(not(test))]
+pub fn state_now(game: &Game<'_>) -> Option<State> {
+    shop(game).and_then(|s| s.state())
 }
 
 fn minute_of_day(game: &Game<'_>) -> u32 {
@@ -644,9 +706,6 @@ pub fn tick(game: &Game<'_>) {
     if game.player().is_err() {
         s.last = minute_of_day(game);
         steady(g, None, None, now);
-        if game.menu_open() {
-            game.close_menu();
-        }
         return;
     }
     let was = s.state();
@@ -692,7 +751,6 @@ mod game_side {
     pub const SPEND_TYPE: u64 = 0x23d1_4701_18d0_f6ad;
     pub const FEE_BASE: u32 = 0x8f09_ccf8;
     pub const SPEND_TAG: u32 = 0x0390_94f0;
-    pub const STORE_PAGE: u32 = 1;
     pub const PHONE_STATE: (u64, usize) = (0xa056_7ffc_02a3_0d36, 0x04c1_35f0); // Ped -> int
     pub const PHONE_ACTIVE: (u64, usize) = (0x7030_af24_5d52_aa90, 0x04c1_8200); // Ped -> BOOL
     pub const PHONE_TASK: (u64, usize) = (0x7d0d_a88a_d501_ad08, 0x04bd_18b0); // IS_PED_RUNNING_MOBILE_PHONE_TASK: Ped, BOOL -> BOOL
@@ -713,8 +771,6 @@ struct Here {
     check_at: Option<u64>,
     /// The interact control's rising edge, for the pickup.
     context: Edge,
-    /// The state the open store page was built for.
-    shown: Option<State>,
     /// The store or pickup line is shown again from then.
     line_at: u64,
     /// The pickup line is (or may still be) on screen: cleared once when the player is no longer near.
@@ -742,7 +798,7 @@ struct HereSlot(UnsafeCell<Here>);
 #[cfg(not(test))]
 unsafe impl Sync for HereSlot {}
 #[cfg(not(test))]
-static HERE: HereSlot = HereSlot(UnsafeCell::new(Here { pay: None, steady: Steady { since: 0, minutes: 0, ped: None }, ready: false, check_at: None, context: Edge { down: false }, shown: None, line_at: 0, line_up: false, parcel: None, parcel_at: None, blip: None, blip_at: 0, failures: 0, tried: 0, requested: None, retry_at: 0, phone: PhoneWatch { out: false, opening: false, held: false, active: false }, phone_out: Some(false), phone_seen: None }));
+static HERE: HereSlot = HereSlot(UnsafeCell::new(Here { pay: None, steady: Steady { since: 0, minutes: 0, ped: None }, ready: false, check_at: None, context: Edge { down: false }, line_at: 0, line_up: false, parcel: None, parcel_at: None, blip: None, blip_at: 0, failures: 0, tried: 0, requested: None, retry_at: 0, phone: PhoneWatch { out: false, opening: false, held: false, active: false }, phone_out: Some(false), phone_seen: None }));
 
 #[cfg(not(test))]
 fn here() -> &'static mut Here {
@@ -766,7 +822,7 @@ unsafe impl Sync for SpendSlot {}
 static SPEND: SpendSlot = SpendSlot(UnsafeCell::new(Spend { object: [0; 32], record: [0; 4] }));
 
 /// Whether the phone is out as of the shop's last tick (`PhoneWatch`); None: the phone commands are not the listed
-/// handlers. For the pickup and for phoneapp.rs's wait before the store opens.
+/// handlers. For the pickup and for phoneapp.rs, whose page closes when the phone is put away.
 #[cfg(not(test))]
 pub fn phone_out() -> Option<bool> {
     here().phone_out
@@ -869,7 +925,7 @@ fn buy(game: &Game<'_>, s: &mut Shop, g: &mut Here, ped: zrox::ScriptHandle, now
     // may_buy's Ok means the inventory was read.
     let spent = s.buy(account, cash, &mut write(game), || match inv.filter(|_| crate::peds::checked(game, SPEND_ITEM)) {
         Some(inv) => {
-            spend(game, inv, PRICE);
+            spend(game, inv, price());
             true
         }
         None => {
@@ -1062,24 +1118,19 @@ fn clear(game: &Game<'_>, g: &mut Here) {
     g.parcel_at = None;
 }
 
-/// At the parcel, on foot, with the phone away and the store closed: the pickup line, and a press of the interact control
-/// picks it up (a press, not a hold: the control reads pressed for only about 0.24 s however long the button is held,
-/// run G2). An open store page is built again when the state moves on (paid, delivered, handed over).
+/// At the parcel, on foot, with the phone away: the pickup line, and a press of the interact control picks it up (a
+/// press, not a hold: the control reads pressed for only about 0.24 s however long the button is held, run G2).
 #[cfg(not(test))]
 fn prompt(game: &Game<'_>, s: &mut Shop, g: &mut Here, now: u64) {
     use zrox::controls;
     let Some(state) = s.state() else { return };
     let Ok(me) = game.player() else { return };
-    if game.menu_open() && g.shown != Some(state) {
-        game.open_menu();
-    }
     let overlay = crate::bridge::get().is_ok_and(|b| b.overlay_open());
     let near = state == State::Delivered
         && matches!(me.vehicle(), Ok(None))
         && g.parcel.as_ref().is_some_and(|m| m.alive())
         && matches!((me.position(), g.parcel_at), (Ok(p), Some(q)) if in_reach(p, q))
-        && phone_out() != Some(true)
-        && !game.menu_open();
+        && phone_out() != Some(true);
     let press = g.context.rose(state == State::Delivered && controls::pressed(game, controls::CONTEXT));
     if near && !overlay && press {
         log!("larp-fpv: shop: pickup pressed at the parcel");
@@ -1099,7 +1150,7 @@ fn prompt(game: &Game<'_>, s: &mut Shop, g: &mut Here, now: u64) {
         g.line_up = true;
         notice(game, PICKUP_LINE);
     } else if !near && core::mem::take(&mut g.line_up) {
-        // Out of reach, phone out, store open or no longer Delivered: the line goes at once, cleared only this once.
+        // Out of reach, phone out or no longer Delivered: the line goes at once, cleared only this once.
         let _ = game.clear_help_text();
         g.line_at = 0;
     }
@@ -1133,50 +1184,32 @@ fn rows_now(game: &Game<'_>, state: State, g: &Here) -> Vec<(zrox::Row, StoreAct
     store_rows(state, account, cash, matches!(parcel_spot(mailbox(), g.failures), Spot::Mailbox(_)))
 }
 
-/// The Drone Store: a Z-ROX menu page, opened by phoneapp.rs once the player selected its tile and the phone is away.
+/// A store row selected on the phone's list page (phoneapp.rs): Buy, or the parcel brought to the player. The row's
+/// description when selecting it did nothing (the phone shows it as a notice).
 #[cfg(not(test))]
-struct Store;
-
-#[cfg(not(test))]
-impl zrox::MenuHandler for Store {
-    fn open(&mut self, game: &Game<'_>) -> Result<zrox::Page> {
-        let state = shop(game).and_then(|s| s.state()).ok_or(Error::NotFound)?;
-        let g = here();
-        g.shown = Some(state);
-        Ok(zrox::Page::new(STORE_PAGE, "Drone Store", rows_now(game, state, g).into_iter().map(|(r, _)| r).collect()))
-    }
-
-    fn event(&mut self, game: &Game<'_>, menu: &mut zrox::Menu, event: zrox::menu::Event) -> Result<()> {
-        let (Some(s), g) = (shop(game), here()) else { return Ok(()) };
-        match event {
-            zrox::menu::Event::Selected { row, .. } => {
-                let Some(state) = s.state() else { return Ok(()) };
-                let now = game.now_ms();
-                let action = rows_now(game, state, g).get(row).map(|r| r.1);
-                log!("larp-fpv: shop: store row {row} selected in {state:?}: {action:?}");
-                match action {
-                    Some(StoreAction::Order) => {
-                        g.line_at = now + MESSAGE_MS;
-                        buy(game, s, g, zrox::commands::player_ped(game), now);
-                    }
-                    Some(StoreAction::BringParcel) => {
-                        g.line_at = now + MESSAGE_MS;
-                        bring_parcel(g);
-                        notice(game, "Drone Shop: the courier brings your parcel to you.");
-                    }
-                    Some(StoreAction::Nothing) | None => {}
-                }
-                if let (Some(p), Some(st)) = (menu.page_mut(), s.state()) {
-                    p.set_rows(rows_now(game, st, g).into_iter().map(|(r, _)| r).collect());
-                    g.shown = Some(st);
-                }
-            }
-            zrox::menu::Event::Closed => log!("larp-fpv: shop: store closed"),
-            _ => {}
+pub fn select_row(game: &Game<'_>, row: usize) -> Option<String> {
+    let (Some(s), g) = (shop(game), here()) else { return None };
+    let state = s.state()?;
+    let now = game.now_ms();
+    let mut rows = rows_now(game, state, g);
+    let action = rows.get(row).map(|r| r.1);
+    log!("larp-fpv: shop: store row {row} selected in {state:?}: {action:?}");
+    match action {
+        Some(StoreAction::Order) => {
+            g.line_at = now + MESSAGE_MS;
+            buy(game, s, g, zrox::commands::player_ped(game), now);
         }
-        Ok(())
+        Some(StoreAction::BringParcel) => {
+            g.line_at = now + MESSAGE_MS;
+            bring_parcel(g);
+            notice(game, "Drone Shop: the courier brings your parcel to you.");
+        }
+        Some(StoreAction::Nothing) => return Some(rows.swap_remove(row).0.description),
+        None => {}
     }
+    None
 }
+
 
 /// F2's gate: refused (with a help text, at most every HELP_EVERY_MS) while the shop is on and the drone not owned.
 /// Allowed instead once the store's tile is off for the session (`free_pass`), with one notice per session.
@@ -1597,6 +1630,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn phone_status_per_state() {
+        let all = [Some(State::NotOwned), Some(State::Paying { price: PRICE, cash_before: 900 }), Some(State::Ordered { remaining_min: 30 }), Some(State::Delivered), Some(State::Owned), None];
+        let at: Vec<usize> = all.iter().map(|&s| phone_status(s)).collect();
+        assert_eq!(at, [0, 1, 2, 3, 4, 5], "one text each");
+        for t in PHONE_STATUS {
+            assert_eq!(t.last(), Some(&0), "a C string");
+            assert!(t[..t.len() - 1].iter().all(|b| (0x20..0x7f).contains(b)));
+        }
+        let first = core::str::from_utf8(PHONE_STATUS[0]).unwrap();
+        assert!(first.contains(&format!("${PRICE}")), "the price as the store shows it");
+    }
+
+    #[test]
+    fn phone_rows_follow_store_rows() {
+        assert_eq!(price(), PRICE, "without FPVHOST_SHOP_FORCE's price= Buy charges PRICE");
+        for s in ALL.into_iter().chain([ordered(0)]) {
+            let rows = store_rows(s, Some(true), Some(9000), true);
+            let texts = phone_rows(s);
+            assert_eq!(texts.len(), rows.len(), "{s:?}");
+            for ((row, _), &t) in rows.iter().zip(texts) {
+                let text = core::str::from_utf8(&PHONE_ROWS[t][..PHONE_ROWS[t].len() - 1]).unwrap();
+                assert!(text.starts_with(row.label.as_str()), "{s:?}: {text:?} is row {:?}", row.label);
+                assert!(s != State::NotOwned || text.ends_with(row.detail.as_str()), "the price on the order row");
+            }
+        }
+        for t in PHONE_ROWS {
+            assert_eq!(t.last(), Some(&0), "a C string");
+            assert!(t[..t.len() - 1].iter().all(|b| (0x20..0x7f).contains(b)));
+        }
+        assert!(PHONE_ROWS[0].starts_with(format!("FPV drone  ${PRICE}").as_bytes()));
     }
 
     #[test]
