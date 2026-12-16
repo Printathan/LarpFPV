@@ -346,7 +346,7 @@ fn register(module: &mut Mod) {
                 zrox::log!("larp-fpv: F2: {e}");
             }
             was_down = down;
-            pad_block::update(flight().is_some() || war::cinematic(), settings_open, game.menu_open());
+            pad_block::update(flight().is_some() || war::cinematic(), settings_open);
             // The game's pause menu (and loading screens) stop the game timer: then the drone
             // pauses and the controller goes back to the game, until the timer runs again.
             let timer = zrox::commands::game_timer(game);
