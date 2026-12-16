@@ -18,6 +18,12 @@ F1 in FPV to inspect the model. Tap F1 to return.
 Choose Video > Analog in F4 for the DVR picture. Analog signal loss controls
 breakup separately. F1 and Digital bypass the receiver.
 
+F4 > Replay > Record flights saves flight data locally by default. Find
+.fpvrec recordings and .bbl logs for Betaflight Blackbox Explorer under
+recordings\larp-fpv in your libfpv profile. Recent flights share a 200 MB
+default limit. Kept flights are separate. Playback and ghosts are disabled.
+Keep libfpv.dll and fpvhost.dll from the same ZIP.
+
 If you have graphics trouble, close the game and set analog_gpu=0 under
 [settings] in mods\LarpFPV\larpfpv.ini. Restart the game. Set it to 2
 to restore the default. Keep analog.dll and fpvhost.dll from the same ZIP.

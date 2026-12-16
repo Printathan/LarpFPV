@@ -1089,7 +1089,7 @@ static int ascii_strcasecmp(const char *a, const char *b) {
  * NUL-terminated, without a trailing `save`). Returns the count of valid rate lines, or 0 if
  * empty or invalid. */
 __declspec(dllexport) int fpvhost_sanitize_rates(const char *in, char *out, size_t out_size) {
-    /* Limits from the Betaflight build bundled with libfpv 1.5.4. */
+    /* Limits from the bundled Betaflight build. */
     static const struct { const char *name; int min_value, max_value; } keys[] = {
         {"rates_type", 0, 0},
         {"roll_rc_rate", 1, 255}, {"pitch_rc_rate", 1, 255}, {"yaw_rc_rate", 1, 255},
@@ -2400,6 +2400,13 @@ static void war_keep(void) {
 }
 
 static int init_libfpv(void) {
+    /* Upstream's ABI number alone cannot distinguish our custom prop fields
+     * from 1.5.4's. Check the pair before passing any versioned structures. */
+    if (fpv_abi_version() != LIBFPV_ABI_VERSION || strcmp(fpv_version_string(), LIBFPV_VERSION_STRING)) {
+        logf_("libfpv version mismatch: built for %s, loaded %s", LIBFPV_VERSION_STRING, fpv_version_string());
+        set_message("libfpv mismatch. Reinstall the full LarpFPV mods folder.");
+        return 0;
+    }
     fpv_global_config cfg;
     fpv_global_config_defaults(&cfg);
     cfg.data_dir = g_bridge.data_dir;
@@ -2415,10 +2422,12 @@ static int init_libfpv(void) {
     if (cport && atoi(cport) > 0) cfg.configurator_port = g_cfg_port = atoi(cport);
     if (rport && atoi(rport) > 0) g_relay_port = atoi(rport);
     /* We do not draw the fisheye post-process, so keep the plain field of view. */
-    cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED; /* the analog signal per line, drawn by the overlay */
-    cfg.host_name = "LarpFPV";
+    /* A recorded position must never drive live world probes or NPC reactions. */
+    cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED | FPV_INIT_NO_PLAYBACK;
+    cfg.host_name = "larp-fpv";
+    cfg.host_title = "LarpFPV";
     cfg.host_build = FPVHOST_VERSION;
-    cfg.host_url = "";
+    cfg.host_url = "https://github.com/Printathan/LarpFPV";
     note_new_quads();
     write_war_preset();
     fpv_result r = fpv_global_init(&cfg);
@@ -2706,7 +2715,7 @@ static DWORD WINAPI host_thread(void *arg) {
             }
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
-            if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK &&
+            if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK && !(frame.flags & FPV_DRONE_REPLAY) &&
                 !(frame.position[0] == 0.0f && frame.position[1] == 0.0f && frame.position[2] == 0.0f)) {
                 apply_water(&frame, dt);
                 update_riding_grip(&frame);

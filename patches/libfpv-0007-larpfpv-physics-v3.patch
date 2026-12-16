@@ -1,8 +1,8 @@
 diff --git a/include/libfpv.h b/include/libfpv.h
-index 530cdf3..f235875 100644
+index 1c1353e..eab3725 100644
 --- a/include/libfpv.h
 +++ b/include/libfpv.h
-@@ -839,7 +839,23 @@ enum fpv_sim_options {
+@@ -893,7 +893,23 @@ enum fpv_sim_options {
       * props from hits, prop-killing materials or fpv_drone_damage_props, no
       * burned motors, no lasting VTX damage from hard hits or
       * fpv_drone_damage_props. A hit still shakes the picture for a moment. */
@@ -100,21 +100,21 @@ index 0000000..efdde4d
 +     // drag:
 +     vec3 linearVelocity;
 diff --git a/src/client/api.cpp b/src/client/api.cpp
-index 747bd1e..79f43dd 100644
+index 13cdb27..16ffed9 100644
 --- a/src/client/api.cpp
 +++ b/src/client/api.cpp
-@@ -379,7 +379,9 @@ void applySimOptions() {
+@@ -405,7 +405,9 @@ void applySimOptions() {
      rc.mode = L.settings.rcLinkMode;
      rc.maxPowerMw = L.settings.rcLinkMaxPowerMw;
      rc.dynamicPower = L.settings.rcLinkDynamic;
--    L.server->setSimOptions(L.settings.batteryDrain, L.settings.damage, rc);
+-    L.server->setSimOptions(effBatteryDrain(), effDamage(), rc);
 +    static const float kGravityBoost[4] = {1.0f, 1.3f, 1.5f, 1.7f};
-+    L.server->setSimOptions(L.settings.batteryDrain, L.settings.damage, rc, (L.settings.physics & FPV_SIM_PHYSICS_V3) != 0,
++    L.server->setSimOptions(effBatteryDrain(), effDamage(), rc, (L.settings.physics & FPV_SIM_PHYSICS_V3) != 0,
 +                            kGravityBoost[(L.settings.physics & FPV_SIM_GRAVITY_BOOST_MASK) >> 3]);
      L.server->setBootLogoOnSpawn(L.settings.bootLogoOnSpawn);
  }
  
-@@ -1080,6 +1082,7 @@ FPV_API void fpv_sim_set_options(uint32_t options) {
+@@ -1144,6 +1146,7 @@ FPV_API void fpv_sim_set_options(uint32_t options) {
      std::lock_guard<std::recursive_mutex> lock(L.mutex);
      L.settings.batteryDrain = !(options & FPV_SIM_NO_BATTERY_DRAIN);
      L.settings.damage = !(options & FPV_SIM_NO_DAMAGE);
@@ -122,7 +122,7 @@ index 747bd1e..79f43dd 100644
      applySimOptions();
      if (L.initialized) saveSettings();
  }
-@@ -1088,7 +1091,7 @@ FPV_API uint32_t fpv_sim_get_options(void) {
+@@ -1152,7 +1155,7 @@ FPV_API uint32_t fpv_sim_get_options(void) {
      Lib &L = lib();
      std::lock_guard<std::recursive_mutex> lock(L.mutex);
      return (L.settings.batteryDrain ? 0u : (uint32_t)FPV_SIM_NO_BATTERY_DRAIN) |
@@ -132,19 +132,19 @@ index 747bd1e..79f43dd 100644
  
  // --- the RC link (D36) -------------------------------------------------------------
 diff --git a/src/client/lib.h b/src/client/lib.h
-index 69b8642..dcbb106 100644
+index 16f6273..91a8b72 100644
 --- a/src/client/lib.h
 +++ b/src/client/lib.h
-@@ -60,6 +60,7 @@ struct Settings {
+@@ -62,6 +62,7 @@ struct Settings {
      float windStrength = 1.0f;  // scales the weather's wind, 0..2
      bool batteryDrain = true;   // off: FPV_SIM_NO_BATTERY_DRAIN
      bool damage = true;         // off: FPV_SIM_NO_DAMAGE
 +    uint32_t physics = 0;       // FPV_SIM_PHYSICS_V3 | FPV_SIM_GRAVITY_BOOST_*, not saved: the host sets it
      bool bootLogoOnSpawn = false;  // Betaflight's boot logo on every spawn (Configurator tab)
-     // the RC link (fpv_rc_link_*, D36): off = a perfect link
-     bool rcLink = false;
+     // the player's "Enable cheats" (fpv_cheats_*), shown only in games that
+     // have cheats; off by default
 diff --git a/src/client/remote_server.cpp b/src/client/remote_server.cpp
-index f0304e6..538e5c2 100644
+index f28ca89..21f78c7 100644
 --- a/src/client/remote_server.cpp
 +++ b/src/client/remote_server.cpp
 @@ -286,8 +286,8 @@ public:
@@ -159,7 +159,7 @@ index f0304e6..538e5c2 100644
      void setBootLogoOnSpawn(bool on) override { post(wire::kSetBootLogoOnSpawn, on); }
      void setHostObstruction(const HostObstruction &o) override { post(wire::kSetHostObstruction, o); }
 diff --git a/src/server/main.cpp b/src/server/main.cpp
-index 5ac416f..0866e0b 100644
+index 942607d..4fb075a 100644
 --- a/src/server/main.cpp
 +++ b/src/server/main.cpp
 @@ -283,9 +283,10 @@ bool dispatch(SimServer &server, LoopbackSocket &s, uint16_t op, const std::stri
@@ -176,10 +176,10 @@ index 5ac416f..0866e0b 100644
      }
      case wire::kSetBootLogoOnSpawn: {
 diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
-index fba6cec..506b42a 100644
+index 6a86e61..549c11f 100644
 --- a/src/server/sim/flight.cpp
 +++ b/src/server/sim/flight.cpp
-@@ -58,7 +58,8 @@ void fillRotation(StateInput &in, Quat q) {
+@@ -59,7 +59,8 @@ void fillRotation(StateInput &in, Quat q) {
  Vec3F toVec3F(Vec3 v) { return {v.x, v.y, v.z}; }
  
  // The preset's physical parameters as SimITL takes them (eepromName empty).
@@ -189,7 +189,7 @@ index fba6cec..506b42a 100644
      StateInit s{};
      for (int i = 0; i < 4; i++) {
          s.motorKV[i] = p.motorKV[i];
-@@ -98,6 +99,11 @@ StateInit toStateInit(const PhysicsParams &p) {
+@@ -99,6 +100,11 @@ StateInit toStateInit(const PhysicsParams &p) {
      s.propWashAngleOfAttack = p.propWashAngleOfAttack;
      s.propWashFactor = p.propWashFactor;
      s.ambientTemp = p.ambientTemp;
@@ -201,7 +201,7 @@ index fba6cec..506b42a 100644
      return s;
  }
  }  // namespace
-@@ -105,7 +111,7 @@ StateInit toStateInit(const PhysicsParams &p) {
+@@ -106,7 +112,7 @@ StateInit toStateInit(const PhysicsParams &p) {
  void Flight::initBetaflight(const std::string &eepromPath, const DronePreset &parkedPreset) {
      if (m_bfReady) return;
      m_preset = parkedPreset;
@@ -210,7 +210,7 @@ index fba6cec..506b42a 100644
      std::memset(init.eepromName, 0, sizeof(init.eepromName));
      std::strncpy((char *)init.eepromName, eepromPath.c_str(), sizeof(init.eepromName) - 1);
      simitl_init(init);
-@@ -191,7 +197,8 @@ void Flight::applyPreset(const DronePreset &presetIn) {
+@@ -192,7 +198,8 @@ void Flight::applyPreset(const DronePreset &presetIn) {
      // penetration push would shove it sideways until it fell through
      float bottom = m_shape.empty() ? 0 : shapeBottom();
      m_preset = preset;
@@ -220,7 +220,7 @@ index fba6cec..506b42a 100644
      std::memset(init.eepromName, 0, sizeof(init.eepromName));
      simitl_reinit_physics(init);
      // Betaflight sets its low-voltage thresholds once, when it first sees a
-@@ -806,16 +813,35 @@ void Flight::propStrikes(float dt) {
+@@ -819,16 +826,35 @@ void Flight::propStrikes(float dt) {
  void Flight::updateGroundEffect(float out[4]) {
      Mat3 rot = toMat3(m_rot);
      Vec3 down = -rot.col(1);
@@ -260,7 +260,7 @@ index fba6cec..506b42a 100644
  }
  
 diff --git a/src/server/sim/flight.h b/src/server/sim/flight.h
-index 24e73fa..e72fbcb 100644
+index 4ffbf29..4ce8185 100644
 --- a/src/server/sim/flight.h
 +++ b/src/server/sim/flight.h
 @@ -62,6 +62,11 @@ public:
@@ -275,7 +275,7 @@ index 24e73fa..e72fbcb 100644
      // Zeroes Betaflight's total armed time, the OSD flight timer.
      void resetFlightTime();
      void applyPreset(const DronePreset &preset);
-@@ -165,6 +170,9 @@ private:
+@@ -179,6 +184,9 @@ private:
      float m_vtxDamage = 0;
      void damageVtx(float amount);
      std::atomic<bool> m_batteryDrain{true}, m_damage{true};
@@ -286,10 +286,10 @@ index 24e73fa..e72fbcb 100644
      void keepMotors();   // FPV_SIM_NO_DAMAGE
      double m_simTime = 0;
 diff --git a/src/server/sim/sim_server.cpp b/src/server/sim/sim_server.cpp
-index 76556ba..e946221 100644
+index 8ceb331..87457a0 100644
 --- a/src/server/sim/sim_server.cpp
 +++ b/src/server/sim/sim_server.cpp
-@@ -532,7 +532,8 @@ void SimServer::setWind(const WindState &state) { m_flight.setWind(state); }
+@@ -729,7 +729,8 @@ void SimServer::setWind(const WindState &state) { m_flight.setWind(state); }
  
  void SimServer::addBlast(Vec3 pos, float radius) { m_flight.addBlast(pos, radius); }
  
@@ -300,7 +300,7 @@ index 76556ba..e946221 100644
      m_flight.setDamage(damage);
      m_flight.setRcLinkConfig(rcLink);
 diff --git a/src/server/sim/sim_server.h b/src/server/sim/sim_server.h
-index 1043a57..19faf66 100644
+index ed1def5..20522b5 100644
 --- a/src/server/sim/sim_server.h
 +++ b/src/server/sim/sim_server.h
 @@ -55,7 +55,7 @@ public:
@@ -313,7 +313,7 @@ index 1043a57..19faf66 100644
      void setHostObstruction(const HostObstruction &o) override;
  
 diff --git a/src/shared/config/physics.h b/src/shared/config/physics.h
-index e7106f3..dfe8432 100644
+index e7106f3..7f60916 100644
 --- a/src/shared/config/physics.h
 +++ b/src/shared/config/physics.h
 @@ -58,6 +58,11 @@ struct PhysicsParams {
@@ -329,10 +329,10 @@ index e7106f3..dfe8432 100644
  
  }  // namespace fpv
 diff --git a/src/shared/config/preset.cpp b/src/shared/config/preset.cpp
-index c2afb9d..5e708f2 100644
+index 82feed0..55b5654 100644
 --- a/src/shared/config/preset.cpp
 +++ b/src/shared/config/preset.cpp
-@@ -111,6 +111,9 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
+@@ -132,6 +132,9 @@ DronePreset loadPresetFile(const std::string &quadJsonPath) {
      s.ductThrustGain = num(q, "ductThrustGain", 0.0f);
      s.rotorTurbulence = num(q, "rotorTurbulence", 0.0f);
      s.electronicsPower = num(q, "electronicsPower", 5.0f);
@@ -343,7 +343,7 @@ index c2afb9d..5e708f2 100644
      const char *dirKeys[4] = {"motor1Dir", "motor2Dir", "motor3Dir", "motor4Dir"};
      const float defDir[4] = {-1, 1, 1, -1};
 diff --git a/src/shared/simapi/server.h b/src/shared/simapi/server.h
-index e578a75..66919ff 100644
+index 17b022c..cbed286 100644
 --- a/src/shared/simapi/server.h
 +++ b/src/shared/simapi/server.h
 @@ -130,7 +130,9 @@ public:
@@ -358,10 +358,10 @@ index e578a75..66919ff 100644
      // the warm-up's simulated seconds use it up before the drone appears).
      virtual void setBootLogoOnSpawn(bool on) = 0;
 diff --git a/tests/test_main.cpp b/tests/test_main.cpp
-index 3e1d24a..64bdd48 100644
+index b6704a5..bf9363d 100644
 --- a/tests/test_main.cpp
 +++ b/tests/test_main.cpp
-@@ -920,8 +920,8 @@ void hoverFromRest(Session &s, const Host &h, float thr, const char *preset = nu
+@@ -1067,8 +1067,8 @@ void hoverFromRest(Session &s, const Host &h, float thr, const char *preset = nu
  }
  
  // Hover throttle by bisection on the direction of motion from rest.
@@ -372,7 +372,7 @@ index 3e1d24a..64bdd48 100644
      for (int iter = 0; iter < 14; iter++) {
          float mid = 0.5f * (lo + hi);
          Session s;
-@@ -1419,6 +1419,297 @@ void testIdleAttitude() {
+@@ -1566,6 +1566,297 @@ void testIdleAttitude() {
      }
  }
  
@@ -670,7 +670,7 @@ index 3e1d24a..64bdd48 100644
  // Stick directions in every host convention: pitch forward flies forward,
  // roll right flies right, yaw right turns clockwise seen from above.
  void testAxes(fpv_coords_preset_id preset, float upm, const char *name) {
-@@ -4969,6 +5260,7 @@ int main(int argc, char **argv) {
+@@ -5762,6 +6053,7 @@ int main(int argc, char **argv) {
          {"keyboard_hover", testKeyboardHover},
          {"punch_out", testPunchOut},
          {"flight_realism", testFlightRealism},

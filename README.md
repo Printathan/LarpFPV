@@ -155,6 +155,13 @@ mods\LarpFPV\fpvhost.log, zrox.log   logs
 
 libfpv keeps its own settings (radio mappings, rates, tuning, OSD) in `%APPDATA%\libfpv`.
 
+In builds using libfpv 1.8.0, **F4 → Replay → Record flights** controls local flight recording.
+libfpv enables it by default. Files go in `recordings\larp-fpv` under the active libfpv profile.
+The `.fpvrec` files contain flight data. Open the accompanying `.bbl` logs in Betaflight Blackbox
+Explorer to inspect gyro response, setpoints and motors. Recent flights share a 200 MB default
+limit. Kept flights are separate.
+Playback and ghost flights are disabled because recorded positions would affect the live world.
+
 ### Settings file (larpfpv.ini)
 
 Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.ini`, under
@@ -260,15 +267,17 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 `tools/env.ps1` puts portable copies on PATH; say where they are in `tools/env.local.ps1` (see the
 comment in `env.ps1`).
 
-1. Clone **libfpv v1.5.4** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0015` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
+   numerical order through `0016` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure
    applies it with the rest. `.gitattributes` keeps the patches' exact bytes (SimITL has CRLF files),
-   so plain `git apply` works on Windows and Linux.
+   so plain `git apply` works on Windows and Linux. Keep the patched library and host together.
+   The in-process build needs no separate libfpv runtime. The prebuilt split DLL lacks the
+   custom frame fields and host controls.
    ```
-   cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release
+   cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=OFF
    cmake --build build/libfpv --parallel
    ```
 2. **fpvhost and analog receiver** (PowerShell)
@@ -321,6 +330,7 @@ LarpFPV is built on:
 - [SimITL](https://github.com/AJ92/SimITL) by AJ92: the flight physics behind libfpv
 - [Larp](https://github.com/larpcity/larp): runs the game and loads the mod
 - Z-ROX: the mod runtime
+- [Zstandard](https://github.com/facebook/zstd) for compression of flight recordings (BSD-3-Clause)
 - DejaVu fonts and Betaflight's OSD font
 
 Command names and argument layouts were checked against VISE, Kerosene and the vicehook/scripthook-vi

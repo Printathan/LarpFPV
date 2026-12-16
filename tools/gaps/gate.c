@@ -185,6 +185,7 @@ int main(int argc, char **argv) {
     cfg.timing = FPV_TIMING_MANUAL;
     cfg.sim_rate_hz = 1000;
     cfg.flags = FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR | FPV_INIT_NO_AUTO_PAUSE | FPV_INIT_NO_LENS_DISTORTION;
+    cfg.flags |= FPV_INIT_NO_PLAYBACK;
     cfg.log_level = FPV_LOG_ERROR;
     CHECK(fpv_global_init(&cfg));
     fpv_sim_set_options(FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
@@ -210,6 +211,11 @@ int main(int argc, char **argv) {
         fpv_drone *drone = NULL;
         g_plane_count = 0;
         CHECK(fpv_drone_create(&desc, &drone));
+        /* The host must reject playback before attempting to open a recording. */
+        if (fpv_replay_play(NULL) != FPV_ERROR_BUSY || fpv_replay_ghost(NULL) != FPV_ERROR_BUSY) {
+            fprintf(stderr, "Live flight accepted a playback request\n");
+            return 1;
+        }
         if (whoops) {
             failed += whoop_slots(drone, presets[i], i == 4);
             CHECK(fpv_drone_delete(drone));

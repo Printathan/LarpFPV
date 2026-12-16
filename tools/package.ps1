@@ -39,6 +39,7 @@ $base = (Resolve-Path $m).Path
 $actual = Get-ChildItem $base -File -Recurse -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) }
 if (Compare-Object $expected $actual) { throw "Unexpected files in the mod package" }
 Copy-Item refs\libfpv\LICENSE-MIT "$root\licenses\libfpv-MIT.txt"
+Copy-Item refs\libfpv\third_party\zstd\LICENSE "$root\licenses\zstd-BSD.txt"
 Copy-Item mod\movie\DejaVu-LICENSE "$root\licenses\DejaVu-LICENSE.txt"
 Copy-Item mod\movie\BFONT-README.md "$root\licenses\Betaflight-font.md"
 (Get-Content tools\README-release.txt -Raw).Replace('{VERSION}', $Version) | Set-Content "$root\README.txt" -Encoding utf8 -NoNewline
