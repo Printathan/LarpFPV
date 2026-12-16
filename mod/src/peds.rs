@@ -24,6 +24,7 @@ use crate::preset::{self, Quad};
 
 pub(crate) mod decide;
 use decide::{Choice, Held, Kind};
+use crate::react::speech;
 
 /// What the drone does to people; `[mod]` settings `peds_*` in larp_fpv.toml.
 #[derive(Clone, Copy, Debug)]
@@ -138,6 +139,10 @@ const RAGDOLL_RELAX: u32 = 0x4349_e22b;
 /// (ms), or not at all if that takes longer than ANGRY_WAIT_MS.
 const ANGRY_AFTER_MS: u64 = 1000;
 const ANGRY_WAIT_MS: u64 = 15_000;
+/// Game reactions: one person starts a line at most this often (ms), and the next line of a list is
+/// tried this long after the last one if none plays.
+const SPEECH_GAP_MS: u64 = 10_000;
+const SPEECH_CHECK_MS: u64 = 1000;
 /// Line-of-sight probes per tick, for the look.
 const LOOKS_PER_TICK: u32 = 4;
 /// How often libfpv's settings file is checked for another quad.
@@ -183,6 +188,10 @@ struct Person {
     held: Option<(Task, u64, Held)>,
     /// Game reactions: knocked over by the drone with this handle at this time; gets angry once up.
     angry: Option<(ScriptHandle, u64)>,
+    /// Game reactions: speaking with this handle, the lines, the one tried last and when to see
+    /// whether it plays; when the person may start a line again.
+    speech: Option<(ScriptHandle, &'static [u32], u8, u64)>,
+    next_speech: u64,
 }
 
 struct State {
@@ -245,6 +254,7 @@ pub(crate) fn clear_deferred() {
     s.incidents.clear();
     for person in &mut s.people {
         person.angry = None;
+        person.speech = None;
     }
 }
 
@@ -366,7 +376,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
     if s.last_rows.0 && !extras || s.last_rows.1 && !game_row {
         let peds = game.peds();
         for person in s.people.iter_mut() {
-            let Some(task) = decide::drop_for_rows(&mut person.held, &mut person.angry, extras, game_row) else { continue };
+            let Some(task) = decide::drop_for_rows(&mut person.held, &mut person.angry, &mut person.speech, extras, game_row) else { continue };
             let live = peds.iter().any(|p| p.address() == person.address && p.slot() == person.slot && p.handle().ok() == Some(task.ped_handle()));
             if live && task.status(game).is_active() {
                 task.cancel(game);
@@ -468,6 +478,8 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                     knock: None,
                     held: None,
                     angry: None,
+                    speech: None,
+                    next_speech: 0,
                 });
                 s.people.len() - 1
             }
@@ -525,6 +537,10 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                 drop_held(game, &mut s.people[i], &p);
                 if knock && reacts {
                     s.people[i].angry = p.handle().ok().map(|h| (h, now));
+                } else if !knock && game_row && crate::react::speech_enabled()
+                    && p.handle().ok().is_some_and(|h| crate::npc::unfit(game, &p, h).is_none())
+                {
+                    speak(game, &mut s.people[i], &p, speech::BUMP, now);
                 }
                 // Someone hurt raises the alarm: people around get out of the area.
                 if large && hp > 0 && t.escape_witness > 0.0 {
@@ -557,6 +573,22 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                     }
                 }
                 _ => s.people[i].angry = None,
+            }
+        }
+        // Speaking: the next line once the last does not play, if the person is still ours.
+        if let Some((h, lines, k, check)) = s.people[i].speech {
+            let person = &s.people[i];
+            if !game_row || p.handle().ok() != Some(h) || person.walking.is_some()
+                || person.held.is_some_and(|(_, _, w)| !matches!(w, Held::React(..)))
+            {
+                s.people[i].speech = None;
+            } else if now >= check {
+                // Each line is gated like the first: the game may have them fleeing or armed by now.
+                s.people[i].speech = if crate::npc::unfit(game, &p, h).is_none() {
+                    next_line(game, e.address(), h, lines, k as usize + 1, now)
+                } else {
+                    None
+                };
             }
         }
 
@@ -665,7 +697,44 @@ fn hold(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, what: Held,
         s.incidents.push(person.address);
     }
     person.held = Some((task, until, what));
+    let lines = match what {
+        Held::React(Kind::Scared | Kind::Panic, _) => speech::SHOCK,
+        Held::React(Kind::Angry, _) => speech::ANGRY,
+        _ => &[],
+    };
+    speak(game, person, p, lines, now);
     true
+}
+
+/// Game reactions: the person starts saying the first of `lines` (people_speech), unless a line of
+/// theirs plays or they spoke in the last SPEECH_GAP_MS.
+fn speak(game: &Game<'_>, person: &mut Person, p: &zrox::Ped<'_>, lines: &'static [u32], now: u64) {
+    if lines.is_empty() || !crate::react::speech_enabled() || person.speech.is_some() || now < person.next_speech {
+        return;
+    }
+    let Ok(h) = p.handle() else { return };
+    if crate::react::speaking(game, h) == Some(false) {
+        person.next_speech = now + SPEECH_GAP_MS;
+        let _ = crate::react::say(game, h, lines[0]);
+        person.speech = Some((h, lines, 0, now + SPEECH_CHECK_MS));
+    }
+}
+
+/// Line `k` of `lines` if the last one does not play and lines are left; None once one plays or
+/// none is left.
+fn next_line(game: &Game<'_>, address: usize, h: ScriptHandle, lines: &'static [u32], k: usize, now: u64) -> Option<(ScriptHandle, &'static [u32], u8, u64)> {
+    match crate::react::speaking(game, h) {
+        Some(false) if k < lines.len() => {
+            let _ = crate::react::say(game, h, lines[k]);
+            return Some((h, lines, k as u8, now + SPEECH_CHECK_MS));
+        }
+        Some(true) => {
+            let ctx = crate::react::playing(game, h).unwrap_or(0);
+            zrox::log!("larp-fpv: ped {address:#x} says {ctx:#x} (line {k} of {})", lines.len());
+        }
+        _ => zrox::log!("larp-fpv: ped {address:#x}: none of the {} lines from {:#x} played", lines.len(), lines[0]),
+    }
+    None
 }
 
 /// Calls off the person's People extras task: running off and hits come first.
@@ -817,6 +886,7 @@ fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3
     let person = &mut s.people[i];
     drop_held(game, person, p);
     person.angry = None;
+    person.speech = None;
     person.escaping = true;
     person.restarts = 0;
     person.buzzes = 0;
@@ -945,6 +1015,10 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64, drone: Option<Vec3>) {
         person.angry = None;
         zrox::log!("larp-fpv: ped {:#x}/{} not up within {} ms, no angry reaction", person.address, person.slot, ANGRY_WAIT_MS);
     }
+    // Speaking to someone the scan no longer reaches (or with the drone parked) ends.
+    for person in s.people.iter_mut().filter(|q| q.speech.is_some_and(|(.., check)| now >= check + SPEECH_CHECK_MS)) {
+        person.speech = None;
+    }
     if s.people.iter().any(|q| q.restore_ragdoll.is_some_and(|at| now >= at) || q.knock.is_some()) {
         let peds = game.peds();
         for person in s.people.iter_mut() {
@@ -971,7 +1045,7 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64, drone: Option<Vec3>) {
             }
         }
     }
-    s.people.retain(|q| q.walking.is_some() || q.held.is_some() || q.angry.is_some() || q.restore_ragdoll.is_some() || q.knock.is_some() || now.saturating_sub(q.seen) < 60_000);
+    s.people.retain(|q| q.walking.is_some() || q.held.is_some() || q.angry.is_some() || q.speech.is_some() || q.restore_ragdoll.is_some() || q.knock.is_some() || now.saturating_sub(q.seen) < 60_000);
 }
 
 /// Whether the game's handler for a command is the one this mod was written against.

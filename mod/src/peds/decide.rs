@@ -152,10 +152,12 @@ impl Streak {
 }
 
 /// A row going Off: its held task is dropped and handed back to be called off (People extras:
-/// Cower, HandsUp, Film; game reactions: React), and game reactions Off drops pending anger.
-pub fn drop_for_rows<T, A>(held: &mut Option<(T, u64, Held)>, angry: &mut Option<A>, extras: bool, game: bool) -> Option<T> {
+/// Cower, HandsUp, Film; game reactions: React), and game reactions Off drops pending anger and
+/// speech.
+pub fn drop_for_rows<T, A, S>(held: &mut Option<(T, u64, Held)>, angry: &mut Option<A>, speech: &mut Option<S>, extras: bool, game: bool) -> Option<T> {
     if !game {
         *angry = None;
+        *speech = None;
     }
     let on = |w: &Held| if matches!(w, Held::React(..)) { game } else { extras };
     held.take_if(|(_, _, w)| !on(w)).map(|(task, _, _)| task)
@@ -247,26 +249,26 @@ mod tests {
     #[test]
     fn extras_off_drops_its_holds() {
         let mut held = Some((7u32, 100, Held::Film));
-        assert_eq!(drop_for_rows(&mut held, &mut None::<u8>, true, false), None);
+        assert_eq!(drop_for_rows(&mut held, &mut None::<u8>, &mut None::<u8>, true, false), None);
         assert!(held.is_some());
-        assert_eq!(drop_for_rows(&mut held, &mut None::<u8>, false, true), Some(7));
+        assert_eq!(drop_for_rows(&mut held, &mut None::<u8>, &mut None::<u8>, false, true), Some(7));
         assert!(held.is_none());
-        assert_eq!(drop_for_rows::<u32, u8>(&mut None, &mut None, false, false), None);
+        assert_eq!(drop_for_rows::<u32, u8, u8>(&mut None, &mut None, &mut None, false, false), None);
     }
 
     const REACT: Held = Held::React(Kind::Curious, Form::StandIn);
 
     #[test]
-    fn game_off_drops_reactions_and_anger_only() {
-        let (mut held, mut angry) = (Some((7u32, 100, REACT)), Some(1u8));
-        assert_eq!(drop_for_rows(&mut held, &mut angry, false, true), None);
-        assert!(held.is_some() && angry.is_some());
-        assert_eq!(drop_for_rows(&mut held, &mut angry, true, false), Some(7));
-        assert!(held.is_none() && angry.is_none());
+    fn game_off_drops_reactions_anger_and_speech_only() {
+        let (mut held, mut angry, mut speech) = (Some((7u32, 100, REACT)), Some(1u8), Some(2u8));
+        assert_eq!(drop_for_rows(&mut held, &mut angry, &mut speech, false, true), None);
+        assert!(held.is_some() && angry.is_some() && speech.is_some());
+        assert_eq!(drop_for_rows(&mut held, &mut angry, &mut speech, true, false), Some(7));
+        assert!(held.is_none() && angry.is_none() && speech.is_none());
         let mut film = Some((8u32, 100, Held::Film));
-        let mut angry = Some(1u8);
-        assert_eq!(drop_for_rows(&mut film, &mut angry, true, false), None);
-        assert!(film.is_some() && angry.is_none());
+        let (mut angry, mut speech) = (Some(1u8), Some(2u8));
+        assert_eq!(drop_for_rows(&mut film, &mut angry, &mut speech, true, false), None);
+        assert!(film.is_some() && angry.is_none() && speech.is_none());
     }
 
     fn game(form: Option<Form>) -> Case {

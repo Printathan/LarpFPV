@@ -127,7 +127,8 @@ since a gamepad's throttle stick springs back to the middle.
 - **F4 → Fly → People: game reactions** adds to NPC reactions. It starts off and does nothing while
   NPC reactions are off. People react with the game's own reactions: they look at the drone
   curiously, startle at a fast pass (panic at a 5" or larger) and get angry once back on their feet
-  after a knock-over. People extras come first where both apply.
+  after a knock-over. People extras come first where both apply. With `people_speech = true`
+  they also say something when they startle, get angry or are bumped (experimental).
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
   Animals don't set it off and are kept safe from the blast. A
@@ -236,6 +237,7 @@ or larger can make them run. The mod checks prop size as you change presets.
 | `people_shots` | `true` | With People extras on, shots from people who target the stand-in can hit the drone and shove it. `false`: hits are only logged |
 | `people_shot_down_hits` | `4` | With People extras on, this many hits within 20 s cut the motors until a fresh drone. Needs `people_shots`. `0`: never. At most `16` |
 | `people_react_task` | `true` | With game reactions on, people look, startle and get angry with the game's own reaction task. `false`: they turn and step away |
+| `people_speech` | `false` | Experimental. With game reactions on, people who startle, get angry or are bumped say something, trying each line until one plays. The game takes the lines, but none was heard in testing. `false`: silent |
 
 Impact energy is ½ × drone weight × speed². Story and mission characters are left alone so a hit can't
 break a mission. Each hit is logged to `zrox.log` as `ped hit`.

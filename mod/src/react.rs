@@ -4,8 +4,9 @@
 //! picks, peds.rs holds the task. Only people get one: no animals, no one armed or already fleeing.
 //! A reaction aims at where the drone was at the call, else at the stand-in (standin.rs, it follows
 //! the drone); a form the game does not take is not tried again this session, and with none left
-//! people turn and step away as before. Nothing here acts while NPC reactions are off. Home thread
-//! only.
+//! people turn and step away as before. Nothing here acts while NPC reactions are off. People also
+//! speak (react/speech.rs has the lines): a startled or angry person, or one the drone bumps, says
+//! the first line of a list, and the next one a moment later while none plays. Home thread only.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,11 +18,18 @@ use crate::peds::checked;
 use crate::peds::decide::{Form, Kind, Streak, FORM_FAILS};
 use crate::standin;
 
+pub(crate) mod speech;
+
 /// TASK_REACT (ped, target ped, vec3 at, u32 reaction, f32 seconds, f32, i32 flags), no result: the
 /// handler takes `at` when the target is 0 or no entity. Called only if the game's handler is it.
 const TASK_REACT: (u64, usize) = (0x6df1_e48f_3b3c_d3ce, 0x044c_7ef0);
 /// IS_PED_GETTING_UP (ped) -> bool.
 const GETTING_UP: (u64, usize) = (0x0d0f_f113_d58b_1e2a, 0x044c_0660);
+/// PLAY_PED_AMBIENT_SPEECH_NATIVE (ped, request*) -> bool, IS_AMBIENT_SPEECH_PLAYING (ped) -> bool
+/// and _GET_PLAYING_SPEECH_CONTEXT (ped) -> u32.
+const SPEAK: (u64, usize) = (0xd72b_db9d_71fb_0122, 0x04bf_3050);
+const SPEAKING: (u64, usize) = (0x66f8_4052_6f8d_374b, 0x04bf_5270);
+const PLAYING_CONTEXT: (u64, usize) = (0x56c9_2433_b567_1dd7, 0x04bf_4970);
 /// TASK_REACT's task id.
 const REACT_TASK: TaskKind = TaskKind(162);
 /// What the game's own scripts pass: 3 s, flags 4.
@@ -38,6 +46,8 @@ const FORM_STANDIN: bool = true;
 
 /// people_react_task = false in larp_fpv.toml.
 static OFF: AtomicBool = AtomicBool::new(false);
+/// people_speech = false in larp_fpv.toml (the default).
+static QUIET: AtomicBool = AtomicBool::new(false);
 /// Forms the game did not take this session (bit per Form).
 static FAILED: AtomicU32 = AtomicU32::new(0);
 /// Each form's early ends since one of it last ran (index Form).
@@ -45,17 +55,25 @@ struct Streaks(UnsafeCell<[Streak; 2]>);
 // SAFETY: home thread only (see the module comment).
 unsafe impl Sync for Streaks {}
 static STREAKS: Streaks = Streaks(UnsafeCell::new([Streak::NEW; 2]));
-/// Commands whose failed handler check this session was logged (bit 0 TASK_REACT, 1 GETTING_UP).
+/// Commands whose failed handler check this session was logged (bit 0 TASK_REACT, 1 GETTING_UP,
+/// 2 SPEAK, 3 SPEAKING, 4 PLAYING_CONTEXT).
 static UNCHECKED: AtomicU32 = AtomicU32::new(0);
 
-/// Reads people_react_task from larp_fpv.toml (default true).
+/// Reads people_react_task (default true) and people_speech (default false: experimental) from
+/// larp_fpv.toml.
 pub fn configure(module: &mut Mod) {
     OFF.store(!module.setting_bool("people_react_task").unwrap_or(true), Ordering::Relaxed);
+    QUIET.store(!module.setting_bool("people_speech").unwrap_or(false), Ordering::Relaxed);
 }
 
 /// Whether the game row may give reaction tasks (people_react_task).
 pub(crate) fn enabled() -> bool {
     !OFF.load(Ordering::Relaxed)
+}
+
+/// Whether the game row may make people speak (people_speech).
+pub(crate) fn speech_enabled() -> bool {
+    !QUIET.load(Ordering::Relaxed)
 }
 
 fn bound(game: &Game<'_>, name: &str, cmd: (u64, usize), bit: u32) -> bool {
@@ -131,4 +149,42 @@ pub(crate) fn getting_up(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
     a.handle(h);
     // SAFETY: IS_PED_GETTING_UP (Handle ped) -> bool, read from the game's code; handler checked.
     unsafe { game.call_by_hash(GETTING_UP.0, &a, 1) }.map(|r| r.bool())
+}
+
+/// Asks the person to say line `ctx` in their own voice: whether the game took it; None if the
+/// command is not the expected one.
+pub(crate) fn say(game: &Game<'_>, h: ScriptHandle, ctx: u32) -> Option<bool> {
+    if !bound(game, "PLAY_PED_AMBIENT_SPEECH_NATIVE", SPEAK, 4) {
+        return None;
+    }
+    let block = speech::block(ctx);
+    let mut a = Args::new();
+    a.handle(h).ptr(&block);
+    // SAFETY: PLAY_PED_AMBIENT_SPEECH_NATIVE (Handle ped, request*) -> bool, read from the game's
+    // code: it reads the 0x80-byte request during the call only; handler checked.
+    unsafe { game.call_by_hash(SPEAK.0, &a, 1) }.map(|r| r.bool())
+}
+
+/// Whether a line of the person's plays now; None if the command is not the expected one.
+pub(crate) fn speaking(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+    if !bound(game, "IS_AMBIENT_SPEECH_PLAYING", SPEAKING, 8) {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(h);
+    // SAFETY: IS_AMBIENT_SPEECH_PLAYING (Handle ped) -> bool, read from the game's code; handler
+    // checked.
+    unsafe { game.call_by_hash(SPEAKING.0, &a, 1) }.map(|r| r.bool())
+}
+
+/// The line the person says now (0: none); None if the command is not the expected one.
+pub(crate) fn playing(game: &Game<'_>, h: ScriptHandle) -> Option<u32> {
+    if !bound(game, "_GET_PLAYING_SPEECH_CONTEXT", PLAYING_CONTEXT, 16) {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(h);
+    // SAFETY: _GET_PLAYING_SPEECH_CONTEXT (Handle ped) -> u32, read from the game's code; handler
+    // checked.
+    unsafe { game.call_by_hash(PLAYING_CONTEXT.0, &a, 1) }.map(|r| r.u32())
 }
