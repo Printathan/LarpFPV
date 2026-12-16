@@ -105,6 +105,11 @@ people_standin = true
 # it. false: hits are only logged.
 people_shots = true
 
+# With People extras on, this many hits within 20 s cut the motors until a fresh drone (hold F2, or
+# Respawn in F4 more than 5 m from the launch point). Needs people_shots. 0: never. At most 16.
+# Read by fpvhost.
+people_shot_down_hits = 4
+
 # --- War mode (F4 > War mode, off by default) ----------------------------------------------
 # In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
 # when anything touches the trigger on its front (a half disc in the drone's plane reaching 35 cm

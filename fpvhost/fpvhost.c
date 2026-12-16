@@ -254,6 +254,11 @@ static float g_ground;
 static int g_wait_for_world;
 static LONG g_before_stop;
 static uint32_t g_kick_seen; /* kick_seq of the last kick taken */
+#define DOWN_WINDOW 20e6 /* microseconds: g_down_hits hits within this cut the motors */
+static ShotRing g_shots;  /* when the latest hits on this drone came */
+static uint32_t g_down_hits; /* [mod] people_shot_down_hits in larp_fpv.toml, 0..SHOT_RING; 0: never */
+static int g_down;        /* shot down: held disarmed on idle channels until a fresh drone */
+static float g_home[3];   /* the spawn point, where libfpv's Respawn puts the drone back */
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
 static void logf_(const char *fmt, ...) {
@@ -1436,14 +1441,20 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"settings", L"drone_model", model, g_ini);
 }
 
+/* The mod's larp_fpv.toml beside larpfpv.ini; 0 if g_ini has no folder. */
+static int mod_toml(wchar_t path[MAX_PATH * 2 + 32]) {
+    wcscpy(path, g_ini);
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash) return 0;
+    wcscpy(slash + 1, L"mods\\larp_fpv.toml");
+    return 1;
+}
+
 /* Existing installations can have [mod] peds = false. Read this one simple
  * key beside the mod as the initial Fly value. A saved choice wins. */
 static int reactions_default(void) {
     wchar_t path[MAX_PATH * 2 + 32], value[32];
-    wcscpy(path, g_ini);
-    wchar_t *slash = wcsrchr(path, L'\\');
-    if (!slash) return OPTS[O_NPC_REACTIONS].def;
-    wcscpy(slash + 1, L"mods\\larp_fpv.toml");
+    if (!mod_toml(path)) return OPTS[O_NPC_REACTIONS].def;
     GetPrivateProfileStringW(L"mod", L"peds", L"", value, 32, path);
     value[wcscspn(value, L" \t#;")] = 0;
     return _wcsicmp(value, L"false") && _wcsicmp(value, L"off") &&
@@ -2523,6 +2534,10 @@ static int init_libfpv(void) {
     fpv_sim_set_options(fpv_sim_get_options() | FPV_SIM_NO_DAMAGE | FPV_SIM_NO_BATTERY_DRAIN);
     start_audio();
     load_settings();
+    wchar_t toml[MAX_PATH * 2 + 32];
+    int hits = mod_toml(toml) ? (int)GetPrivateProfileIntW(L"mod", L"people_shot_down_hits", 4, toml) : 4;
+    g_down_hits = hits < 0 ? 0u : hits > SHOT_RING ? SHOT_RING : (uint32_t)hits;
+    logf_("shot down after %u hits within %.0f s (0: never)", g_down_hits, DOWN_WINDOW / 1e6);
     moving_self_check();
     for (int i = 0; i < O_COUNT; i++)
         if (host_option(i)) apply_option(i, 0);
@@ -2550,10 +2565,25 @@ static int init_libfpv(void) {
     return 1;
 }
 
+/* A fresh drone: no hits on it, not down. Reached from spawn() (every CMD_SPAWN: F2 take-off and
+ * hold-F2) and from host_thread's jump test (libfpv's Respawn). Not from flip, park, resume or
+ * despawn; a Respawn within about 5 m of the launch point is not seen, so the cut stays until
+ * hold-F2. Hits short of the threshold age out of DOWN_WINDOW on their own. */
+static void clear_hits(const char *why) {
+    shot_ring_clear(&g_shots);
+    if (g_down) {
+        logf_("%s: hits reset", why);
+        fpv_input_clear_channels(); /* the pilot's radio again */
+    }
+    g_down = 0;
+}
+
 static void spawn(void) {
     retire_track();
     g_parked = 0;
     g_kick_seen = ((uint32_t)g_bridge.kick_seq + 1u) & ~1u; /* an old kick, even one being written, never reaches the fresh drone */
+    memcpy(g_home, g_bridge.spawn, sizeof g_home);
+    clear_hits("fresh drone");
     fpv_input_clear_channels(); /* the pilot's radio, if a parked drone had idle sticks */
     if (g_drone) {
         fpv_drone_delete(g_drone);
@@ -2617,7 +2647,7 @@ static void shot_kick(void) {
     if ((uint32_t)g_bridge.kick_seq != s1) return;
     uint32_t n = kick_hits(s1, g_kick_seen);
     g_kick_seen = s1;
-    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : !finite3(k) || dot3(k, k) > 100.0f ? "not a kick" : NULL;
+    const char *why = !g_drone ? "no drone" : g_parked ? "parked" : g_down ? "down" : !finite3(k) || dot3(k, k) > 100.0f ? "not a kick" : NULL;
     if (why) {
         logf_("shot: kick seq %u ignored (%s)", s1 / 2u, why);
         return;
@@ -2626,6 +2656,13 @@ static void shot_kick(void) {
     fpv_drone_push(g_drone, k, 0);
     logf_("shot: kick (%.2f, %.2f, %.2f) seq %u, drone %.1f m/s", k[0], k[1], k[2], s1 / 2u,
           sqrtf(dot3(g_bridge.velocity, g_bridge.velocity)));
+    double now = qpc_us();
+    for (uint32_t i = 0; i < n && i < SHOT_RING; i++) shot_ring_add(&g_shots, now);
+    if (shot_ring_down(&g_shots, g_down_hits, now, DOWN_WINDOW)) {
+        g_down = 1;
+        logf_("shot down: motors cut until a fresh drone (%u hits in %.1f s)", g_down_hits,
+              (now - g_shots.t[(g_shots.n - g_down_hits) % SHOT_RING]) / 1e6);
+    }
 }
 
 /* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
@@ -2806,10 +2843,10 @@ static DWORD WINAPI host_thread(void *arg) {
             fpv_set_paused(0);
         }
         if (g_drone) {
-            /* Parked: idle sticks, arm switch off, fresher than libfpv's 0.5 s, so the radio or
-             * pad cannot reach the drone. Count 0: every channel at its idle value. */
+            /* Parked or shot down: idle sticks, arm switch off, fresher than libfpv's 0.5 s, so
+             * the radio or pad cannot reach the drone. Count 0: every channel at its idle value. */
             static const float idle[1] = {0.0f};
-            if (g_parked) fpv_input_set_channels(idle, 0);
+            if (g_parked || g_down) fpv_input_set_channels(idle, 0);
             /* Surface and riding state belongs to the paused live drone.
              * Do not advance it for the duration of a recording. */
             int watching = g_bridge.track.mode == REPLAY_GOGGLES || g_bridge.track.mode == REPLAY_FREE;
@@ -2876,6 +2913,17 @@ static DWORD WINAPI host_thread(void *arg) {
                     if (finite3(feet)) fpv_drone_set_pilot_position(g_drone, feet);
                 }
                 if (ticks % 10000 == 5000) log_wind(&frame);
+                /* libfpv's Respawn puts the drone back at the spawn point, with no event of its own:
+                 * the mod's jump test (takeoff::returned_home) on our last published position. */
+                static LONGLONG published;
+                float moved[3] = {frame.position[0] - g_bridge.position[0], frame.position[1] - g_bridge.position[1],
+                                  frame.position[2] - g_bridge.position[2]};
+                float jump = sqrtf(dot3(moved, moved));
+                if (returned_home(jump, (uint64_t)((now.QuadPart - published) * 1000 / freq.QuadPart), frame.position, g_home)) {
+                    logf_("respawn seen: back at the launch point after a jump of %.0f m", jump);
+                    clear_hits("libfpv respawn");
+                }
+                published = now.QuadPart;
                 memcpy(g_bridge.position, frame.position, sizeof g_bridge.position);
                 memcpy(g_bridge.velocity, frame.velocity, sizeof g_bridge.velocity);
                 memcpy(g_bridge.rotation, frame.rotation, sizeof g_bridge.rotation);

@@ -122,7 +122,8 @@ since a gamepad's throttle stick springs back to the middle.
   **On, police**, three people hit, made to step away, cowering, with their hands up or run off
   within a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI can
   target it: police, criminals and civilians dislike it, or hate it with **On, police**.
-  Their shots can hit the drone and shove it.
+  Their shots can hit the drone and shove it. Four hits within 20 s cut the motors until a fresh
+  drone: hold F2, or Respawn in F4 when the drone is more than 5 m from its launch point.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
   Animals don't set it off and are kept safe from the blast. A
@@ -228,6 +229,7 @@ or larger can make them run. The mod checks prop size as you change presets.
 | `people_film` | `true` | With People extras on, some people film a slow drone 4 m or more away instead of looking at it. `false`: they look |
 | `people_standin` | `true` | With People extras on, an invisible stand-in follows the drone so the game's AI can target it. `false`: no stand-in |
 | `people_shots` | `true` | With People extras on, shots from people who target the stand-in can hit the drone and shove it. `false`: hits are only logged |
+| `people_shot_down_hits` | `4` | With People extras on, this many hits within 20 s cut the motors until a fresh drone. Needs `people_shots`. `0`: never. At most `16` |
 
 Impact energy is ½ × drone weight × speed². Story and mission characters are left alone so a hit can't
 break a mission. Each hit is logged to `zrox.log` as `ped hit`.
