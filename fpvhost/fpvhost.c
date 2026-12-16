@@ -28,9 +28,9 @@
 #include "analog.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 15u
+#define BRIDGE_VERSION 16u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.12.0"
+#define FPVHOST_VERSION "0.13.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -63,6 +63,24 @@ enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3, CMD_PARK = 4,
 /* PARKED: the drone is disarmed on idle sticks, silent and with no camera, and falls to rest
  * where it was; CMD_RESUME gives the pilot's radio back and flies on from there. */
 enum { STATE_STARTING = 0, STATE_READY = 1, STATE_FLYING = 2, STATE_PARKED = 3, STATE_FAILED = -1 };
+
+typedef struct ProjectedProps {
+    float prop_tan;           /* tan of half the camera's vertical field of view */
+    float prop_radius;        /* the prop disc's radius */
+    uint32_t prop_blades;
+    uint32_t prop_ducted;     /* a whoop: ducts around the props, no arms */
+    float prop_axes[9];       /* the drone's right, forward and up axes */
+    float prop_center[3];     /* the frame's centre */
+    float prop_hubs[16];      /* per motor: hub x, y, z, and rpm (+ turns from right toward forward) */
+    uint32_t prop_broken;     /* a bit per motor whose prop is broken */
+} ProjectedProps;
+
+typedef struct ReplayTrack {
+    uint32_t mode, flags;
+    float at[3], rotation[4], lens[3], speed, volts, altitude, rate;
+    uint32_t whoop;
+    ProjectedProps props;
+} ReplayTrack;
 
 typedef struct FpvBridge {
     uint32_t magic, version;
@@ -153,6 +171,9 @@ typedef struct FpvBridge {
      * The game-side preset check must follow local_profile and the shared-path fallback. */
     char data_dir[MAX_PATH * 3];
     CameraStep camera_step;
+    volatile LONG hazard_seq; /* recent contact or fast rotation between game ticks */
+    volatile LONG track_seq;  /* recorded visuals only, odd during publication */
+    ReplayTrack track;
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -183,7 +204,11 @@ _Static_assert(offsetof(FpvBridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYT
 _Static_assert(offsetof(FpvBridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
 _Static_assert(sizeof(CameraStep) == 44, "camera step layout");
 _Static_assert(offsetof(FpvBridge, camera_step) == 8860, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 8904, "bridge layout");
+_Static_assert(sizeof(ProjectedProps) == 132, "props layout");
+_Static_assert(offsetof(FpvBridge, prop_broken) - offsetof(FpvBridge, prop_tan) + 4 == sizeof(ProjectedProps), "live props");
+_Static_assert(offsetof(FpvBridge, hazard_seq) == 8904, "bridge layout");
+_Static_assert(offsetof(FpvBridge, track) == 8912 && sizeof(ReplayTrack) == 200, "track layout");
+_Static_assert(sizeof(FpvBridge) == 9112, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -219,6 +244,8 @@ static FILE *g_log;
 static fpv_drone *g_drone;
 static int g_parked; /* the drone is parked (STATE_PARKED): idle sticks, silent, not drawn into any camera */
 static float g_ground;
+static int g_wait_for_world;
+static LONG g_before_stop;
 
 /* Called from libfpv's threads too: one fputs per line keeps lines whole. */
 static void logf_(const char *fmt, ...) {
@@ -948,6 +975,10 @@ static int send_analog(const fpv_frame *frame) {
     float pilot[3];
     memcpy(pilot, g_bridge.pilot, sizeof pilot);
     if (!g_bridge.pilot_valid || !finite3(pilot)) memcpy(pilot, g_bridge.spawn, sizeof pilot);
+    /* The original pilot can be across the map from today's player.
+     * libfpv saved their LOS camera alongside the recorded position. */
+    if ((frame->flags & FPV_DRONE_REPLAY) && finite3(frame->los_camera.position))
+        memcpy(pilot, frame->los_camera.position, sizeof pilot);
     float x=frame->position[0]-pilot[0], y=frame->position[1]-pilot[1], z=frame->position[2]-pilot[2];
     float distance=sqrtf(x*x+y*y+z*z);
     if (!g_opt[O_SIGNAL_LOSS]) {
@@ -1983,7 +2014,9 @@ static void tilt_camera(const fpv_frame *f, fpv_camera *c) {
 
 static void publish_osd(const fpv_frame *f) {
     static uint32_t last = 0xFFFFFFFFu;
-    if (f->osd_revision == last) return;
+    /* Live and recorded OSD revisions are separate counters. A seek can
+     * also land on a different recording with the same revision. */
+    if (f->osd_revision == last && !memcmp(g_bridge.osd, f->osd, OSD_CELLS)) return;
     last = f->osd_revision;
     InterlockedIncrement(&g_bridge.osd_seq);
     MemoryBarrier();
@@ -2040,6 +2073,38 @@ static void publish_signal(const fpv_frame *f, int gpu_signal) {
  * where they really are: at a normal field of view only the tips of the front props reach into
  * the lower corners, at a wide one the motors and arms come into view too. The frame is rigid, so
  * only the rpm changes in flight; the overlay spins the blades itself every frame. */
+static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProps *out) {
+    static const float F0[3] = {0.0f, 1.0f, 0.0f}, U0[3] = {0.0f, 0.0f, 1.0f}, R0[3] = {1.0f, 0.0f, 0.0f};
+    float axis[3][3], off[3];
+    rotate(f->rotation, R0, axis[0]);
+    rotate(f->rotation, F0, axis[1]);
+    rotate(f->rotation, U0, axis[2]);
+    for (int k = 0; k < 3; k++) off[k] = f->position[k] - c->position[k];
+#define TO_CAM(v, out) ((out)[0] = dot3((v), c->right), (out)[1] = dot3((v), c->up), (out)[2] = dot3((v), c->forward))
+    for (int a = 0; a < 3; a++) TO_CAM(axis[a], out->prop_axes + a * 3);
+    TO_CAM(off, out->prop_center);
+    uint32_t broken = 0;
+    for (int m = 0; m < 4; m++) {
+        const fpv_motor_state *ms = &f->motors[m];
+        float hub[3];
+        for (int k = 0; k < 3; k++)
+            hub[k] = off[k] + axis[0][k] * ms->position[0] + axis[1][k] * ms->position[1] + axis[2][k] * ms->position[2];
+        TO_CAM(hub, out->prop_hubs + m * 4);
+        /* spin_direction: +1 clockwise seen from above, which turns from forward toward right */
+        out->prop_hubs[m * 4 + 3] = -ms->rpm * (ms->spin_direction < 0.0f ? -1.0f : 1.0f);
+        if (ms->flags & FPV_MOTOR_PROP_BROKEN) broken |= 1u << m;
+    }
+#undef TO_CAM
+    float fov = c->fov_y_degrees;
+    if (fov < 1.0f) fov = 1.0f;
+    if (fov > 150.0f) fov = 150.0f;
+    out->prop_tan = tanf(fov * 0.00872665f);
+    out->prop_radius = f->prop_radius;
+    out->prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
+    out->prop_ducted = f->prop_ducted;
+    out->prop_broken = broken;
+}
+
 static void publish_props(const fpv_frame *f, const fpv_camera *c) {
     /* FPV reflections need the frame dimensions even with the overlay props disabled.
      * The Rust overlay still honors O_PROPS independently. */
@@ -2049,40 +2114,40 @@ static void publish_props(const fpv_frame *f, const fpv_camera *c) {
     InterlockedIncrement(&g_bridge.props_seq);
     MemoryBarrier();
     if (on) {
-        static const float F0[3] = {0.0f, 1.0f, 0.0f}, U0[3] = {0.0f, 0.0f, 1.0f}, R0[3] = {1.0f, 0.0f, 0.0f};
-        float axis[3][3], off[3];
-        rotate(f->rotation, R0, axis[0]);
-        rotate(f->rotation, F0, axis[1]);
-        rotate(f->rotation, U0, axis[2]);
-        for (int k = 0; k < 3; k++) off[k] = f->position[k] - c->position[k];
-#define TO_CAM(v, out) ((out)[0] = dot3((v), c->right), (out)[1] = dot3((v), c->up), (out)[2] = dot3((v), c->forward))
-        for (int a = 0; a < 3; a++) TO_CAM(axis[a], g_bridge.prop_axes + a * 3);
-        TO_CAM(off, g_bridge.prop_center);
-        uint32_t broken = 0;
-        for (int m = 0; m < 4; m++) {
-            const fpv_motor_state *ms = &f->motors[m];
-            float hub[3];
-            for (int k = 0; k < 3; k++)
-                hub[k] = off[k] + axis[0][k] * ms->position[0] + axis[1][k] * ms->position[1] + axis[2][k] * ms->position[2];
-            TO_CAM(hub, g_bridge.prop_hubs + m * 4);
-            /* spin_direction: +1 clockwise seen from above, which turns from forward toward right */
-            g_bridge.prop_hubs[m * 4 + 3] = -ms->rpm * (ms->spin_direction < 0.0f ? -1.0f : 1.0f);
-            if (ms->flags & FPV_MOTOR_PROP_BROKEN) broken |= 1u << m;
-        }
-#undef TO_CAM
-        float fov = c->fov_y_degrees;
-        if (fov < 1.0f) fov = 1.0f;
-        if (fov > 150.0f) fov = 150.0f;
-        g_bridge.prop_tan = tanf(fov * 0.00872665f);
-        g_bridge.prop_radius = f->prop_radius;
-        g_bridge.prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
-        g_bridge.prop_ducted = f->prop_ducted;
-        g_bridge.prop_broken = broken;
+        ProjectedProps props;
+        project_props(f, c, &props);
+        memcpy((unsigned char *)&g_bridge + offsetof(FpvBridge, prop_tan), &props, sizeof props);
     }
     g_bridge.prop_count = on ? 4 : 0;
     MemoryBarrier();
     InterlockedIncrement(&g_bridge.props_seq);
 }
+
+/* Hide the five-inch render model before a fast impact can reverse
+ * the camera between game ticks. Test the existing finite probe discs in
+ * their own moving frames. No change to collision or camera timing. */
+static int approaching_surface(const fpv_frame *f) {
+    if (f->prop_ducted || f->prop_radius < 0.060f || f->prop_radius > 0.0675f) return 0;
+    for (uint32_t i = 0; i < g_plane_count; ++i) {
+        const WorldPlane *p = &g_planes[i];
+        float v[3], rel[3];
+        for (int k = 0; k < 3; ++k) {
+            v[k] = f->velocity[k] - p->velocity[k];
+            rel[k] = f->position[k] - p->point[k];
+        }
+        float closing = -dot3(v, p->normal);
+        if (closing < 3.f) continue;
+        float gap = dot3(rel, p->normal);
+        if (gap < 0.f || gap > 0.18f + 0.080f * closing) continue;
+        float t = gap / closing;
+        for (int k = 0; k < 3; ++k) rel[k] += t * v[k];
+        float reach = p->radius + 0.18f;
+        if (dot3(rel, rel) <= reach*reach) return 1;
+    }
+    return 0;
+}
+
+#include "replay.h"
 
 static int ui_vk_from_key(int key); /* ui.c */
 
@@ -2475,6 +2540,7 @@ static int init_libfpv(void) {
 }
 
 static void spawn(void) {
+    retire_track();
     g_parked = 0;
     fpv_input_clear_channels(); /* the pilot's radio, if a parked drone had idle sticks */
     if (g_drone) {
@@ -2525,12 +2591,14 @@ static void spawn(void) {
           g_bridge.spawn[2], g_bridge.heading, g_ground);
     set_message("flying");
     InterlockedExchange(&g_bridge.state, STATE_FLYING);
+    fpv_replay_set_available(1);
 }
 
 /* Upright where it is, at its current heading, lifted a little clear of what it lay on. */
 static void flip(void) {
-    if (!g_drone) return;
+    if (!g_drone || g_bridge.track.mode == REPLAY_GOGGLES || g_bridge.track.mode == REPLAY_FREE) return;
     float at[3] = {g_bridge.position[0], g_bridge.position[1], g_bridge.position[2] + 0.3f};
+    InterlockedIncrement(&g_bridge.hazard_seq);
     fpv_result r = fpv_drone_reset(g_drone, at, NULL);
     logf_("flipped upright at (%.2f, %.2f, %.2f): %s", at[0], at[1], at[2], r == FPV_OK ? "ok" : fpv_last_error());
 }
@@ -2538,6 +2606,7 @@ static void flip(void) {
 /* F2 tapped in flight: the drone disarms on idle sticks (see host_thread), goes silent and falls
  * to rest, until it flies on. */
 static void park(void) {
+    retire_track();
     if (!g_drone || g_parked) return;
     g_parked = 1;
     logf_("drone parked at (%.2f, %.2f, %.2f): idle sticks, silent", g_bridge.position[0], g_bridge.position[1],
@@ -2559,9 +2628,11 @@ static void resume(void) {
     logf_("drone flies on from (%.2f, %.2f, %.2f)", g_bridge.position[0], g_bridge.position[1], g_bridge.position[2]);
     set_message("flying");
     InterlockedExchange(&g_bridge.state, STATE_FLYING);
+    fpv_replay_set_available(1);
 }
 
 static void despawn(void) {
+    retire_track();
     g_parked = 0;
     fpv_input_clear_channels();
     if (g_drone) {
@@ -2686,7 +2757,12 @@ static DWORD WINAPI host_thread(void *arg) {
             /* The mod writes 0 itself for the pause menu; a stale value means its scripts stopped
              * (a loading screen). Signed: its stamp is odd (never 0), so it can be 1 ms ahead of
              * this clock, which unsigned read as stale and paused the drone for a moment. */
-            int paused = alive == 0 || (int32_t)(now_ms - alive) > 300;
+            if (g_wait_for_world && g_bridge.world_seq != g_before_stop && !(g_bridge.world_seq & 1)) {
+                read_world();
+                advance_world(qpc_us());
+                g_wait_for_world = 0;
+            }
+            int paused = g_wait_for_world || alive == 0 || (int32_t)(now_ms - alive) > 300;
             if (paused != fpv_is_paused()) {
                 fpv_set_paused(paused);
                 logf_("game %s: drone %s", paused ? "paused" : "running", paused ? "paused" : "flying again");
@@ -2699,9 +2775,12 @@ static DWORD WINAPI host_thread(void *arg) {
              * pad cannot reach the drone. Count 0: every channel at its idle value. */
             static const float idle[1] = {0.0f};
             if (g_parked) fpv_input_set_channels(idle, 0);
-            read_world();
+            /* Surface and riding state belongs to the paused live drone.
+             * Do not advance it for the duration of a recording. */
+            int watching = g_bridge.track.mode == REPLAY_GOGGLES || g_bridge.track.mode == REPLAY_FREE;
+            if (!watching) read_world();
             double tick_us = (double)now.QuadPart * 1e6 / (double)freq.QuadPart;
-            advance_world(tick_us);
+            if (!watching) advance_world(tick_us);
             if (LIBFPV_MENU) {
                 /* The mod's view: libfpv's "Hear the drone from: Auto" hears the drone onboard on
                  * the drone's camera and from the pilot on the game's own camera (F1). */
@@ -2715,8 +2794,27 @@ static DWORD WINAPI host_thread(void *arg) {
             }
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
-            if (fpv_drone_tick(g_drone, dt, &frame) == FPV_OK && !(frame.flags & FPV_DRONE_REPLAY) &&
+            int have_frame = fpv_drone_tick(g_drone, dt, &frame) == FPV_OK;
+            if (have_frame && watching && !(frame.flags & FPV_DRONE_REPLAY)) {
+                /* Stop can jump back to a live spot streamed out by playback.
+                 * Hold until the script has submitted fresh live probes. */
+                fpv_set_paused(1);
+                g_wait_for_world = 1;
+                g_before_stop = g_bridge.world_seq;
+                g_have_world = 0;
+                g_base_count = 0;
+            }
+            if (have_frame && !present_recording(&frame) &&
                 !(frame.position[0] == 0.0f && frame.position[1] == 0.0f && frame.position[2] == 0.0f)) {
+                /* The first live tick after Stop must not borrow the last
+                 * camera step from before Play. */
+                if (watching) {
+                    g_camera_step.seconds = 0.0f;
+                    InterlockedIncrement(&g_bridge.hazard_seq);
+                }
+                if (frame.impact_count || dot3(frame.angular_velocity, frame.angular_velocity) > 9.0f ||
+                    approaching_surface(&frame))
+                    InterlockedIncrement(&g_bridge.hazard_seq);
                 apply_water(&frame, dt);
                 update_riding_grip(&frame);
                 tilt_camera(&frame, &frame.camera);

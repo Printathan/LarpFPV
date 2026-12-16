@@ -10,20 +10,16 @@ motor sound, and the drone's props in view like on a real quad. People on the st
 step out of its way, and get hurt if you hit them. Cars and buses knock it around, and you can land on
 one and ride along.
 
-**Tested with** Vodka 0.7.0 for the native quad and LOS changes. Earlier versions were also tested on Vodka 0.6.1 and Larp 1.3.0.
+**Tested with Vodka 0.7.6.** LarpFPV also supports Larp. Most flight testing is on Vodka.
 
-**Vodka or Larp?** Vodka is recommended: it runs the game at a higher frame rate, and on Larp the drone
-camera can stutter when the frame rate drops. From now on LarpFPV is tested mainly on Vodka; Larp still
-works but gets less thorough testing.
+## What's new in v0.13.0
 
-## What's new in v0.12.0
+- **Flight replay** lets you fly a line once and watch it from the goggles or a free camera. Change the time of day and replay it again to see the same flight in different light.
+- **Smoother vehicle chases** reduce the judder you could see when matching a car's speed.
+- **5″ FPV visibility** has extra clearance checks to keep the quad out of view during hard turns and rebounds. Its reflection may briefly disappear during those moves.
+- **libfpv 1.8.0** is included. Recordings and Betaflight Blackbox logs are saved locally by default.
 
-- **Air65 II Freestyle and Meteor75 Pro** have game-rendered models, spinning props and visible ducts. Hold F1 for 0.6 seconds to fly from the pilot’s viewpoint. Tap F1 to return to FPV.
-- **Window reflections** are on by default for both whoops and the supported 5″ quads. The clearance checks account for the frame and props when you fly through tight gaps.
-- **Pilot gear** gives Jason and Lucia FPV goggles and a two-handed radio grip. Enable it in **F4 → Fly** before takeoff or resume. You can also switch **NPC reactions** on or off mid-flight.
-- **Wind** is optional and starts off, including on upgrades. **Fly** also lets you paste Betaflight CLI rates.
-
-Download the complete [v0.12.0 ZIP](https://github.com/Printathan/LarpFPV/releases/tag/v0.12.0) and update all the mod files together. If you build from source, use [libfpv v1.5.4 with patches through 0015](#building).
+Download the complete ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
 
 ## Install
 
@@ -136,6 +132,17 @@ them to an [issue](https://github.com/Printathan/LarpFPV/issues).
 
 ---
 
+## Record and replay a flight
+
+1. **F4 → Replay → Record flights** is on by default. Arm, fly a line, then land and disarm.
+2. With a quad active, select a recent or kept flight in **F4 → Replay** and press **Play**. Press **F2** first if you need to start or resume your quad.
+3. Choose **Goggles (DVR)** for the pilot's view or **Free camera** to watch from outside. Close the menu to move the free camera. You can pause, seek or change speed in the Replay tab.
+4. Press **Stop** to return to the live quad. Parking or starting a fresh quad with **F2** also ends playback.
+
+The live quad stays paused while the world keeps moving. Traffic, pedestrians and lighting can change. The recorded path stays the same, so the quad may pass through a vehicle that's moved into its path.
+
+Recordings live in `recordings\larp-fpv` under the active libfpv profile. Recent flights share a 200 MB limit by default. Use **Keep** to save a flight outside that limit. Each `.fpvrec` file stores flight data. Open the accompanying `.bbl` log in Betaflight Blackbox Explorer to inspect gyro response, setpoints and motors.
+
 ## For tinkerers and contributors
 
 Everything below is for changing how LarpFPV behaves or working on its code.
@@ -154,13 +161,6 @@ mods\LarpFPV\fpvhost.log, zrox.log   logs
 ```
 
 libfpv keeps its own settings (radio mappings, rates, tuning, OSD) in `%APPDATA%\libfpv`.
-
-In builds using libfpv 1.8.0, **F4 → Replay → Record flights** controls local flight recording.
-libfpv enables it by default. Files go in `recordings\larp-fpv` under the active libfpv profile.
-The `.fpvrec` files contain flight data. Open the accompanying `.bbl` logs in Betaflight Blackbox
-Explorer to inspect gyro response, setpoints and motors. Recent flights share a 200 MB default
-limit. Kept flights are separate.
-Playback and ghost flights are disabled because recorded positions would affect the live world.
 
 ### Settings file (larpfpv.ini)
 
@@ -268,7 +268,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 comment in `env.ps1`).
 
 1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0016` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+   numerical order through `0017` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure
@@ -302,7 +302,9 @@ comment in `env.ps1`).
    and run it beside the DLLs. Both tests create private profiles in their working directory.
    Build `fpvhost/camera_step_test.c` with the same flags as the rates test to check the FPV
    camera at different frame rates, near obstacles and through interruptions.
-5. Run `tools\package.ps1 -Version 0.12.0` to build the release zip.
+   Build `fpvhost/replay_test.c` the same way to record a synthetic flight and check the replay
+   controls, paused live pose, restart and parking. Optional `.fpvrec` paths exercise more flights.
+5. Run `tools\package.ps1 -Version 0.13.0` to build the release zip.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

@@ -1,0 +1,236 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -804,4 +804,7 @@
+     uint32_t prop_blade_count;
+     uint32_t prop_ducted;
++    /* Replay-only rate for the external rotors and recorded airframe ID. */
++    float recorded_speed;
++    char recorded_preset[64];
+ } fpv_frame;
+
+@@ -1547,4 +1550,7 @@
+  * FPV_ERROR_BUSY while the drone is armed. fpv_replay_ghost isn't. */
+ FPV_API fpv_result fpv_replay_play(const char *path);
++/* The host calls this on flight/parking transitions. Disabling also stops
++ * any running replay before the live drone can be parked or replaced. */
++FPV_API void fpv_replay_set_available(int available);
+ /* A ghost: the flight at `path` (NULL = the last one) flies next to the
+  * live drone, in frame.ghost, while the simulation goes on as usual: race
+diff --git a/src/shared/config/preset.cpp b/src/shared/config/preset.cpp
+--- a/src/shared/config/preset.cpp
++++ b/src/shared/config/preset.cpp
+@@ -76,5 +76,5 @@
+
+ // "SProp 5.1x3.7x3" -> 5.1 inch diameter, 3.7 inch pitch
+-static bool propSizeFromName(const std::string &name, float &diameter, float &pitch) {
++bool propSizeFromName(const std::string &name, float &diameter, float &pitch) {
+     std::smatch m;
+     static const std::regex re(R"((\d+(?:\.\d+)?)x(\d+(?:\.\d+)?))");
+diff --git a/src/shared/config/preset.h b/src/shared/config/preset.h
+--- a/src/shared/config/preset.h
++++ b/src/shared/config/preset.h
+@@ -130,4 +130,5 @@
+ // VTX) as one object {"quad": ..., "motor": ...}: a flight recording's
+ // self-contained record of what flew (D52). "" if the file can't be read.
++bool propSizeFromName(const std::string &name, float &diameter, float &pitch);
+ std::string presetSourceJson(const std::string &quadJsonPath);
+
+diff --git a/src/client/replay/recording.cpp b/src/client/replay/recording.cpp
+--- a/src/client/replay/recording.cpp
++++ b/src/client/replay/recording.cpp
+@@ -2,4 +2,5 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
+ #include "replay/recording.h"
++#include "config/preset.h"
+
+ #include <cmath>
+@@ -54,5 +55,31 @@
+         m.title = j.value("title", std::string());
+         auto preset = j.find("preset");
+-        if (preset != j.end() && preset->is_object()) m.presetJson = preset->dump();
++        if (preset != j.end() && preset->is_object()) {
++            m.presetJson = preset->dump();
++            // Old recordings may have only a part name. Missing geometry
++            // disables projected blades, never the recording itself.
++            auto num = [](const json &obj, const char *key, float fallback) {
++                auto it = obj.find(key);
++                return it != obj.end() && it->is_number() ? it->get<float>() : fallback;
++            };
++            float radius = 0, blades = 3;
++            if (preset->contains("propeller")) {
++                const auto &prop = preset->at("propeller");
++                float diameter = 0, pitch = 0;
++                if (prop.contains("name") && prop.at("name").is_string()) {
++                    const auto &name = prop.at("name").get_ref<const std::string &>();
++                    if (name.size() < 128) propSizeFromName(name, diameter, pitch);
++                }
++                radius = num(prop, "diameterInch", diameter) * 0.0127f;
++                blades = num(prop, "bladeCount", 3);
++            }
++            if (preset->contains("quad")) {
++                const auto &quad = preset->at("quad");
++                if (quad.contains("collision")) radius = num(quad.at("collision"), "propRadius", radius);
++                m.ducted = num(quad, "ductThrustGain", 0) > 0;
++            }
++            m.propRadius = radius > 0 && radius < 0.5f ? radius : 0;
++            m.blades = blades >= 2 && blades <= 6 ? (uint32_t)blades : 3;
++        }
+         m.hostName = j.value("hostName", std::string());
+         m.hostBuild = j.value("hostBuild", std::string());
+diff --git a/src/client/replay/recording.h b/src/client/replay/recording.h
+--- a/src/client/replay/recording.h
++++ b/src/client/replay/recording.h
+@@ -35,4 +35,8 @@
+     std::vector<rec::MarkerRec> markers;  // simulated time
+     Vec3 motorPos[4];  // the motor hubs, drone-local, internal axes (m)
++    // Derived once from the preset embedded in the recording, in metres.
++    float propRadius = 0;
++    uint32_t blades = 0;
++    bool ducted = false;
+     // not in the header: from the file
+     std::string path;
+diff --git a/src/client/api_replay.cpp b/src/client/api_replay.cpp
+--- a/src/client/api_replay.cpp
++++ b/src/client/api_replay.cpp
+@@ -290,4 +290,9 @@
+     f.sim_time = st;
+     f.replay_time = t;
++    f.prop_radius = cv.lenToHost(meta.propRadius);
++    f.prop_blade_count = meta.blades;
++    f.prop_ducted = meta.ducted;
++    f.recorded_speed = live ? (L.replay.paused || L.replay.simPaused || L.server->autoPaused() ? 0.f : L.replay.speed) : 1.f;
++    snprintf(f.recorded_preset, sizeof f.recorded_preset, "%s", meta.quadFile.c_str());
+     uint32_t flags = (fr.flags & ~(uint32_t)(FPV_DRONE_PAUSED | FPV_DRONE_HEARD_FROM_PILOT)) | FPV_DRONE_REPLAY;
+     if (live && L.replay.paused) flags |= FPV_DRONE_PAUSED;
+@@ -422,5 +427,5 @@
+         if (const rec::AudioRec *a = rec.audioAt(st)) {
+             AudioParams ap = a->p;
+-            ap.paused = ap.paused || L.replay.paused;
++            ap.paused = ap.paused || L.replay.paused || L.replay.simPaused;
+             // heard as the view now says, not as it was heard in the flight:
+             // the free camera's ear; the game's listener (its pilot view) or
+@@ -449,4 +454,5 @@
+     Lib::Replay &R = L.replay;
+     double dur = R.rec->duration();
++    if (R.simPaused) frameDt = 0;
+     R.frameDt = frameDt;
+     if (!R.paused) R.time += (double)frameDt * R.speed;
+@@ -505,4 +511,16 @@
+     R.paused = false;
+     R.time = 0;
++    // The recorder keeps up to two seconds from before arming. A change
++    // of spawn point can be in that lead-in. Keep it seekable, but start
++    // at the first arm, always in the recorded world coordinates.
++    if (L.hostName == "larp-fpv") {
++        for (const auto &k : R.rec->meta().markers) {
++            if (k.kind != FPV_MARKER_ARM) continue;
++            const double t = k.simTime - R.rec->meta().start;
++            if (t > 0 && t <= 2.1 && t < R.rec->duration()) R.time = t;
++            break;
++        }
++    }
++    R.firstArm = R.time;
+     R.lastSim = -1;
+     if (!(R.speed > 0)) R.speed = 1;
+@@ -632,5 +650,6 @@
+ bool replayLockedByCheats() {
+     Lib &L = lib();
+-    if (!cheatsLocked() || (L.replay.playing && !L.replay.ghost)) return false;
++    if (L.replay.playing && !L.replay.ghost) return false;
++    if (L.hostName != "larp-fpv" && !cheatsLocked()) return false;
+     return L.lastFrameValid && !(L.lastFrame.flags & FPV_DRONE_REPLAY) && (L.lastFrame.flags & FPV_DRONE_ARMED);
+ }
+@@ -877,11 +896,20 @@
+ }
+
++FPV_API void fpv_replay_set_available(int available) {
++    REPLAY_LOCK();
++    if (available) L.config.flags &= ~(uint32_t)FPV_INIT_NO_PLAYBACK;
++    else {
++        L.config.flags |= FPV_INIT_NO_PLAYBACK;
++        stopReplay();
++    }
++}
++
+ FPV_API fpv_result fpv_replay_play(const char *path) {
+     REPLAY_INIT();
+     if (L.config.flags & FPV_INIT_NO_PLAYBACK)
+-        return setError(FPV_ERROR_BUSY, "This host supports recording only.");
++        return setError(FPV_ERROR_BUSY, "Start or resume a drone before playback.");
+     if (!L.droneExists) return setError(FPV_ERROR_NOT_FOUND, "a replay plays through fpv_drone_tick: create a drone first");
+     if (replayLockedByCheats())
+-        return setError(FPV_ERROR_BUSY, "cheats are off: a replay can't pause a flight, disarm first");
++        return setError(FPV_ERROR_BUSY, "Disarm the live drone before playback.");
+     std::string error;
+     std::shared_ptr<Recording> rec = openRecording(path, error);
+@@ -893,6 +921,8 @@
+ FPV_API fpv_result fpv_replay_ghost(const char *path) {
+     REPLAY_INIT();
++    if (L.hostName == "larp-fpv")
++        return setError(FPV_ERROR_BUSY, "LarpFPV supports playback only while the live drone is paused.");
+     if (L.config.flags & FPV_INIT_NO_PLAYBACK)
+-        return setError(FPV_ERROR_BUSY, "This host supports recording only.");
++        return setError(FPV_ERROR_BUSY, "Start or resume a drone before playback.");
+     if (!L.droneExists) return setError(FPV_ERROR_NOT_FOUND, "a ghost flies with the drone: create one first");
+     std::string error;
+@@ -926,5 +956,5 @@
+     // playing on from the end starts it again
+     if (!paused && L.replay.paused && L.replay.time >= L.replay.rec->duration()) {
+-        L.replay.time = 0;
++        L.replay.time = L.replay.firstArm;
+         L.replay.lastSim = -1;
+     }
+diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
+--- a/src/client/overlay/overlay.cpp
++++ b/src/client/overlay/overlay.cpp
+@@ -1958,5 +1958,5 @@
+     const bool noPlayback = (L.config.flags & FPV_INIT_NO_PLAYBACK) != 0;
+     sectionTitle("Recording");
+-    if (noPlayback) ImGui::TextDisabled("This game supports recording only.");
++    if (noPlayback) ImGui::TextDisabled("Press F2 in the game to start or resume a drone for playback.");
+     bool changed = false;
+     if (ui::checkbox("Record flights", &st.recordFlights)) changed = true;
+@@ -2078,9 +2078,4 @@
+         }
+         ImGui::EndDisabled();
+-        ImGui::SameLine();
+-        if (ImGui::Button("Fly with it")) {
+-            if (fpv_replay_ghost(m.path.c_str()) == FPV_OK) m_replayNote.clear();
+-            else m_replayNote = fpv_last_error();
+-        }
+         ImGui::EndDisabled();
+         ImGui::SameLine();
+@@ -2117,7 +2112,6 @@
+         }
+         if (!noPlayback && !L.droneExists) ImGui::TextDisabled("A replay plays in the drone's place: spawn one first.");
+-        if (!noPlayback && playLocked) ImGui::TextDisabled("Disarm to play it: cheats are off, and a replay pauses the flight.");
++        if (!noPlayback && playLocked) ImGui::TextDisabled("Disarm first. Play pauses your drone until you press Stop.");
+         if (m.cheats) ImGui::TextDisabled("Flown with cheats on.");
+-        if (!noPlayback) ImGui::TextDisabled("Fly with it: you fly, the recorded drone flies next to you as a ghost.");
+         ImGui::PopID();
+     }
+@@ -2128,5 +2122,5 @@
+     Lib &L = lib();
+     Lib::Replay &R = L.replay;
+-    sectionTitle(R.ghost ? "Ghost" : "Replay");
++    sectionTitle("Replay");
+     const RecordingMeta &m = R.rec->meta();
+     ImGui::TextUnformatted(flightTitle(m).c_str());
+@@ -2163,6 +2157,5 @@
+         }
+     }
+-    ImGui::TextDisabled(R.ghost ? "You fly on; a respawn starts the ghost again."
+-                                : "The game is paused while a replay plays; stop it to fly on.");
++    ImGui::TextDisabled("Your drone is paused. The world stays live. Press Stop to return to your drone.");
+ }
+
+diff --git a/src/client/lib.h b/src/client/lib.h
+--- a/src/client/lib.h
++++ b/src/client/lib.h
+@@ -284,4 +284,5 @@
+         float speed = 1;
+         double time = 0;      // seconds into the recording
++        double firstArm = 0;  // replay restart point, earlier frames remain seekable
+         double lastSim = -1;  // the last frame's simulated time: impacts since then
+         bool simPaused = false;  // the game's own pause, restored at the end

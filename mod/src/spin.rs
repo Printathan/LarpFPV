@@ -1,7 +1,8 @@
 // The outside camera and FPV reflections share one assembly. The
 // complete private drone remains available while individual pieces stream.
 use core::sync::atomic::AtomicUsize;
-static PARTS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+// 0..5 live parts, 5..10 recorded parts, 10 the complete recorded model.
+static PARTS: [AtomicUsize; 11] = [const { AtomicUsize::new(0) }; 11];
 pub fn spin_part(a: usize) -> bool {
     a != 0 && PARTS.iter().any(|p| p.load(Ordering::Relaxed) == a)
 }
@@ -19,7 +20,7 @@ impl Part {
         Pool::Objects.slot_of(self.obj) == Some(self.slot)
             && unsafe { engine::model_of(self.obj) == self.hash }
     }
-    fn create(kind: Airframe, idx: usize, at: Vec3) -> Option<Self> {
+    fn create(kind: Airframe, idx: usize, recorded: bool, at: Vec3) -> Option<Self> {
         let hash = crate::spin_files::FILES[kind.base()? + [0, 1, 2, 2, 1][idx]].1;
         let obj = engine::create_object(hash, at, 0.0);
         if obj == 0 {
@@ -31,6 +32,7 @@ impl Part {
             unsafe { engine::delete_object(obj) };
             return None;
         }
+        let idx = if recorded { idx + 5 } else { idx };
         PARTS[idx].store(obj, Ordering::Relaxed);
         Some(Self {
             obj,
@@ -68,6 +70,8 @@ impl Drop for Part {
 #[derive(Default)]
 struct Spin {
     parts: [Option<Part>; 5],
+    // None for the live aircraft. Recorded poses use their own probe exclusions.
+    replay_rate: Option<f32>,
     parked: bool,
     angle: [f32; 4],
     last: u64,
@@ -208,6 +212,7 @@ impl Spin {
                 self.parts[i] = Part::create(
                     kind,
                     i,
+                    self.replay_rate.is_some(),
                     if i == 0 {
                         origin
                     } else {
@@ -266,7 +271,7 @@ impl Spin {
                 let k = i - 1;
                 let rpm = p.hubs[4 * map[k] + 3];
                 let a = &mut self.angle[k];
-                *a = libm::fmodf(*a + phase_step(rpm, dt), core::f32::consts::TAU);
+                *a = libm::fmodf(*a + phase_step(rpm, dt * self.replay_rate.unwrap_or(1.0)), core::f32::consts::TAU);
                 let (s, c) = libm::sincosf(*a + if k >= 2 { core::f32::consts::PI } else { 0.0 });
                 basis[0] = rows[0] * c + rows[1] * s;
                 basis[1] = rows[1] * c - rows[0] * s;
