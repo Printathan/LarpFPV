@@ -117,8 +117,10 @@ since a gamepad's throttle stick springs back to the middle.
   With it off, pedestrians stop reacting to the drone and take no impact damage from the mod.
   The drone still collides with them. Your choice survives a restart.
 - **F4 → Fly → People extras** adds to NPC reactions. It starts off and does nothing while NPC
-  reactions are off. With **On, police**, three people hit, made to step away or run off within
-  a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI can
+  reactions are off. Some people cower or put their hands up instead of stepping away, and some
+  film a slow drone instead of looking at it. Each person always reacts the same way. With
+  **On, police**, three people hit, made to step away, cowering, with their hands up or run off
+  within a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI can
   target it: police, criminals and civilians dislike it, or hate it with **On, police**.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
@@ -221,6 +223,8 @@ or larger can make them run. The mod checks prop size as you change presets.
 | `peds_ragdoll_min_energy` | `40` | Joules needed to knock someone over (a 5" at about 12 m/s) |
 | `peds_ragdoll_push` | `40` | The shove that goes with a knock-over (the game's own units) |
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
+| `people_cower_hands_up` | `true` | With People extras on, some people cower or put their hands up instead of stepping away. `false`: they step away |
+| `people_film` | `true` | With People extras on, some people film a slow drone 4 m or more away instead of looking at it. `false`: they look |
 | `people_standin` | `true` | With People extras on, an invisible stand-in follows the drone so the game's AI can target it. `false`: no stand-in |
 
 Impact energy is ½ × drone weight × speed². Story and mission characters are left alone so a hit can't

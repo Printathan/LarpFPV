@@ -213,6 +213,7 @@ fn register(module: &mut Mod) {
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
     }
     peds::configure(module);
+    npc::configure(module);
     standin::configure(module);
     model::configure(module);
     boxer::configure(module);
@@ -220,6 +221,7 @@ fn register(module: &mut Mod) {
     war::configure(module);
     module.on_unload(|game| {
         npc::end(game);
+        peds::unload(game);
         war::unload(game);
         gear::unload(game);
         spots::unload(game);
