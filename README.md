@@ -116,6 +116,9 @@ since a gamepad's throttle stick springs back to the middle.
 - **F4 → Fly → NPC reactions** switches pedestrian reactions on or off during flight.
   With it off, pedestrians stop reacting to the drone and take no impact damage from the mod.
   The drone still collides with them. Your choice survives a restart.
+- **F4 → Fly → People extras** adds to NPC reactions. It starts off and does nothing while NPC
+  reactions are off. With **On, police**, three people hit, made to step away or run off within
+  a minute bring wanted level 1.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
   Animals don't set it off and are kept safe from the blast. A
@@ -170,6 +173,7 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `npc_reactions` | `1` | Saved by Fly. Set to `0` to turn off pedestrian reactions |
+| `people_extras` | `0` | Saved by Fly. `1`: People extras on. `2`: also the police after three people disturbed within a minute |
 | `radio_only_flying` | `1` | `1`: while a radio is connected, the gamepad never flies the drone (also a button in F4 > Fly). `0`: a gamepad flies when no radio is set up |
 | `battery_drain` | `0` | `1` makes the battery drain, and keeps that across restarts |
 | `moving_surfaces` | `1` | `0`: cars and people still block the drone but no longer push or carry it |

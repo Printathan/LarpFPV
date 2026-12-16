@@ -28,7 +28,7 @@
 #include "analog.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 16u
+#define BRIDGE_VERSION 17u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
 #define FPVHOST_VERSION "0.13.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
@@ -36,7 +36,7 @@
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
 #define SIGNAL_BYTES 5
 #define MAX_PLANES 48
-#define MAX_OPTIONS 20
+#define MAX_OPTIONS 22
 #define OSD_CELLS (FPV_OSD_ROWS * FPV_OSD_COLS)
 
 /* A surface one of the game's line probes hit: valid as a flat disc of `radius` around `point`
@@ -187,28 +187,28 @@ _Static_assert(offsetof(FpvBridge, world_us) == 272, "bridge layout");
 _Static_assert(offsetof(FpvBridge, planes) == 280, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_request) == 4320, "bridge layout");
 _Static_assert(offsetof(FpvBridge, opt_values) == 4344, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_labels) == 4424, "bridge layout");
-_Static_assert(offsetof(FpvBridge, opt_texts) == 4904, "bridge layout");
-_Static_assert(offsetof(FpvBridge, configurator) == 5704, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd_seq) == 5768, "bridge layout");
-_Static_assert(offsetof(FpvBridge, osd) == 5776, "bridge layout");
-_Static_assert(offsetof(FpvBridge, pilot) == 6256, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_seq) == 6280, "bridge layout");
-_Static_assert(offsetof(FpvBridge, video_lines) == 6296, "bridge layout");
-_Static_assert(offsetof(FpvBridge, overlay_open) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
-_Static_assert(offsetof(FpvBridge, props_seq) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
-_Static_assert(offsetof(FpvBridge, prop_hubs) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
-_Static_assert(offsetof(FpvBridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
-_Static_assert(offsetof(FpvBridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
-_Static_assert(offsetof(FpvBridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
-_Static_assert(offsetof(FpvBridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_labels) == 4432, "bridge layout");
+_Static_assert(offsetof(FpvBridge, opt_texts) == 4960, "bridge layout");
+_Static_assert(offsetof(FpvBridge, configurator) == 5840, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd_seq) == 5904, "bridge layout");
+_Static_assert(offsetof(FpvBridge, osd) == 5912, "bridge layout");
+_Static_assert(offsetof(FpvBridge, pilot) == 6392, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_seq) == 6416, "bridge layout");
+_Static_assert(offsetof(FpvBridge, video_lines) == 6432, "bridge layout");
+_Static_assert(offsetof(FpvBridge, overlay_open) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES, "bridge layout");
+_Static_assert(offsetof(FpvBridge, props_seq) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 4, "bridge layout");
+_Static_assert(offsetof(FpvBridge, prop_hubs) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 76, "bridge layout");
+_Static_assert(offsetof(FpvBridge, rotation) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 144, "bridge layout");
+_Static_assert(offsetof(FpvBridge, view) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
+_Static_assert(offsetof(FpvBridge, wind) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
+_Static_assert(offsetof(FpvBridge, data_dir) == 6432 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
 _Static_assert(sizeof(CameraStep) == 44, "camera step layout");
-_Static_assert(offsetof(FpvBridge, camera_step) == 8860, "bridge layout");
+_Static_assert(offsetof(FpvBridge, camera_step) == 8996, "bridge layout");
 _Static_assert(sizeof(ProjectedProps) == 132, "props layout");
 _Static_assert(offsetof(FpvBridge, prop_broken) - offsetof(FpvBridge, prop_tan) + 4 == sizeof(ProjectedProps), "live props");
-_Static_assert(offsetof(FpvBridge, hazard_seq) == 8904, "bridge layout");
-_Static_assert(offsetof(FpvBridge, track) == 8912 && sizeof(ReplayTrack) == 200, "track layout");
-_Static_assert(sizeof(FpvBridge) == 9112, "bridge layout");
+_Static_assert(offsetof(FpvBridge, hazard_seq) == 9040, "bridge layout");
+_Static_assert(offsetof(FpvBridge, track) == 9048 && sizeof(ReplayTrack) == 200, "track layout");
+_Static_assert(sizeof(FpvBridge) == 9248, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -868,7 +868,7 @@ static void start_audio(void) {
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
     O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_WAR_MODE,
-    O_NPC_REACTIONS, O_COUNT
+    O_NPC_REACTIONS, O_PEOPLE_EXTRAS, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -899,6 +899,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
     {L"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
     {L"npc_reactions", "NPC reactions", 2, 1},
+    {L"people_extras", "People extras", 3, 0}, /* read by the mod live (npc.rs), only while NPC reactions is on */
 };
 
 static int g_opt[O_COUNT];
@@ -1033,6 +1034,7 @@ static const char *preset_name(int i) {
 static void opt_text(int i, char *out, size_t n) {
     int v = g_opt[i];
     static const char *const OSD[3] = {"Betaflight", "Simple", "Off"};
+    static const char *const PEOPLE[3] = {"Off", "On", "On, police"};
     switch (i) {
     case O_PRESET: snprintf(out, n, "%s", preset_name(v) ? preset_name(v) : "default"); break;
     case O_VIDEO: snprintf(out, n, "%s", v ? "Digital" : "Analog"); break;
@@ -1060,6 +1062,7 @@ static void opt_text(int i, char *out, size_t n) {
     case O_PILOT_GEAR:
     case O_NPC_REACTIONS:
     case O_WAR_MODE: snprintf(out, n, "%s", v ? "On" : "Off"); break;
+    case O_PEOPLE_EXTRAS: snprintf(out, n, "%s", PEOPLE[v]); break;
     default: out[0] = 0;
     }
 }
@@ -2277,7 +2280,7 @@ static int read_lib_setting(const char *key, char *value, size_t size) {
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
            i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR || i == O_WAR_MODE ||
-           i == O_NPC_REACTIONS;
+           i == O_NPC_REACTIONS || i == O_PEOPLE_EXTRAS;
 }
 
 /* A plane on a thing moving 10 m/s along x, probed 50 ms ago: its disc and pose must be 0.5 m on.

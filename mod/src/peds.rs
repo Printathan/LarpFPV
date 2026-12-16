@@ -187,6 +187,8 @@ struct State {
     alarm: Option<(Vec3, u64)>,
     /// Line-of-sight probes left this tick for picking where people go.
     route_probes: u32,
+    /// People hit, stepping away or running off since npc.rs last took them (ped addresses).
+    incidents: Vec<usize>,
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -207,7 +209,23 @@ fn state() -> &'static mut State {
         next_summary: 0,
         alarm: None,
         route_probes: 0,
+        incidents: Vec::new(),
     })
+}
+
+/// Whether NPC reactions are on (F4 > Fly, or `peds` in larp_fpv.toml): People extras act only then.
+pub(crate) fn enabled() -> bool {
+    state().tuning.enabled
+}
+
+/// The people hit, stepping away or running off since the last call (npc.rs's police).
+pub(crate) fn take_incidents() -> Vec<usize> {
+    core::mem::take(&mut state().incidents)
+}
+
+/// The end of a flight or of the mod: nothing waits for the next flight.
+pub(crate) fn clear_deferred() {
+    state().incidents.clear();
 }
 
 /// Reads the `peds_*` settings.
@@ -297,6 +315,7 @@ fn release_reactions(game: &Game<'_>, s: &mut State, now: u64) {
     s.looks = 0;
     s.next_summary = 0;
     s.next_quad_check = 0;
+    s.incidents.clear();
 }
 
 /// Each tick. `drone`: its position and velocity while it flies (None while there is no flight,
@@ -431,6 +450,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                 if hp > 0 {
                     let _ = p.damage(hp);
                 }
+                s.incidents.push(e.address());
                 if knock {
                     let mut dir = relative * (1.0 / speed.max(0.01));
                     dir = Vec3::new(dir.x, dir.y, dir.z.max(0.0) + 0.25);
@@ -646,6 +666,7 @@ fn walk_away(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: V
     person.restarts = 0;
     person.flee_from = drone;
     person.started = (now, pos);
+    s.incidents.push(person.address);
     set_off(game, s, i, p, pos, drone, velocity, t.walk_away, gait, now + t.walk_away_ms, now, None);
 }
 
@@ -677,6 +698,7 @@ fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3
     person.next_look = now + t.escape_ms + 2000;
     person.next_escape = now + t.escape_ms + t.walk_cooldown_ms;
     zrox::log!("larp-fpv: ped {:#x}/{} runs out of the area ({why})", person.address, person.slot);
+    s.incidents.push(person.address);
     let leg = ESCAPE_LEG_M.min(t.escape_distance);
     if !set_off(game, s, i, p, pos, drone, Vec3::new(1.0, 0.0, 0.0), leg, Gait::Sprint, now + t.escape_ms, now, None) {
         s.people[i].escaping = false;

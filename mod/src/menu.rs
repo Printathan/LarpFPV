@@ -177,6 +177,7 @@ fn help(row: usize) -> &'static str {
         bridge::OPT_CONFIGURATOR => {
             "Enter opens the Betaflight app in your browser, already connecting to this drone (only one app tab at a time: two tabs undo each other's saves). Lay out the OSD, set rates and more there, and press Save. Set Rates and Throttle expo here to Keep so they don't overwrite yours. While the app is connected the drone won't arm (Betaflight can't save while armed); your sticks and switches still show in the app."
         }
+        bridge::OPT_PEOPLE_EXTRAS => "Adds to NPC reactions and does nothing while they are Off. On, police: three people hit, made to step away or run off within a minute bring wanted level 1.",
         _ => "",
     }
 }

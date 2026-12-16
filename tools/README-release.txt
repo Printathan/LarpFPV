@@ -205,6 +205,10 @@ PEOPLE
   Hits are logged in Larp\mods\LarpFPV\zrox.log. To adjust reactions, edit larp_fpv.toml
   and restart the game.
 
+  F4 > Fly > People extras adds to NPC reactions. It starts off and does nothing while NPC
+  reactions are off. With "On, police", three people hit, made to step away or run off within
+  a minute bring wanted level 1.
+
 MOVING VEHICLES AND PEOPLE
   On by default: cars and people that move knock the drone away when they run into it, and a
   drone that lands on a car or bus rides along and turns with it. To turn it off, close the
