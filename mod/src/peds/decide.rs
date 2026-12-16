@@ -1,12 +1,42 @@
 //! What may start on one person this tick, from plain values peds.rs has already read, and each
 //! person's own way to react. No game calls here, so it is tested on the host.
 
-/// A People extras task peds.rs holds for a person (npc.rs starts it).
+/// A task peds.rs holds for a person: People extras' (npc.rs starts it) or a game reaction
+/// (react.rs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     Cower,
     HandsUp,
     Film,
+    React(Kind, Form),
+}
+
+/// The game's own reactions (TASK_REACT), by the joaat hash of their names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Curious,
+    Scared,
+    Panic,
+    Angry,
+}
+
+impl Kind {
+    pub fn hash(self) -> u32 {
+        match self {
+            Kind::Curious => 0x95fc_a283, // default_curious
+            Kind::Scared => 0x8abf_53ae,  // default_scared
+            Kind::Panic => 0x6076_7746,   // default_panic
+            Kind::Angry => 0x502d_5ce1,   // default_angry
+        }
+    }
+}
+
+/// What a reaction is aimed at: the stand-in (it follows the drone) or where the drone was at the
+/// call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    StandIn,
+    Coords,
 }
 
 /// A person's own way, fixed by its address: at a close pass Cower (25 %), HandsUp (15 %) or step
@@ -26,21 +56,30 @@ pub fn style(addr: usize) -> (Option<Held>, bool) {
 pub struct Case {
     /// People extras is on (NPC reactions are, or peds.rs would not ask).
     pub extras: bool,
+    /// Game reactions are on, with the form a reaction would take now (None: off, or no form left).
+    pub game: Option<Form>,
     /// The person's way at a close pass (style, with its toml key), and whether they would film
     /// the drone now (style, toml key, distance and speed).
     pub way: Option<Held>,
     pub films: bool,
     /// A reason to run out of the area that applies now.
     pub escape: bool,
-    /// Upstream's route (step away, escape) or a People extras task holds the person.
+    /// Upstream's route (step away, escape) or one of our tasks holds the person; or they were
+    /// knocked over and get angry once up.
     pub walking: bool,
     pub held: bool,
-    /// Nothing else has the person (no route, task, fall or shove pending) and they stand.
+    pub angry: bool,
+    /// Nothing else has the person (no route, task, fall, shove or anger pending) and they stand.
     pub free: bool,
-    /// A close pass, and the person may step away again; at a run.
+    /// A person (no animal), not armed and not already fleeing (npc.rs's test): game reactions are
+    /// for them only.
+    pub fit: bool,
+    /// A close pass, and the person may step away again; passing faster than 6 m/s; a drone of
+    /// 5" or larger (upstream runs from those).
     pub close: bool,
     pub walk_due: bool,
-    pub run: bool,
+    pub fast: bool,
+    pub large: bool,
     /// The drone is in look range, the look is due and a sight probe is left.
     pub look: bool,
 }
@@ -52,39 +91,74 @@ pub enum Choice {
     StepAway { run: bool },
     /// A look: turn to the drone, if it is in sight.
     TurnTo,
-    /// A People extras task instead of stepping away (Cower, HandsUp) or of a look (Film, if in
-    /// sight).
+    /// One of our tasks instead of stepping away (Cower, HandsUp; a scared or panicked reaction at
+    /// a fast pass) or of a look (Film, a curious reaction; if in sight).
     Hold(Held),
 }
 
-/// Escape first (it calls off ours), then nothing for someone already held; a close pass, then a
-/// look. Ours only on a free person with People extras on; otherwise upstream's choice.
+/// Escape first (it calls off ours), then nothing for someone already held or about to get angry;
+/// a close pass, then a look. Ours only on a free person (game reactions only on a fit one), People
+/// extras before game reactions; otherwise upstream's choice.
 pub fn decide(c: &Case) -> Choice {
     if c.escape {
         return Choice::Escape;
     }
-    if c.walking || c.held {
+    if c.walking || c.held || c.angry {
         return Choice::Nothing;
     }
-    let ours = c.extras && c.free;
+    let extras = c.extras && c.free;
+    let game = c.game.filter(|_| c.free && c.fit);
     if c.close && c.walk_due {
-        return match c.way.filter(|_| ours) {
-            Some(w) => Choice::Hold(w),
-            None => Choice::StepAway { run: c.run },
-        };
+        if let Some(w) = c.way.filter(|_| extras) {
+            return Choice::Hold(w);
+        }
+        if let Some(f) = game.filter(|_| c.fast) {
+            return Choice::Hold(Held::React(if c.large { Kind::Panic } else { Kind::Scared }, f));
+        }
+        return Choice::StepAway { run: c.large && c.fast };
     }
     if c.look {
-        return if ours && c.films { Choice::Hold(Held::Film) } else { Choice::TurnTo };
+        if extras && c.films {
+            return Choice::Hold(Held::Film);
+        }
+        return game.map_or(Choice::TurnTo, |f| Choice::Hold(Held::React(Kind::Curious, f)));
     }
     Choice::Nothing
 }
 
-/// People extras going Off: its held task is dropped and handed back to be called off.
-pub fn drop_for_rows<T>(held: &mut Option<(T, u64, Held)>, extras: bool) -> Option<T> {
-    if extras {
-        return None;
+/// A form is not tried again this session once reactions at it end at once on this many people in
+/// a row, none at it running in between.
+pub const FORM_FAILS: usize = 3;
+
+/// The people whose reactions at one form ended at once since one at it last ran (0: none yet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Streak([usize; FORM_FAILS]);
+
+impl Streak {
+    pub const NEW: Streak = Streak([0; FORM_FAILS]);
+
+    /// A reaction on the person at `addr` ended at once: whether FORM_FAILS different people's have.
+    pub fn ended(&mut self, addr: usize) -> bool {
+        if let Some(k) = self.0.iter().position(|&a| a == 0 || a == addr) {
+            self.0[k] = addr;
+        }
+        !self.0.contains(&0)
     }
-    held.take().map(|(task, _, _)| task)
+
+    /// A reaction at the form ran: start over.
+    pub fn ran(&mut self) {
+        *self = Self::NEW;
+    }
+}
+
+/// A row going Off: its held task is dropped and handed back to be called off (People extras:
+/// Cower, HandsUp, Film; game reactions: React), and game reactions Off drops pending anger.
+pub fn drop_for_rows<T, A>(held: &mut Option<(T, u64, Held)>, angry: &mut Option<A>, extras: bool, game: bool) -> Option<T> {
+    if !game {
+        *angry = None;
+    }
+    let on = |w: &Held| if matches!(w, Held::React(..)) { game } else { extras };
+    held.take_if(|(_, _, w)| !on(w)).map(|(task, _, _)| task)
 }
 
 #[cfg(test)]
@@ -133,7 +207,7 @@ mod tests {
 
     #[test]
     fn extras_off_is_upstream() {
-        let pass = Case { close: true, walk_due: true, run: true, ..free(false) };
+        let pass = Case { close: true, walk_due: true, fast: true, large: true, ..free(false) };
         assert_eq!(decide(&pass), Choice::StepAway { run: true });
         let look = Case { look: true, ..free(false) };
         assert_eq!(decide(&look), Choice::TurnTo);
@@ -173,10 +247,115 @@ mod tests {
     #[test]
     fn extras_off_drops_its_holds() {
         let mut held = Some((7u32, 100, Held::Film));
-        assert_eq!(drop_for_rows(&mut held, true), None);
+        assert_eq!(drop_for_rows(&mut held, &mut None::<u8>, true, false), None);
         assert!(held.is_some());
-        assert_eq!(drop_for_rows(&mut held, false), Some(7));
+        assert_eq!(drop_for_rows(&mut held, &mut None::<u8>, false, true), Some(7));
         assert!(held.is_none());
-        assert_eq!(drop_for_rows::<u32>(&mut None, false), None);
+        assert_eq!(drop_for_rows::<u32, u8>(&mut None, &mut None, false, false), None);
+    }
+
+    const REACT: Held = Held::React(Kind::Curious, Form::StandIn);
+
+    #[test]
+    fn game_off_drops_reactions_and_anger_only() {
+        let (mut held, mut angry) = (Some((7u32, 100, REACT)), Some(1u8));
+        assert_eq!(drop_for_rows(&mut held, &mut angry, false, true), None);
+        assert!(held.is_some() && angry.is_some());
+        assert_eq!(drop_for_rows(&mut held, &mut angry, true, false), Some(7));
+        assert!(held.is_none() && angry.is_none());
+        let mut film = Some((8u32, 100, Held::Film));
+        let mut angry = Some(1u8);
+        assert_eq!(drop_for_rows(&mut film, &mut angry, true, false), None);
+        assert!(film.is_some() && angry.is_none());
+    }
+
+    fn game(form: Option<Form>) -> Case {
+        Case { game: form, way: None, films: false, free: true, fit: true, ..Case::default() }
+    }
+
+    #[test]
+    fn game_on_reacts_in_place_of_upstream() {
+        let on = game(Some(Form::Coords));
+        let look = Case { look: true, ..on };
+        assert_eq!(decide(&look), Choice::Hold(Held::React(Kind::Curious, Form::Coords)));
+        let fast = Case { close: true, walk_due: true, fast: true, ..on };
+        assert_eq!(decide(&fast), Choice::Hold(Held::React(Kind::Scared, Form::Coords)));
+        let big = Case { large: true, ..fast };
+        assert_eq!(decide(&big), Choice::Hold(Held::React(Kind::Panic, Form::Coords)));
+        // A slow pass is upstream's step-away.
+        let slow = Case { fast: false, ..fast };
+        assert_eq!(decide(&slow), Choice::StepAway { run: false });
+        // Someone not free gets upstream's choice.
+        assert_eq!(decide(&Case { free: false, ..look }), Choice::TurnTo);
+        assert_eq!(decide(&Case { free: false, ..big }), Choice::StepAway { run: true });
+    }
+
+    #[test]
+    fn game_off_or_no_form_is_upstream() {
+        let look = Case { look: true, ..game(None) };
+        assert_eq!(decide(&look), Choice::TurnTo);
+        let fast = Case { close: true, walk_due: true, fast: true, large: true, ..game(None) };
+        assert_eq!(decide(&fast), Choice::StepAway { run: true });
+    }
+
+    #[test]
+    fn extras_come_before_game_reactions() {
+        let both = Case { extras: true, way: Some(Held::HandsUp), films: true, ..game(Some(Form::StandIn)) };
+        let pass = Case { close: true, walk_due: true, fast: true, ..both };
+        assert_eq!(decide(&pass), Choice::Hold(Held::HandsUp));
+        assert_eq!(decide(&Case { look: true, ..both }), Choice::Hold(Held::Film));
+        // A person whose way is to step away reacts the game's way.
+        assert_eq!(decide(&Case { way: None, ..pass }), Choice::Hold(Held::React(Kind::Scared, Form::StandIn)));
+    }
+
+    #[test]
+    fn someone_unfit_gets_upstreams_choice() {
+        // An animal, someone armed or already fleeing: no reaction task, People extras unchanged.
+        let unfit = Case { fit: false, ..game(Some(Form::Coords)) };
+        assert_eq!(decide(&Case { look: true, ..unfit }), Choice::TurnTo);
+        let pass = Case { close: true, walk_due: true, fast: true, large: true, ..unfit };
+        assert_eq!(decide(&pass), Choice::StepAway { run: true });
+        let extras = Case { extras: true, way: Some(Held::Cower), ..pass };
+        assert_eq!(decide(&extras), Choice::Hold(Held::Cower));
+    }
+
+    #[test]
+    fn a_form_goes_after_three_people_in_a_row() {
+        let mut s = Streak::NEW;
+        assert!(!s.ended(0x10) && !s.ended(0x20));
+        // The same person again does not count.
+        assert!(!s.ended(0x20) && !s.ended(0x10));
+        // One that ran starts over.
+        s.ran();
+        assert!(!s.ended(0x30) && !s.ended(0x10) && !s.ended(0x10));
+        assert!(s.ended(0x20));
+        assert!(s.ended(0x40));
+    }
+
+    #[test]
+    fn knocked_over_then_a_close_pass_gives_nothing() {
+        let c = Case { angry: true, close: true, walk_due: true, fast: true, look: true, ..game(Some(Form::Coords)) };
+        assert_eq!(decide(&c), Choice::Nothing);
+        assert_eq!(decide(&Case { escape: true, ..c }), Choice::Escape);
+    }
+
+    #[test]
+    fn reaction_hashes_are_joaat_of_the_names() {
+        fn joaat(s: &str) -> u32 {
+            let mut h = 0u32;
+            for b in s.bytes() {
+                h = h.wrapping_add(b as u32);
+                h = h.wrapping_add(h << 10);
+                h ^= h >> 6;
+            }
+            h = h.wrapping_add(h << 3);
+            h ^= h >> 11;
+            h.wrapping_add(h << 15)
+        }
+        assert_eq!(joaat("default_curious"), Kind::Curious.hash());
+        assert_eq!(joaat("default_shocked"), 0xe9cb_5de5);
+        assert_eq!(joaat("default_scared"), Kind::Scared.hash());
+        assert_eq!(joaat("default_angry"), Kind::Angry.hash());
+        assert_eq!(joaat("default_panic"), Kind::Panic.hash());
     }
 }

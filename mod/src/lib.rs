@@ -27,6 +27,7 @@ mod overlay;
 mod pad_block;
 mod peds;
 mod preset;
+mod react;
 mod reflection;
 mod replay;
 mod spots;
@@ -214,6 +215,7 @@ fn register(module: &mut Mod) {
     }
     peds::configure(module);
     npc::configure(module);
+    react::configure(module);
     standin::configure(module);
     model::configure(module);
     boxer::configure(module);
@@ -400,7 +402,8 @@ fn register(module: &mut Mod) {
             let reactions = menu_value(bridge::OPT_NPC_REACTIONS).map(|v| v == 1);
             let drone = if paused { None } else { reacting_drone() };
             peds::update(game, drone, reactions);
-            npc::tick(game, if peds::enabled() { option(bridge::OPT_PEOPLE_EXTRAS) } else { 0 }, drone);
+            let on = peds::enabled();
+            npc::tick(game, if on { option(bridge::OPT_PEOPLE_EXTRAS) } else { 0 }, on && option(bridge::OPT_PEOPLE_GAME) >= 1, drone);
             // Goggles on while a flight is on (take_off/fly_on), off once end_flight (or park) ends it.
             let pilot = flight().as_ref();
             let tracking = pilot.and_then(|f| f.los).is_some_and(|v| !v.inspect);

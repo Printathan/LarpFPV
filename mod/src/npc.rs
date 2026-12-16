@@ -4,7 +4,7 @@
 //! where they would look at it, each person always the same way (peds/decide.rs picks, peds.rs
 //! holds the task). With "On, police", three people disturbed by the drone (hit, made to step away,
 //! cowering, hands up or run off) within a minute bring wanted level 1. The stand-in the game's AI
-//! can target is standin.rs. Home thread only.
+//! can target is standin.rs; game reactions are react.rs. Home thread only.
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -74,11 +74,12 @@ pub fn configure(module: &mut Mod) {
 }
 
 /// Every tick, right after peds::update. `mode`: People extras (0 off, 1 on, 2 also police), 0
-/// while NPC reactions are off; `drone`: as peds::update has it (None while it is not in the air).
-pub fn tick(game: &Game<'_>, mode: i32, drone: Option<(Vec3, Vec3)>) {
+/// while NPC reactions are off; `game_row`: game reactions on (false while NPC reactions are off);
+/// `drone`: as peds::update has it (None while it is not in the air).
+pub fn tick(game: &Game<'_>, mode: i32, game_row: bool, drone: Option<(Vec3, Vec3)>) {
     standin::stale(game);
     if let Some((at, velocity)) = drone.filter(|(p, v)| p.is_finite() && v.is_finite()) {
-        standin::tick(game, mode, at, velocity);
+        standin::tick(game, mode, game_row && crate::react::enabled(), at, velocity);
     }
     let s = state();
     let now = game.now_ms();
@@ -152,9 +153,10 @@ fn call(game: &Game<'_>, i: usize, a: &Args, slots: u32) -> Option<Results> {
     r
 }
 
-/// Why a person gets no cower, hands-up or filming task (None: they may): armed (they step away
-/// as usual), an animal, or the game has them fleeing already (or that check is unverified).
-fn unfit(game: &Game<'_>, ped: &Ped<'_>, h: ScriptHandle) -> Option<&'static str> {
+/// Why a person gets no cower, hands-up or filming task, nor a game reaction (None: they may):
+/// armed (they step away as usual), an animal, or the game has them fleeing already (or that check
+/// is unverified).
+pub(crate) fn unfit(game: &Game<'_>, ped: &Ped<'_>, h: ScriptHandle) -> Option<&'static str> {
     if ped.is_armed() != Ok(false) {
         return Some("armed");
     }
@@ -178,6 +180,7 @@ pub(crate) fn start(game: &Game<'_>, ped: &Ped<'_>, what: Held, now: u64) -> Opt
         Held::Cower => COWER,
         Held::HandsUp => HANDS_UP,
         Held::Film => FILM,
+        Held::React(..) => return None,
     };
     if let Some(why) = unfit(game, ped, h) {
         zrox::log!("larp-fpv: npc: {:#x}: no {} ({why})", ped.address(), R[i].0);
@@ -186,16 +189,16 @@ pub(crate) fn start(game: &Game<'_>, ped: &Ped<'_>, what: Held, now: u64) -> Opt
     let mut a = Args::new();
     a.handle(h);
     // Durations: anything but -1 or above 0 makes the handler return early.
-    let (id, ms) = match what {
-        Held::Cower => {
+    let (id, ms) = match i {
+        COWER => {
             a.i32(COWER_MS as i32).handle(ScriptHandle::NONE).u32(0);
             (28, COWER_MS)
         }
-        Held::HandsUp => {
+        HANDS_UP => {
             a.i32(HANDS_UP_MS as i32).handle(ScriptHandle::NONE).i32(-1).bool(false);
             (97, HANDS_UP_MS)
         }
-        Held::Film => {
+        _ => {
             a.u32(PHONE_SCENARIO).i32(-1).bool(true).u32(0).f32(-1.0).bool(false);
             (FILM_TASK.0, FILM_MS)
         }

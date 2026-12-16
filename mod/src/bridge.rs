@@ -253,6 +253,8 @@ pub const OPT_WAR_MODE: usize = 18;
 pub const OPT_NPC_REACTIONS: usize = 19;
 /// People extras: 0 off, 1 on, 2 on with police (npc.rs).
 pub const OPT_PEOPLE_EXTRAS: usize = 20;
+/// People: game reactions: 0 off, 1 on (react.rs).
+pub const OPT_PEOPLE_GAME: usize = 21;
 /// fpv_drone_flags: the pilot's OSD disable switch is on.
 pub const FLAG_OSD_DISABLED: u32 = 1 << 9;
 /// fpv_drone_flags: libfpv hears the drone from the pilot (its "Hear the drone from" setting and

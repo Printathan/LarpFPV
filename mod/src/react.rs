@@ -1,0 +1,134 @@
+//! Game reactions (F4 > Fly > People: game reactions) on top of peds.rs: people look at the drone,
+//! startle at a fast pass and get angry once back on their feet after a knock-over, with the
+//! game's own reaction task (TASK_REACT) in place of a plain turn or step-away. peds/decide.rs
+//! picks, peds.rs holds the task. Only people get one: no animals, no one armed or already fleeing.
+//! A reaction aims at where the drone was at the call, else at the stand-in (standin.rs, it follows
+//! the drone); a form the game does not take is not tried again this session, and with none left
+//! people turn and step away as before. Nothing here acts while NPC reactions are off. Home thread
+//! only.
+
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use zrox::commands::Args;
+use zrox::{Game, Mod, Ped, ScriptHandle, Task, TaskKind, Vec3};
+
+use crate::peds::checked;
+use crate::peds::decide::{Form, Kind, Streak, FORM_FAILS};
+use crate::standin;
+
+/// TASK_REACT (ped, target ped, vec3 at, u32 reaction, f32 seconds, f32, i32 flags), no result: the
+/// handler takes `at` when the target is 0 or no entity. Called only if the game's handler is it.
+const TASK_REACT: (u64, usize) = (0x6df1_e48f_3b3c_d3ce, 0x044c_7ef0);
+/// IS_PED_GETTING_UP (ped) -> bool.
+const GETTING_UP: (u64, usize) = (0x0d0f_f113_d58b_1e2a, 0x044c_0660);
+/// TASK_REACT's task id.
+const REACT_TASK: TaskKind = TaskKind(162);
+/// What the game's own scripts pass: 3 s, flags 4.
+const REACT_S: f32 = 3.0;
+const REACT_FLAGS: i32 = 4;
+/// peds.rs calls a reaction off after this long (ms).
+pub(crate) const REACT_MS: u64 = 4000;
+/// A reaction over this soon after the call: the game did not take its form (ms).
+const FORM_CHECK_MS: u64 = 500;
+/// The forms tried, in this order (in testing both turned people to the drone, the stand-in more
+/// slowly).
+const FORM_COORDS: bool = true;
+const FORM_STANDIN: bool = true;
+
+/// people_react_task = false in larp_fpv.toml.
+static OFF: AtomicBool = AtomicBool::new(false);
+/// Forms the game did not take this session (bit per Form).
+static FAILED: AtomicU32 = AtomicU32::new(0);
+/// Each form's early ends since one of it last ran (index Form).
+struct Streaks(UnsafeCell<[Streak; 2]>);
+// SAFETY: home thread only (see the module comment).
+unsafe impl Sync for Streaks {}
+static STREAKS: Streaks = Streaks(UnsafeCell::new([Streak::NEW; 2]));
+/// Commands whose failed handler check this session was logged (bit 0 TASK_REACT, 1 GETTING_UP).
+static UNCHECKED: AtomicU32 = AtomicU32::new(0);
+
+/// Reads people_react_task from larp_fpv.toml (default true).
+pub fn configure(module: &mut Mod) {
+    OFF.store(!module.setting_bool("people_react_task").unwrap_or(true), Ordering::Relaxed);
+}
+
+/// Whether the game row may give reaction tasks (people_react_task).
+pub(crate) fn enabled() -> bool {
+    !OFF.load(Ordering::Relaxed)
+}
+
+fn bound(game: &Game<'_>, name: &str, cmd: (u64, usize), bit: u32) -> bool {
+    let ok = checked(game, cmd);
+    if !ok && UNCHECKED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        zrox::log!("larp-fpv: react: {name} handler check failed, skipped");
+    }
+    ok
+}
+
+/// The form a reaction takes now: the drone's position, else the stand-in while there is one;
+/// None once the game took neither.
+pub(crate) fn form() -> Option<Form> {
+    let failed = FAILED.load(Ordering::Relaxed);
+    let left = |f: Form| failed & (1 << f as u32) == 0;
+    if FORM_COORDS && left(Form::Coords) {
+        Some(Form::Coords)
+    } else if FORM_STANDIN && left(Form::StandIn) && standin::handle().is_some() {
+        Some(Form::StandIn)
+    } else {
+        None
+    }
+}
+
+fn streak(form: Form) -> &'static mut Streak {
+    // SAFETY: home thread only; callers don't hold it across another call into here.
+    unsafe { &mut (*STREAKS.0.get())[form as usize] }
+}
+
+/// Gives the person reaction `kind` aimed by `form`: the task and when peds.rs calls it off; None
+/// if the form has no target now or the handler is not the expected one.
+pub(crate) fn start(game: &Game<'_>, ped: &Ped<'_>, kind: Kind, form: Form, drone: Vec3, now: u64) -> Option<(Task, u64)> {
+    let h = ped.handle().ok()?;
+    let (target, at) = match form {
+        Form::StandIn => (standin::handle()?, Vec3::ZERO),
+        Form::Coords => (ScriptHandle::NONE, drone),
+    };
+    if !bound(game, "TASK_REACT", TASK_REACT, 1) {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(h).handle(target).vec3(at).u32(kind.hash()).f32(REACT_S).f32(0.0).i32(REACT_FLAGS);
+    // SAFETY: TASK_REACT (Handle ped, Handle target, Vector3 at, u32 reaction, f32 seconds, f32,
+    // i32 flags), no result, read from the game's code; the handler is that one (checked above).
+    unsafe { game.call_by_hash(TASK_REACT.0, &a, 0) }?;
+    zrox::log!("larp-fpv: react: {:#x}: {kind:?} at the {form:?}", ped.address());
+    Some((Task::new(h, REACT_TASK), now + REACT_MS))
+}
+
+/// A reaction peds.rs finds still on (`until`: its end): past FORM_CHECK_MS the game took `form`.
+pub(crate) fn running(form: Form, until: u64, now: u64) {
+    if now + REACT_MS >= until + FORM_CHECK_MS {
+        streak(form).ran();
+    }
+}
+
+/// A reaction on the person at `who` peds.rs found over before its time (`until`): over within
+/// FORM_CHECK_MS of the call, on FORM_FAILS people in a row, means the game does not take `form`,
+/// which is then not tried again this session.
+pub(crate) fn ended(form: Form, who: usize, until: u64, now: u64) {
+    let bit = 1 << form as u32;
+    if now + REACT_MS < until + FORM_CHECK_MS && streak(form).ended(who) && FAILED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        zrox::log!("larp-fpv: react: reactions at the {form:?} did not run on {FORM_FAILS} people in a row; that form is off for this session");
+    }
+}
+
+/// Whether the person is getting up; None if the command is not the expected one.
+pub(crate) fn getting_up(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+    if !bound(game, "IS_PED_GETTING_UP", GETTING_UP, 2) {
+        return None;
+    }
+    let mut a = Args::new();
+    a.handle(h);
+    // SAFETY: IS_PED_GETTING_UP (Handle ped) -> bool, read from the game's code; handler checked.
+    unsafe { game.call_by_hash(GETTING_UP.0, &a, 1) }.map(|r| r.bool())
+}

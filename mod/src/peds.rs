@@ -23,7 +23,7 @@ use zrox::{heading_of, DeathState, EntityKind, Game, Gait, Mod, ScriptHandle, Ta
 use crate::preset::{self, Quad};
 
 pub(crate) mod decide;
-use decide::{Choice, Held};
+use decide::{Choice, Held, Kind};
 
 /// What the drone does to people; `[mod]` settings `peds_*` in larp_fpv.toml.
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +134,10 @@ const REQUEST_RAGDOLL: (u64, usize) = (0x54b6_2956_7f80_cd9a, 0x04bd_49e0);
 const IS_RAGDOLL: (u64, usize) = (0xa7e3_a4aa_b81b_1688, 0x04bd_1410);
 /// The fall type "relax" (joaat of the name). The type "script" says yes but nobody falls.
 const RAGDOLL_RELAX: u32 = 0x4349_e22b;
+/// Game reactions: someone knocked over gets angry at least this long after the hit, once up
+/// (ms), or not at all if that takes longer than ANGRY_WAIT_MS.
+const ANGRY_AFTER_MS: u64 = 1000;
+const ANGRY_WAIT_MS: u64 = 15_000;
 /// Line-of-sight probes per tick, for the look.
 const LOOKS_PER_TICK: u32 = 4;
 /// How often libfpv's settings file is checked for another quad.
@@ -174,9 +178,11 @@ struct Person {
     restore_ragdoll: Option<u64>,
     /// The shove that waits for the person to fall, and when the fall was asked for.
     knock: Option<(Vec3, u64)>,
-    /// People extras: the task npc.rs gave instead (never beside `walking`), when it is called
+    /// Ours: the task npc.rs or react.rs gave instead (never beside `walking`), when it is called
     /// off, and what it is.
     held: Option<(Task, u64, Held)>,
+    /// Game reactions: knocked over by the drone with this handle at this time; gets angry once up.
+    angry: Option<(ScriptHandle, u64)>,
 }
 
 struct State {
@@ -196,8 +202,8 @@ struct State {
     /// People hit, stepping away, cowering, with their hands up or running off since npc.rs last
     /// took them (ped addresses).
     incidents: Vec<usize>,
-    /// People extras was on last tick.
-    last_extras: bool,
+    /// People extras and game reactions were on last tick.
+    last_rows: (bool, bool),
 }
 
 struct Slot(UnsafeCell<Option<State>>);
@@ -219,7 +225,7 @@ fn state() -> &'static mut State {
         alarm: None,
         route_probes: 0,
         incidents: Vec::new(),
-        last_extras: false,
+        last_rows: (false, false),
     })
 }
 
@@ -235,7 +241,11 @@ pub(crate) fn take_incidents() -> Vec<usize> {
 
 /// The end of a flight or of the mod: nothing waits for the next flight.
 pub(crate) fn clear_deferred() {
-    state().incidents.clear();
+    let s = state();
+    s.incidents.clear();
+    for person in &mut s.people {
+        person.angry = None;
+    }
 }
 
 /// The end of the mod: our tasks are called off (filming has no end of its own).
@@ -350,20 +360,24 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
         return;
     }
     let now = game.now_ms();
-    // People extras turned Off: its tasks are called off and its incidents dropped.
+    // A row turned Off: its tasks are called off, and its incidents or pending anger dropped.
     let extras = crate::option(crate::bridge::OPT_PEOPLE_EXTRAS) >= 1;
-    if s.last_extras && !extras {
+    let game_row = crate::option(crate::bridge::OPT_PEOPLE_GAME) >= 1;
+    if s.last_rows.0 && !extras || s.last_rows.1 && !game_row {
         let peds = game.peds();
         for person in s.people.iter_mut() {
-            let Some(task) = decide::drop_for_rows(&mut person.held, extras) else { continue };
+            let Some(task) = decide::drop_for_rows(&mut person.held, &mut person.angry, extras, game_row) else { continue };
             let live = peds.iter().any(|p| p.address() == person.address && p.slot() == person.slot && p.handle().ok() == Some(task.ped_handle()));
             if live && task.status(game).is_active() {
                 task.cancel(game);
             }
         }
-        s.incidents.clear();
+        if !extras {
+            s.incidents.clear();
+        }
     }
-    s.last_extras = extras;
+    s.last_rows = (extras, game_row);
+    let reacts = game_row && crate::react::enabled();
     s.route_probes = ROUTE_PROBES_PER_TICK;
     // Read live geometry every tick. Preset names and weights can lag behind a menu change.
     let large = drone.is_some() && crate::bridge::get().ok().and_then(|b| b.props())
@@ -397,6 +411,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
         }
     }
     let quad = s.quad.clone().unwrap_or(Quad { name: "unknown".into(), mass: 0.5 });
+    let form = if reacts { crate::react::form() } else { None };
     let (from, last_velocity) = s.last.unwrap_or((at, velocity));
     s.last = Some((at, velocity));
     // The tick after a hit may already see the drone bounced off: the faster of the two is the
@@ -452,6 +467,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                     restore_ragdoll: None,
                     knock: None,
                     held: None,
+                    angry: None,
                 });
                 s.people.len() - 1
             }
@@ -507,6 +523,9 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                     speed, speed * 3.6, energy, hp, pct, max, before, after, if knock { "yes" } else { "no" }, dstate
                 );
                 drop_held(game, &mut s.people[i], &p);
+                if knock && reacts {
+                    s.people[i].angry = p.handle().ok().map(|h| (h, now));
+                }
                 // Someone hurt raises the alarm: people around get out of the area.
                 if large && hp > 0 && t.escape_witness > 0.0 {
                     s.alarm = Some((pos, now + ALARM_MS));
@@ -522,6 +541,23 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                 }
             }
             continue;
+        }
+        // Knocked over: angry once up (not while the fall is awaited), if still ours to give.
+        if let Some((h, since)) = s.people[i].angry {
+            let person = &s.people[i];
+            match form {
+                Some(f) if p.handle().ok() == Some(h) && person.walking.is_none() && person.held.is_none() => {
+                    if person.knock.is_none() && now >= since + ANGRY_AFTER_MS
+                        && is_ragdoll(game, h) == Some(false) && crate::react::getting_up(game, h) == Some(false)
+                    {
+                        s.people[i].angry = None;
+                        if crate::npc::unfit(game, &p, h).is_none() {
+                            hold(game, s, i, &p, Held::React(Kind::Angry, f), now, at);
+                        }
+                    }
+                }
+                _ => s.people[i].angry = None,
+            }
         }
 
         let dist = (gap + BODY_RADIUS).max(0.0);
@@ -555,24 +591,27 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
         } else {
             (None, false)
         };
+        let fast = passing > 6.0;
         // Asking the game whether the person stands is a call: only when one of ours could start.
-        let free = (way.is_some() && close && walk_due || films && look)
-            && person.walking.is_none() && person.held.is_none() && person.knock.is_none() && person.restore_ragdoll.is_none()
-            && p.handle().ok().and_then(|h| is_ragdoll(game, h)) == Some(false);
+        let free = (way.is_some() && close && walk_due || films && look || form.is_some() && (close && walk_due && fast || look))
+            && person.walking.is_none() && person.held.is_none() && person.angry.is_none() && person.knock.is_none()
+            && person.restore_ragdoll.is_none()
+            && p.handle().ok().is_some_and(|h| is_ragdoll(game, h) == Some(false) && crate::react::getting_up(game, h) == Some(false));
+        let fit = free && form.is_some() && p.handle().ok().is_some_and(|h| crate::npc::unfit(game, &p, h).is_none());
         let case = decide::Case {
-            extras, way, films, escape: why.is_some(), walking: person.walking.is_some(), held: person.held.is_some(),
-            free, close, walk_due, run: large && passing > 6.0, look,
+            extras, game: form, way, films, escape: why.is_some(), walking: person.walking.is_some(), held: person.held.is_some(),
+            angry: person.angry.is_some(), free, fit, close, walk_due, fast, large, look,
         };
         let step_away = |s: &mut State| {
             zrox::log!("larp-fpv: ped {:#x}/{} steps away from the drone ({:.1} m, {:.1} m/s)", e.address(), e.slot(), dist, passing);
-            let gait = if case.run { Gait::Run } else { Gait::Walk };
+            let gait = if case.large && case.fast { Gait::Run } else { Gait::Walk };
             walk_away(game, s, i, &p, pos, at, velocity, gait, now);
         };
         match decide::decide(&case) {
             Choice::Nothing => {}
             Choice::Escape => escape(game, s, i, &p, pos, at, now, why.unwrap_or("")),
             Choice::StepAway { .. } => step_away(s),
-            look @ (Choice::Hold(Held::Film) | Choice::TurnTo) => {
+            look @ (Choice::Hold(Held::Film | Held::React(Kind::Curious, _)) | Choice::TurnTo) => {
                 probes += 1;
                 let blocked = game
                     .raycast(head, at, Hits::MAP | Hits::VEHICLES | Hits::OBJECTS, Some(&*p))
@@ -581,7 +620,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                     .is_some_and(|hit| hit.position.distance(head) < to_drone.length() - 0.3);
                 // Unseen: try again in a moment.
                 s.people[i].next_look = now + if blocked { 1000 } else { t.look_cooldown_ms };
-                if !blocked && !(look == Choice::Hold(Held::Film) && hold(game, s, i, &p, Held::Film, now)) {
+                if !blocked && !matches!(look, Choice::Hold(what) if hold(game, s, i, &p, what, now, at)) {
                     if let Ok(task) = p.turn_to(heading_of(to_drone), Some(2500)) {
                         s.people[i].looking = Some((task, now + 2500));
                         s.looks += 1;
@@ -589,7 +628,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                 }
             }
             Choice::Hold(what) => {
-                if !hold(game, s, i, &p, what, now) {
+                if !hold(game, s, i, &p, what, now, at) {
                     step_away(s);
                 }
             }
@@ -602,11 +641,17 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
     }
 }
 
-/// Starts People extras task `what` (npc.rs) on a free person and holds it until its end, in place
-/// of a step-away (with its cooldowns and incident) or of a look; false if it did not start. An
-/// active look is called off first.
-fn hold(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, what: Held, now: u64) -> bool {
-    let Some((task, until)) = crate::npc::start(game, p, what, now) else { return false };
+/// Starts task `what` (People extras: npc.rs; a game reaction at the drone at `drone`: react.rs)
+/// on a free person and holds it until its end, in place of a step-away (with its cooldowns and
+/// incident), of a look, or after a knock-over; false if it did not start. An active look is
+/// called off first.
+#[allow(clippy::too_many_arguments)]
+fn hold(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, what: Held, now: u64, drone: Vec3) -> bool {
+    let started = match what {
+        Held::React(kind, form) => crate::react::start(game, p, kind, form, drone, now),
+        _ => crate::npc::start(game, p, what, now),
+    };
+    let Some((task, until)) = started else { return false };
     let t = s.tuning;
     let person = &mut s.people[i];
     if let Some((turn, end)) = person.looking.take() {
@@ -614,7 +659,7 @@ fn hold(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, what: Held,
             turn.cancel(game);
         }
     }
-    if what != Held::Film {
+    if matches!(what, Held::Cower | Held::HandsUp | Held::React(Kind::Scared | Kind::Panic, _)) {
         person.next_walk = now + t.walk_cooldown_ms;
         person.next_look = now + t.walk_away_ms + 2000;
         s.incidents.push(person.address);
@@ -771,6 +816,7 @@ fn escape(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, pos: Vec3
     let t = s.tuning;
     let person = &mut s.people[i];
     drop_held(game, person, p);
+    person.angry = None;
     person.escaping = true;
     person.restarts = 0;
     person.buzzes = 0;
@@ -848,9 +894,9 @@ fn tend(game: &Game<'_>, s: &mut State, i: usize, p: &zrox::Ped<'_>, now: u64) {
     }
 }
 
-/// Calls off step-away tasks that are done, ends People extras tasks (time up, over, or filming a
-/// drone gone far: `drone`), lets people fall limp again, gives the shove to people who fell,
-/// forgets people gone.
+/// Calls off step-away tasks that are done, ends our tasks (time up, over, or filming a drone gone
+/// far: `drone`), gives up on anger that waited too long, lets people fall limp again, gives the
+/// shove to people who fell, forgets people gone.
 fn housekeeping(game: &Game<'_>, s: &mut State, now: u64, drone: Option<Vec3>) {
     if s.people.iter().any(|q| q.walking.is_some()) {
         let peds = game.peds();
@@ -882,13 +928,22 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64, drone: Option<Vec3>) {
                 if active && p.handle().ok() == Some(task.ped_handle()) {
                     task.cancel(game);
                 }
+                if let (false, Held::React(_, form)) = (active, what) {
+                    crate::react::ended(form, person.address, until, now);
+                }
                 person.held = None;
                 zrox::log!(
                     "larp-fpv: ped {:#x}/{} {:?} ends ({})",
                     person.address, person.slot, what, if far { "drone far" } else if active { "time up" } else { "task over" }
                 );
+            } else if let Held::React(_, form) = what {
+                crate::react::running(form, until, now);
             }
         }
+    }
+    for person in s.people.iter_mut().filter(|q| q.angry.is_some_and(|(_, since)| now >= since + ANGRY_WAIT_MS)) {
+        person.angry = None;
+        zrox::log!("larp-fpv: ped {:#x}/{} not up within {} ms, no angry reaction", person.address, person.slot, ANGRY_WAIT_MS);
     }
     if s.people.iter().any(|q| q.restore_ragdoll.is_some_and(|at| now >= at) || q.knock.is_some()) {
         let peds = game.peds();
@@ -916,7 +971,7 @@ fn housekeeping(game: &Game<'_>, s: &mut State, now: u64, drone: Option<Vec3>) {
             }
         }
     }
-    s.people.retain(|q| q.walking.is_some() || q.held.is_some() || q.restore_ragdoll.is_some() || q.knock.is_some() || now.saturating_sub(q.seen) < 60_000);
+    s.people.retain(|q| q.walking.is_some() || q.held.is_some() || q.angry.is_some() || q.restore_ragdoll.is_some() || q.knock.is_some() || now.saturating_sub(q.seen) < 60_000);
 }
 
 /// Whether the game's handler for a command is the one this mod was written against.

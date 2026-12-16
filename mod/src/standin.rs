@@ -1,7 +1,8 @@
-//! People react by who they are: while People extras is on (and NPC reactions with it), an invisible,
-//! frozen, invincible ped without collision stands in for the drone, in its own relationship group,
-//! which police, criminals and civilians dislike (People extras On) or hate (On, police), so the game's own AI can
-//! target the drone. It watches armed people near the drone: whether they are in combat with the
+//! People react by who they are: while People extras or game reactions are on (and NPC reactions
+//! with them), an invisible, frozen, invincible ped without collision stands in for the drone, in
+//! its own relationship group, which police, criminals and civilians dislike (People extras On) or
+//! hate (On, police), so the game's own AI can target the drone; with People extras Off it is only
+//! what game reactions aim at (react.rs), and nobody minds it. It watches armed people near the drone: whether they are in combat with the
 //! stand-in, facing it, shooting, with a clear line; a decided hit shoves the drone (fpvhost applies
 //! the kick), unless people_shots is false. Without a private relationship group there is no
 //! stand-in. Home thread only.
@@ -118,6 +119,12 @@ pub fn address() -> Option<usize> {
     unsafe { &*STATE.0.get() }.as_ref().and_then(|s| s.live.as_ref()).map(|l| l.addr)
 }
 
+/// The stand-in's handle: game reactions aim at it.
+pub fn handle() -> Option<ScriptHandle> {
+    // SAFETY: home thread only.
+    unsafe { &*STATE.0.get() }.as_ref().and_then(|s| s.live.as_ref()).map(|l| l.h)
+}
+
 /// Reads people_standin and people_shots from larp_fpv.toml (both default true).
 pub fn configure(module: &mut Mod) {
     let s = state();
@@ -151,10 +158,11 @@ fn two(game: &Game<'_>, i: usize, ped: ScriptHandle, other: ScriptHandle) -> Opt
     call(game, i, &a, 1)
 }
 
-/// Every tick the drone is in the air (npc::tick). `mode`: People extras.
-pub fn tick(game: &Game<'_>, mode: i32, drone: Vec3, vel: Vec3) {
+/// Every tick the drone is in the air (npc::tick). `mode`: People extras; `react`: game reactions
+/// give reaction tasks.
+pub fn tick(game: &Game<'_>, mode: i32, react: bool, drone: Vec3, vel: Vec3) {
     let s = state();
-    if mode < 1 || s.disabled {
+    if mode < 1 && !react || s.disabled {
         remove(game, s);
         return;
     }

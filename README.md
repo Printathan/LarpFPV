@@ -119,11 +119,15 @@ since a gamepad's throttle stick springs back to the middle.
 - **F4 → Fly → People extras** adds to NPC reactions. It starts off and does nothing while NPC
   reactions are off. Some people cower or put their hands up instead of stepping away, and some
   film a slow drone instead of looking at it. Each person always reacts the same way. With
-  **On, police**, three people hit, made to step away, cowering, with their hands up or run off
-  within a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI can
+  **On, police**, three people hit, made to step away, cowering, with their hands up, startled or run
+  off within a minute bring wanted level 1. An invisible stand-in follows the drone so the game's own AI can
   target it: police, criminals and civilians dislike it, or hate it with **On, police**.
   Their shots can hit the drone and shove it. Four hits within 20 s cut the motors until a fresh
   drone: hold F2, or Respawn in F4 when the drone is more than 5 m from its launch point.
+- **F4 → Fly → People: game reactions** adds to NPC reactions. It starts off and does nothing while
+  NPC reactions are off. People react with the game's own reactions: they look at the drone
+  curiously, startle at a fast pass (panic at a 5" or larger) and get angry once back on their feet
+  after a knock-over. People extras come first where both apply.
 - **War mode** (off by default): you fly a 7" war drone, 25% heavier than the Nomade, with a trigger
   on its nose: it explodes when anything touches the front, or when it hits a vehicle or a person.
   Animals don't set it off and are kept safe from the blast. A
@@ -179,6 +183,7 @@ Most options are buttons in F4 > Fly. A few live only in `mods\LarpFPV\larpfpv.i
 | --- | --- | --- |
 | `npc_reactions` | `1` | Saved by Fly. Set to `0` to turn off pedestrian reactions |
 | `people_extras` | `0` | Saved by Fly. `1`: People extras on. `2`: also the police after three people disturbed within a minute |
+| `people_game` | `0` | Saved by Fly. `1`: game reactions on |
 | `radio_only_flying` | `1` | `1`: while a radio is connected, the gamepad never flies the drone (also a button in F4 > Fly). `0`: a gamepad flies when no radio is set up |
 | `battery_drain` | `0` | `1` makes the battery drain, and keeps that across restarts |
 | `moving_surfaces` | `1` | `0`: cars and people still block the drone but no longer push or carry it |
@@ -227,9 +232,10 @@ or larger can make them run. The mod checks prop size as you change presets.
 | `peds_hit_cooldown_ms` | `300` | One person takes at most one hit in this time |
 | `people_cower_hands_up` | `true` | With People extras on, some people cower or put their hands up instead of stepping away. `false`: they step away |
 | `people_film` | `true` | With People extras on, some people film a slow drone 4 m or more away instead of looking at it. `false`: they look |
-| `people_standin` | `true` | With People extras on, an invisible stand-in follows the drone so the game's AI can target it. `false`: no stand-in |
+| `people_standin` | `true` | With People extras or game reactions on, an invisible stand-in follows the drone so the game's AI can target it. `false`: no stand-in |
 | `people_shots` | `true` | With People extras on, shots from people who target the stand-in can hit the drone and shove it. `false`: hits are only logged |
 | `people_shot_down_hits` | `4` | With People extras on, this many hits within 20 s cut the motors until a fresh drone. Needs `people_shots`. `0`: never. At most `16` |
+| `people_react_task` | `true` | With game reactions on, people look, startle and get angry with the game's own reaction task. `false`: they turn and step away |
 
 Impact energy is ½ × drone weight × speed². Story and mission characters are left alone so a hit can't
 break a mission. Each hit is logged to `zrox.log` as `ped hit`.

@@ -881,7 +881,7 @@ static void start_audio(void) {
 enum {
     O_PRESET, O_VIDEO, O_ASPECT, O_OSD, O_TILT, O_FOV, O_RATES, O_THR_EXPO, O_HEAR,
     O_MOTOR_VOL, O_BEEP_VOL, O_WIND_VOL, O_TONE, O_PROPS, O_SIGNAL_LOSS, O_CONFIGURATOR, O_PHYSICS, O_PILOT_GEAR, O_WAR_MODE,
-    O_NPC_REACTIONS, O_PEOPLE_EXTRAS, O_COUNT
+    O_NPC_REACTIONS, O_PEOPLE_EXTRAS, O_PEOPLE_GAME, O_COUNT
 };
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
@@ -913,6 +913,7 @@ static const OptDesc OPTS[O_COUNT] = {
     {L"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
     {L"npc_reactions", "NPC reactions", 2, 1},
     {L"people_extras", "People extras", 3, 0}, /* read by the mod live (npc.rs), only while NPC reactions is on */
+    {L"people_game", "People: game reactions", 2, 0}, /* read by the mod live (react.rs), only while NPC reactions is on */
 };
 
 static int g_opt[O_COUNT];
@@ -1074,6 +1075,7 @@ static void opt_text(int i, char *out, size_t n) {
     case O_PHYSICS: snprintf(out, n, "%s", PHYSICS_NAMES[v]); break;
     case O_PILOT_GEAR:
     case O_NPC_REACTIONS:
+    case O_PEOPLE_GAME:
     case O_WAR_MODE: snprintf(out, n, "%s", v ? "On" : "Off"); break;
     case O_PEOPLE_EXTRAS: snprintf(out, n, "%s", PEOPLE[v]); break;
     default: out[0] = 0;
@@ -2299,7 +2301,7 @@ static int read_lib_setting(const char *key, char *value, size_t size) {
 static int host_option(int i) {
     return !LIBFPV_MENU || i == O_RATES || i == O_VIDEO || i == O_ASPECT || i == O_OSD || i == O_TONE || i == O_PROPS ||
            i == O_SIGNAL_LOSS || i == O_CONFIGURATOR || i == O_PHYSICS || i == O_PILOT_GEAR || i == O_WAR_MODE ||
-           i == O_NPC_REACTIONS || i == O_PEOPLE_EXTRAS;
+           i == O_NPC_REACTIONS || i == O_PEOPLE_EXTRAS || i == O_PEOPLE_GAME;
 }
 
 /* A plane on a thing moving 10 m/s along x, probed 50 ms ago: its disc and pose must be 0.5 m on.

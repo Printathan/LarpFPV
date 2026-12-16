@@ -96,9 +96,9 @@ people_cower_hands_up = true
 # false: they look.
 people_film = true
 
-# With People extras on, an invisible stand-in follows the drone so the game's own AI can target
-# it: police, criminals and civilians dislike it ("On") or hate it ("On, police"). false: no
-# stand-in.
+# With People extras or game reactions on, an invisible stand-in follows the drone so the game's
+# own AI can target it. With People extras, police, criminals and civilians dislike it ("On") or
+# hate it ("On, police"). false: no stand-in.
 people_standin = true
 
 # With People extras on, a shot from someone who targets the stand-in can hit the drone and shove
@@ -109,6 +109,12 @@ people_shots = true
 # Respawn in F4 more than 5 m from the launch point). Needs people_shots. 0: never. At most 16.
 # Read by fpvhost.
 people_shot_down_hits = 4
+
+# --- Game reactions (F4 > Fly > People: game reactions, off by default) --------------------
+# With game reactions on, people look at the drone, startle at a fast pass and get angry once back
+# on their feet after a knock-over, with the game's own reaction task. It aims at where the drone
+# was, or at the stand-in. false: they turn and step away as with NPC reactions alone.
+people_react_task = true
 
 # --- War mode (F4 > War mode, off by default) ----------------------------------------------
 # In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
