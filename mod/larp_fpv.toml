@@ -126,6 +126,11 @@ people_speech = false
 # The game takes the flinch, but no change was measured in testing. false: no flinch.
 people_flinch = false
 
+# Experimental. With game reactions on, a knock-over is the game's trip fall instead of the limp
+# fall. The person goes limp, but in the one test they fell through the ground. false: they go
+# limp.
+people_trip_fall = false
+
 # --- War mode (F4 > War mode, off by default) ----------------------------------------------
 # In war mode the drone is the war drone (a 7" 25% heavier than libfpv's Nomade) and it explodes
 # when anything touches the trigger on its front (a half disc in the drone's plane reaching 35 cm

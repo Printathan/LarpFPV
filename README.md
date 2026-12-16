@@ -240,6 +240,7 @@ or larger can make them run. The mod checks prop size as you change presets.
 | `people_react_task` | `true` | With game reactions on, people look, startle and get angry with the game's own reaction task. `false`: they turn and step away |
 | `people_speech` | `false` | Experimental. With game reactions on, people who startle, get angry or are bumped say something, trying each line until one plays. The game takes the lines, but none was heard in testing. `false`: silent |
 | `people_flinch` | `false` | Experimental. With game reactions on, people the drone misses by a hair at speed flinch away from it. Needs the stand-in: `people_standin`, and People extras on or `people_react_task = true`. The game takes the flinch, but no change was measured in testing. `false`: no flinch |
+| `people_trip_fall` | `false` | Experimental. With game reactions on, a knock-over is the game's trip fall instead of the limp fall. The person goes limp, but in the one test they fell through the ground. `false`: they go limp |
 
 Impact energy is ½ × drone weight × speed². Story and mission characters are left alone so a hit can't
 break a mission. Each hit is logged to `zrox.log` as `ped hit`.

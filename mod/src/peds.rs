@@ -75,6 +75,8 @@ pub struct Tuning {
     pub ragdoll_push: f32,
     /// `peds_hit_cooldown_ms`: one person takes at most one hit in this time.
     pub hit_cooldown_ms: u64,
+    /// `people_trip_fall`: with game reactions on, a knock-over is the game's trip fall, not "relax".
+    pub trip_fall: bool,
 }
 
 impl Tuning {
@@ -101,6 +103,7 @@ impl Tuning {
         ragdoll_min_energy: 40.0,
         ragdoll_push: 40.0,
         hit_cooldown_ms: 300,
+        trip_fall: false,
     };
 
     /// Percent of a person's health one hit of `energy` joules takes (0 below `min_energy`).
@@ -133,8 +136,12 @@ const KNOCK_WAIT_MS: u64 = 2000;
 /// hash and where its handler sits in the game. Called only if the game's handler is that one.
 const REQUEST_RAGDOLL: (u64, usize) = (0x54b6_2956_7f80_cd9a, 0x04bd_49e0);
 const IS_RAGDOLL: (u64, usize) = (0xa7e3_a4aa_b81b_1688, 0x04bd_1410);
-/// The fall type "relax" (joaat of the name). The type "script" says yes but nobody falls.
+/// The fall type "relax" (joaat of the name). The type "script" with no mode at +0xC says yes but
+/// nobody falls; the game's scripts pass the mode "trip_default" there for a trip. Experimental:
+/// with that mode the person goes limp, but in the one test they fell through the ground.
 const RAGDOLL_RELAX: u32 = 0x4349_e22b;
+const RAGDOLL_SCRIPT: u32 = 0xe7a8_cdf1;
+const RAGDOLL_TRIP: u32 = 0xaef7_95db;
 /// Game reactions: someone knocked over gets angry at least this long after the hit, once up
 /// (ms), or not at all if that takes longer than ANGRY_WAIT_MS.
 const ANGRY_AFTER_MS: u64 = 1000;
@@ -315,6 +322,7 @@ pub fn configure(module: &mut Mod) {
     f(module, "peds_ragdoll_min_energy", &mut t.ragdoll_min_energy);
     f(module, "peds_ragdoll_push", &mut t.ragdoll_push);
     ms(module, "peds_hit_cooldown_ms", &mut t.hit_cooldown_ms);
+    t.trip_fall = module.setting_bool("people_trip_fall").unwrap_or(false);
     t.max_damage_pct = t.max_damage_pct.min(100.0);
     zrox::log!(
         "larp-fpv: pedestrians escape: from {:.1} m/s passes, the {}th pass in {} ms, {:.0} m around someone hurt; run {:.0} m or {} ms",
@@ -526,7 +534,7 @@ pub fn update(game: &Game<'_>, drone: Option<(Vec3, Vec3)>, reactions: Option<bo
                     if p.can_ragdoll() == Ok(false) {
                         let _ = p.set_can_ragdoll(true);
                     }
-                    if p.handle().ok().and_then(|h| request_ragdoll(game, h)) == Some(true) {
+                    if p.handle().ok().and_then(|h| request_ragdoll(game, h, t.trip_fall && game_row)) == Some(true) {
                         s.people[i].knock = Some((dir * strength, now));
                     } else {
                         // The game said no, or has no such command: the shove alone.
@@ -1071,17 +1079,18 @@ pub(crate) fn checked(game: &Game<'_>, (hash, at): (u64, usize)) -> bool {
     game.command_handler(hash) == Some(zrox::hooks::game_base() + at)
 }
 
-/// Asks the game to make the person fall limp ("relax", for KNOCK_MS); None if the command is
-/// not the expected one.
-fn request_ragdoll(game: &Game<'_>, h: ScriptHandle) -> Option<bool> {
+/// Asks the game to make the person fall limp ("relax", or the trip fall, for KNOCK_MS); None if
+/// the command is not the expected one.
+fn request_ragdoll(game: &Game<'_>, h: ScriptHandle, trip: bool) -> Option<bool> {
     if !checked(game, REQUEST_RAGDOLL) {
         return None;
     }
-    // +0 type, +4 min ms, +8 max ms; other types read up to +0x80.
+    // +0 type, +4 min ms, +8 max ms, +0xC the "script" type's mode; other types read up to +0x80.
     #[repr(C, align(16))]
     struct Params([u32; 64]);
     let mut params = Params([0; 64]);
-    params.0[..3].copy_from_slice(&[RAGDOLL_RELAX, KNOCK_MS.0, KNOCK_MS.1]);
+    let words = if trip { [RAGDOLL_SCRIPT, KNOCK_MS.0, KNOCK_MS.1, RAGDOLL_TRIP] } else { [RAGDOLL_RELAX, KNOCK_MS.0, KNOCK_MS.1, 0] };
+    params.0[..4].copy_from_slice(&words);
     let mut a = Args::new();
     a.handle(h).ptr(&params);
     // SAFETY: (Handle ped, params*) -> bool, as the handler reads it.
