@@ -19,7 +19,7 @@ typedef struct {
     float origin[3], velocity[3], rotation[4], angular[3];
 } WorldPlane;
 
-/* The start of fpvhost.c's FpvBridge, plus the profile at the end (bridge version 14). */
+/* The start of fpvhost.c's FpvBridge through the profile (bridge version 15). */
 typedef struct {
     uint32_t magic, version;
     volatile LONG request, done;
@@ -63,7 +63,7 @@ _Static_assert(offsetof(Bridge, opt_texts) == 4904, "bridge layout");
 _Static_assert(offsetof(Bridge, data_dir) == 8080, "bridge layout");
 
 enum {
-    MAGIC = 0x56504C46, VERSION = 14,
+    MAGIC = 0x56504C46, VERSION = 15,
     CMD_SPAWN = 1, CMD_DESPAWN = 2,
     STATE_READY = 1, STATE_FLYING = 2,
     O_RATES_INDEX = 6, O_NPC_REACTIONS_INDEX = 19

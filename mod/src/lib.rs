@@ -136,6 +136,8 @@ struct Flight {
     settle: Settle,
     /// Where the drone was at the last call, and when, to notice a jump home.
     seen: Option<(Vec3, u64)>,
+    /// Last uninterrupted armed FPV tick, for the velocity at the last rendered pose.
+    last_fpv: Option<(u64, Vec3)>,
     /// Map contact measured at launch or respawn, discarded on departure.
     launch_floor: Option<bridge::Plane>,
     /// pilot_gear was On at take-off or flying on: the character wears the gear while flying.
@@ -470,6 +472,7 @@ fn new_flight(game: &Game<'_>, camera: Camera, start: Vec3, home: Vec3, model: O
         home,
         settle: Settle::start(now),
         seen: None,
+        last_fpv: None,
         launch_floor: None,
         gear: option(bridge::OPT_PILOT_GEAR) == 1,
         kind: Airframe::Stock,
@@ -505,7 +508,7 @@ fn fly_on(game: &Game<'_>) -> Result<()> {
     let own = model.as_ref().map_or(0, |m| m.address());
     let ignore = player.as_ref().map(|p| p.entity());
     let (planes, water) = world::surroundings(game, drone, Vec3::ZERO, ignore.as_ref(), own, None);
-    b.publish_world(&planes, water);
+    b.publish_world(&planes, water, None);
     if planes.is_empty() {
         // Held until surfaces show up around it (see keep_flying).
         b.set_game_running(false);
@@ -544,7 +547,7 @@ fn take_off(game: &Game<'_>) -> Result<()> {
     let centre = spawn + Vec3::UP * 0.1;
     let (mut planes, water) = world::surroundings(game, centre, Vec3::ZERO, Some(&player.entity()), 0, None);
     takeoff::support(&mut launch_floor, [centre.x, centre.y, centre.z], &mut planes);
-    b.publish_world(&planes, water);
+    b.publish_world(&planes, water, None);
     zrox::log!("larp-fpv: {} surfaces around the take-off point, water {:?}", planes.len(), water);
     b.set_game_running(false);
     b.spawn(spawn, yaw, ground);
@@ -756,7 +759,35 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     if takeoff::support(&mut f.launch_floor, at, &mut planes) && f.probes == 0 {
         zrox::log!("larp-fpv: retaining measured take-off surface during streaming");
     }
-    b.publish_world(&planes, water);
+    // The camera visible to the script is from the preceding draw. Traffic advances
+    // from that draw to the next by the frame duration available on THIS tick.
+    // A fresh flight, pause, view switch or large gap gets a clean first frame.
+    let step = if fpv_view && f.los.is_none() && !paused && !jumped && idle
+        && f.settle == Settle::Flying && b.state() == bridge::STATE_FLYING
+        && b.armed() && !b.overlay_open()
+    {
+        let seconds = zrox::commands::frame_time(game);
+        f.last_fpv.replace((now, b.velocity())).and_then(|(then, v)| {
+            let gap = now.saturating_sub(then) as f32 * 0.001;
+            if !(0.005..0.080).contains(&seconds) || gap < seconds * 0.4 || gap > seconds * 1.7 {
+                return None;
+            }
+            let last = game.rendered_camera();
+            let p = last.position;
+            let axis = look_direction(last.rotation);
+            Some(bridge::CameraStep {
+                last_lens: [p.x, p.y, p.z],
+                velocity: [v.x, v.y, v.z],
+                forward: [axis.x, axis.y, axis.z],
+                fov: last.fov,
+                seconds,
+            })
+        })
+    } else {
+        f.last_fpv = None;
+        None
+    };
+    b.publish_world(&planes, water, step);
     if let Some(m) = f.model.as_mut() {
         m.calibrate(drone, model::rows(rotation)[2], b.idle() && !b.armed() && b.velocity().length() < 0.04, &planes);
     }
@@ -845,7 +876,7 @@ fn keep_parked(game: &Game<'_>, probe_kind: Airframe) {
     let (planes, water) = world::surroundings(game, drone, velocity, ignore.as_ref(), own, sweep);
     // None found: the world there may not be loaded (parked far away); keep the last set.
     if !planes.is_empty() {
-        b.publish_world(&planes, water);
+        b.publish_world(&planes, water, None);
     }
 }
 

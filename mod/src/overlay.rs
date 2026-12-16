@@ -47,7 +47,9 @@ struct State {
     simple: Option<(String, String, String)>,
     grid: Option<(i32, usize)>,
     digital: Option<(bool, bool)>,
-    props: Option<String>,
+    props: Option<PropGeometry>,
+    next_props_log: u64,
+    props_failed: bool,
     rpm: Option<[i32; 4]>,
     video: i32,
     signal: i32,
@@ -68,6 +70,8 @@ static STATE: Slot = Slot(UnsafeCell::new(State {
     grid: None,
     digital: None,
     props: None,
+    next_props_log: 0,
+    props_failed: false,
     rpm: None,
     video: -2,
     signal: -2,
@@ -105,6 +109,8 @@ fn forget(s: &mut State) {
     s.grid = None;
     s.digital = None;
     s.props = None;
+    s.next_props_log = 0;
+    s.props_failed = false;
     s.rpm = None;
     s.video = -2;
     s.signal = -2;
@@ -114,7 +120,8 @@ fn forget(s: &mut State) {
 pub fn update(game: &Game<'_>, f: Frame<'_>) {
     let s = state();
     let Some(movie) = s.movie.as_mut() else { return };
-    let notice = game.now_ms() < s.notice_until;
+    let now = game.now_ms();
+    let notice = now < s.notice_until;
     let visible = notice || f.simple.is_some() || f.grid.is_some() || f.props.is_some() || f.video.is_some() || f.menu.is_some();
     if !visible {
         if s.shown {
@@ -196,10 +203,16 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
 
     // Props: where they are (rarely changes: the frame is rigid), and each one's rpm, which the
     // movie turns into spinning blades by itself every frame.
-    let geometry = f.props.map(|(p, kind)| props_text(p, kind));
-    if geometry != s.props {
-        let r = movie.call(game, "root.fpv_props", &[MovieArg::Bool(geometry.is_some()), MovieArg::Str(geometry.as_deref().unwrap_or(""))]);
-        zrox::log!("larp-fpv: props sent ({}): {r:?}", geometry.as_deref().unwrap_or("off"));
+    let geometry = f.props.map(|(p, kind)| PropGeometry::new(p, kind));
+    if !same_geometry(s.props.as_ref(), geometry.as_ref()) {
+        let text = geometry.as_ref().map(props_text);
+        let r = movie.call(game, "root.fpv_props", &[MovieArg::Bool(text.is_some()), MovieArg::Str(text.as_deref().unwrap_or(""))]);
+        // Logging flushes a file on the game thread. Always report the first error and recovery.
+        if now >= s.next_props_log || r.is_err() != s.props_failed {
+            zrox::log!("larp-fpv: props sent ({}): {r:?}", text.as_deref().unwrap_or("off"));
+            s.next_props_log = now.saturating_add(5000);
+        }
+        s.props_failed = r.is_err();
         if r.is_ok() {
             s.props = geometry;
             s.rpm = None;
@@ -263,10 +276,43 @@ pub fn update(game: &Game<'_>, f: Frame<'_>) {
     }
 }
 
+// Compare the geometry as the movie sees it, including the preset-specific guard adjustment.
+// The original sample still supplies RPM, physics and the game camera.
+struct PropGeometry {
+    p: Props,
+    kind: Airframe,
+    guards: Option<[f32; 4]>,
+}
+
+impl PropGeometry {
+    fn new(mut p: Props, kind: Airframe) -> Self {
+        let guards = kind.fpv_guards(&mut p);
+        Self { p, kind, guards }
+    }
+}
+
+fn same_geometry(sent: Option<&PropGeometry>, next: Option<&PropGeometry>) -> bool {
+    let (Some(a), Some(b)) = (sent, next) else {
+        return sent.is_none() && next.is_none();
+    };
+    if a.kind != b.kind || a.guards != b.guards {
+        return false;
+    }
+    // World-space subtraction in f32 makes a rigid frame fluctuate by about 0.1 mm.
+    // Compare with the last successful send so real changes accumulate. Skip the RPM slots.
+    let (a, b) = (&a.p, &b.p);
+    let close = |x: f32, y: f32| (x - y).abs() <= 0.000_101;
+    a.tan == b.tan && a.radius == b.radius && a.blades == b.blades
+        && a.ducted == b.ducted && a.broken == b.broken
+        && (0..9).all(|i| (a.axes[i] - b.axes[i]).abs() <= 0.000_01)
+        && (0..3).all(|i| close(a.center[i], b.center[i]))
+        && (0..16).all(|i| i % 4 == 3 || close(a.hubs[i], b.hubs[i]))
+}
+
 /// The props' geometry for the movie: tan, radius, blades, ducted, broken bits, then the drone's
 /// right, forward and up axes, centre, hubs and an optional native guard section.
-fn props_text(mut p: Props, kind: Airframe) -> String {
-    let guards = kind.fpv_guards(&mut p);
+fn props_text(geometry: &PropGeometry) -> String {
+    let p = &geometry.p;
     let mut t = format!("{:.5},{:.4},{},{},{}", p.tan, p.radius, p.blades, p.ducted as i32, p.broken);
     for v in p.axes {
         let _ = write!(t, ",{v:.4}");
@@ -279,7 +325,7 @@ fn props_text(mut p: Props, kind: Airframe) -> String {
             let _ = write!(t, ",{:.4}", p.hubs[m * 4 + k]);
         }
     }
-    if let Some(section) = guards {
+    if let Some(section) = geometry.guards {
         for v in section {
             let _ = write!(t, ",{v:.5}");
         }

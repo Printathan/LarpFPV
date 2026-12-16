@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use zrox::{Error, Result, Vec3};
 
 const MAGIC: u32 = 0x5650_4C46;
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 pub const MAX_SIGNAL_LINES: usize = 320;
 pub const SIGNAL_BYTES: usize = 5;
 pub const MAX_OPTIONS: usize = 20;
@@ -47,6 +47,17 @@ pub const STATE_READY: i32 = 1;
 pub const STATE_FLYING: i32 = 2;
 /// The drone is parked: disarmed and silent, it falls and comes to rest, and waits for `resume`.
 pub const STATE_PARKED: i32 = 3;
+
+/// Published with the world probes. Zero duration leaves the live camera alone.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CameraStep {
+    pub last_lens: [f32; 3],
+    pub velocity: [f32; 3],
+    pub forward: [f32; 3],
+    pub fov: f32,
+    pub seconds: f32,
+}
 
 #[repr(C)]
 pub struct Bridge {
@@ -123,6 +134,7 @@ pub struct Bridge {
     wind_valid: u32,
     /// NUL-terminated UTF-8 profile directory, immutable after host startup.
     data_dir: [u8; 260 * 3],
+    camera_step: CameraStep,
 }
 
 /// The drone's own props as the onboard camera sees them. Camera space: x right, y up,
@@ -211,7 +223,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Bridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164);
     assert!(core::mem::offset_of!(Bridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168);
     assert!(core::mem::offset_of!(Bridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184);
-    assert!(core::mem::size_of::<Bridge>() == 8864);
+    assert!(core::mem::size_of::<CameraStep>() == 44);
+    assert!(core::mem::offset_of!(Bridge, camera_step) == 8860);
+    assert!(core::mem::size_of::<Bridge>() == 8904);
 };
 
 static mut BRIDGE: usize = 0;
@@ -355,7 +369,7 @@ impl Bridge {
 
     /// Publishes the surfaces around the drone. The host copies a set only when `world_seq` is
     /// even and unchanged across its copy.
-    pub fn publish_world(&self, planes: &[Plane], water: Option<f32>) {
+    pub fn publish_world(&self, planes: &[Plane], water: Option<f32>, step: Option<CameraStep>) {
         let p = self.raw();
         let n = planes.len().min(MAX_PLANES);
         self.world_seq.fetch_add(1, Ordering::SeqCst);
@@ -372,6 +386,7 @@ impl Bridge {
             let probed = crate::world::probed_us();
             let stamp = if probed != 0 && probed <= now && now - probed < 100_000 { probed } else { now };
             write_volatile(addr_of_mut!((*p).world_us), stamp);
+            write_volatile(addr_of_mut!((*p).camera_step), step.unwrap_or_default());
             write_volatile(addr_of_mut!((*p).water), water.unwrap_or(0.0));
             write_volatile(addr_of_mut!((*p).has_water), water.is_some() as u32);
         }

@@ -28,7 +28,7 @@
 #include "analog.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
-#define BRIDGE_VERSION 14u
+#define BRIDGE_VERSION 15u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
 #define FPVHOST_VERSION "0.12.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
@@ -51,6 +51,13 @@ typedef struct WorldPlane {
     float rotation[4]; /* with object: its rotation, quaternion x, y, z, w (identity when unknown) */
     float angular[3];  /* with object: how fast it turns, rad/s, game world axes (0 when unknown) */
 } WorldPlane;
+
+/* Published under world_seq. The position belongs to the last draw and seconds
+ * is the game interval from that draw to the one about to be rendered. */
+typedef struct CameraStep {
+    float last_lens[3], velocity[3], forward[3];
+    float fov, seconds;
+} CameraStep;
 
 enum { CMD_NONE = 0, CMD_SPAWN = 1, CMD_DESPAWN = 2, CMD_FLIP = 3, CMD_PARK = 4, CMD_RESUME = 5 };
 /* PARKED: the drone is disarmed on idle sticks, silent and with no camera, and falls to rest
@@ -145,6 +152,7 @@ typedef struct FpvBridge {
     /* UTF-8 directory passed to libfpv. Set once before publishing the bridge.
      * The game-side preset check must follow local_profile and the shared-path fallback. */
     char data_dir[MAX_PATH * 3];
+    CameraStep camera_step;
 } FpvBridge;
 
 _Static_assert(sizeof(WorldPlane) == 84, "bridge layout");
@@ -173,7 +181,9 @@ _Static_assert(offsetof(FpvBridge, rotation) == 6296 + MAX_SIGNAL_LINES * SIGNAL
 _Static_assert(offsetof(FpvBridge, view) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 164, "bridge layout");
 _Static_assert(offsetof(FpvBridge, wind) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 168, "bridge layout");
 _Static_assert(offsetof(FpvBridge, data_dir) == 6296 + MAX_SIGNAL_LINES * SIGNAL_BYTES + 184, "bridge layout");
-_Static_assert(sizeof(FpvBridge) == 8864, "bridge layout");
+_Static_assert(sizeof(CameraStep) == 44, "camera step layout");
+_Static_assert(offsetof(FpvBridge, camera_step) == 8860, "bridge layout");
+_Static_assert(sizeof(FpvBridge) == 8904, "bridge layout");
 
 /* Script camera object fields (game build 1.0.2.1, from SET_CAM_COORD / SET_CAM_ROT /
  * SET_CAM_FOV): a 3x4 matrix of 16-byte rows. */
@@ -241,6 +251,7 @@ static void on_libfpv_log(void *user, fpv_log_level level, const char *message) 
 static WorldPlane g_base[MAX_PLANES];
 static uint32_t g_base_count;
 static uint64_t g_world_us;
+static CameraStep g_camera_step;
 static WorldPlane g_planes[MAX_PLANES];
 static uint32_t g_plane_count;
 static int g_have_world;   /* the mod has published at least one set since the spawn */
@@ -414,6 +425,7 @@ static void read_world(void) {
     float water = g_bridge.water;
     int has_water = g_bridge.has_water != 0;
     uint64_t world_us = g_bridge.world_us;
+    CameraStep step = g_bridge.camera_step;
     MemoryBarrier();
     if (g_bridge.world_seq != s1 || s1 == 0) return;
     static LONG last;
@@ -429,6 +441,7 @@ static void read_world(void) {
     memcpy(g_base, copy, n * sizeof(WorldPlane));
     g_base_count = n;
     g_world_us = world_us;
+    g_camera_step = step;
     g_water = water;
     g_has_water = has_water;
     g_have_world = 1;
@@ -638,6 +651,8 @@ static void store_position(uintptr_t cam, const float pos[3]) {
 static int finite3(const float v[3]) {
     return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]);
 }
+
+#include "camera_step.h"
 
 /* The game's wind, as the mod reads it (its mean over a few seconds): libfpv flies the drone in
  * it and adds the gusts, the stronger wind higher up and the lee of what the probes found. The
@@ -2676,7 +2691,8 @@ static DWORD WINAPI host_thread(void *arg) {
             static const float idle[1] = {0.0f};
             if (g_parked) fpv_input_set_channels(idle, 0);
             read_world();
-            advance_world((double)now.QuadPart * 1e6 / (double)freq.QuadPart);
+            double tick_us = (double)now.QuadPart * 1e6 / (double)freq.QuadPart;
+            advance_world(tick_us);
             if (LIBFPV_MENU) {
                 /* The mod's view: libfpv's "Hear the drone from: Auto" hears the drone onboard on
                  * the drone's camera and from the pilot on the game's own camera (F1). */
@@ -2700,8 +2716,12 @@ static DWORD WINAPI host_thread(void *arg) {
                  * back (turtled) it moved the lens down toward the props and the motors came into
                  * view. The frame is rigid, so the props stay where they are in the picture. */
                 fpv_camera on_frame = frame.camera;
-                clear_camera(frame.camera.position);
-                write_camera(&frame.camera);
+                /* Only the displayed lens moves. The rigid prop projection, OSD,
+                 * radio, collision and vehicle probes keep the live pose. */
+                fpv_camera display = on_frame;
+                adjust_display_lens(&display, &frame, tick_us);
+                clear_camera(display.position);
+                write_camera(&display);
                 publish_osd(&frame);
                 int gpu_signal = analog_publish && send_analog(&frame);
                 publish_signal(&frame, gpu_signal);

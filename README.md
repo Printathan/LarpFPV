@@ -291,6 +291,8 @@ comment in `env.ps1`).
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
    For the rate import tests, build `gcc -O2 -o build\fpvhost\rates-test.exe fpvhost\rates_test.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc`
    and run it beside the DLLs. Both tests create private profiles in their working directory.
+   Build `fpvhost/camera_step_test.c` with the same flags as the rates test to check the FPV
+   camera at different frame rates, near obstacles and through interruptions.
 5. Run `tools\package.ps1 -Version 0.12.0` to build the release zip.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
