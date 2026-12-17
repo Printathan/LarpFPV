@@ -1,4 +1,4 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-boxer-v3";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-chupito-v1";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
@@ -6,7 +6,8 @@ pub fn checksum(bytes: &[u8]) -> u32 {
 }
 pub const BOXER_INDEX: usize = 12;
 pub const VISOR_INDEX: usize = BOXER_INDEX + 1;
-pub const FILES: [(&str, u64, u32, usize, u32); 15] = [
+pub const CHUPITO_INDEX: usize = VISOR_INDEX + 1;
+pub const FILES: [(&str, u64, u32, usize, u32); 18] = [
     (
         "lfpv5_frame.zdr",
         0x588dc89e607718f0,
@@ -106,10 +107,31 @@ pub const FILES: [(&str, u64, u32, usize, u32); 15] = [
         0xe2b40d26,
     ),
     (
+        "lfpv_chupito.zdr",
+        0x9a3fa0103588de43,
+        0xa6491b06,
+        227936,
+        0x1e4adc8a,
+    ),
+    (
+        "lfpv_pusher.zdr",
+        0x86bde11d5b4bba01,
+        0x21b7b8e6,
+        96864,
+        0x6c4f792d,
+    ),
+    (
+        "lfpv_chupito_static.zdr",
+        0xd844e4b2c46f4ee4,
+        0xbb62fc7f,
+        293472,
+        0x3e3ee73f,
+    ),
+    (
         "lfpv_quads.ztyp",
         0x8160fd9bd1e3a7ef,
         0xf9e606c4,
         851984,
-        0xe12520a8,
+        0x28f83598,
     ),
 ];

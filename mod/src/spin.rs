@@ -21,7 +21,7 @@ impl Part {
             && unsafe { engine::model_of(self.obj) == self.hash }
     }
     fn create(kind: Airframe, idx: usize, recorded: bool, at: Vec3) -> Option<Self> {
-        let hash = crate::spin_files::FILES[kind.base()? + [0, 1, 2, 2, 1][idx]].1;
+        let hash = crate::spin_files::FILES[kind.meshes()?.start + [0, 1, 2, 2, 1][idx]].1;
         let obj = engine::create_object(hash, at, 0.0);
         if obj == 0 {
             crate::native_quad::report_refusal("rotor assembly", hash, true, obj);
@@ -99,6 +99,8 @@ fn phase_step(rpm: f32, dt: f32) -> f32 {
     (shown * dt * (core::f32::consts::TAU / 60.0)).min(0.94) * rpm.signum()
 }
 fn motors(p: &crate::bridge::Props) -> Option<[usize; 4]> {
+    // Chupito publishes the single centreline motor in slot zero.
+    if p.chupito() { return p.hubs[3].is_finite().then_some([0; 4]); }
     let mut map = [4; 4];
     for i in 0..4 {
         let [x, y, _] = p.motor_offset(i);
@@ -114,10 +116,24 @@ fn motors(p: &crate::bridge::Props) -> Option<[usize; 4]> {
     Some(map)
 }
 fn hub(kind: Airframe, rows: [Vec3; 3], k: usize) -> Vec3 {
+    if kind == Airframe::Chupito {
+        // Match HUB in tools/chupito/chupito.py in metres about the CG.
+        return rows[2] * 0.014 - rows[1] * 0.225;
+    }
     let (h, z) = kind.hub();
     rows[0] * if k % 2 == 0 { -h } else { h }
         + rows[1] * if k < 2 { h } else { -h }
         + rows[2] * z
+}
+
+fn rotor_basis(kind: Airframe, rows: [Vec3; 3], s: f32, c: f32) -> [Vec3; 3] {
+    // The pusher's disc spans right and up. Its shaft faces aft.
+    let [u, v, axis] = if kind == Airframe::Chupito {
+        [rows[0], rows[2], rows[1] * -1.0]
+    } else {
+        rows
+    };
+    [u * c + v * s, v * c - u * s, axis]
 }
 impl Spin {
     // Keep the five streamed objects together across the F2 camera handoff.
@@ -171,6 +187,7 @@ impl Spin {
         draw: bool,
     ) -> bool {
         let now = game.now_ms();
+        let count = if kind == Airframe::Chupito { 2 } else { 5 };
         if self.parked {
             // A temporary gap in geometry or camera ownership can span several ticks.
             if !draw || paused { return false; }
@@ -208,7 +225,7 @@ impl Spin {
             if !crate::native_quad::spin_ready(kind, report) {
                 return false;
             }
-            for i in 0..5 {
+            for i in 0..count {
                 self.parts[i] = Part::create(
                     kind,
                     i,
@@ -232,9 +249,9 @@ impl Spin {
         let mut actual = Vec3::ZERO;
         let mut drift = 0.0f32;
         if self.shown {
-            for i in 0..5 {
+            for i in 0..count {
                 let Some(part) = self.parts[i].as_ref().filter(|o| o.valid()) else {
-                    zrox::log!("native spin: lost part {i}, using complete quad");
+                    zrox::log!("native spin: lost part {i}, using complete model");
                     self.clear(now);
                     return false;
                 };
@@ -255,12 +272,13 @@ impl Spin {
             self.clear(now);
             return false;
         }
-        if self.last_broken != p.broken {
-            self.last_broken = p.broken;
-            zrox::log!("native spin: libfpv broken prop mask {:#x}", p.broken);
+        let damaged = p.broken & 0xf;
+        if self.last_broken != damaged {
+            self.last_broken = damaged;
+            zrox::log!("native spin: broken prop mask {damaged:#x}");
         }
         let mut ready = true;
-        for i in 0..5 {
+        for i in 0..count {
             let Some(part) = self.parts[i].as_mut().filter(|o| o.valid()) else {
                 self.clear(now);
                 return false;
@@ -273,8 +291,7 @@ impl Spin {
                 let a = &mut self.angle[k];
                 *a = libm::fmodf(*a + phase_step(rpm, dt * self.replay_rate.unwrap_or(1.0)), core::f32::consts::TAU);
                 let (s, c) = libm::sincosf(*a + if k >= 2 { core::f32::consts::PI } else { 0.0 });
-                basis[0] = rows[0] * c + rows[1] * s;
-                basis[1] = rows[1] * c - rows[0] * s;
+                basis = rotor_basis(kind, rows, s, c);
                 self.offsets[k] = hub(kind, rows, k);
                 at = origin + self.offsets[k];
             }
@@ -292,7 +309,7 @@ impl Spin {
                 };
                 if !err.is_finite() || err > 0.008 {
                     zrox::log!(
-                        "native spin: part {i} placement error {:.1} mm, using complete quad",
+                        "native spin: part {i} placement error {:.1} mm, using complete model",
                         err * 1000.0
                     );
                     self.clear(now);
@@ -310,8 +327,8 @@ impl Spin {
             self.clear(now);
             return false;
         }
-        for i in 0..5 {
-            let show = draw && ready && (i == 0 || p.broken & (1 << map[i - 1]) == 0);
+        for i in 0..count {
+            let show = draw && ready && (i == 0 || damaged & (1 << map[i - 1]) == 0);
             let Some(part) = self.parts[i].as_mut() else {
                 return false;
             };
@@ -320,7 +337,9 @@ impl Spin {
                 return false;
             }
         }
-        if draw && ready && (!self.shown || report) {
+        if draw && ready && (!self.shown || report) && kind == Airframe::Chupito {
+            zrox::log!("native spin: Chupito visible, pusher rpm {:.0}", p.hubs[3]);
+        } else if draw && ready && (!self.shown || report) {
             zrox::log!(
                 "native spin: visible, FL/FR/RL/RR rpm {:.0} {:.0} {:.0} {:.0}",
                 p.hubs[4 * map[0] + 3],

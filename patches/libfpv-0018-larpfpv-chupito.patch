@@ -1,0 +1,1070 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -560,6 +560,7 @@
+     /* The frame comes from a flight recording (a replay: F8 > Replay,
+      * fpv_replay_play, fpv_replay_sample), not from the simulation. See
+      * docs/INTEGRATION.md#replays. */
++    FPV_DRONE_CHUPITO = 1u << 14, /* single pusher, INAV */
+     FPV_DRONE_REPLAY = 1u << 13
+ #if defined(LIBFPV_KAMIKAZE)
+     ,
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "config/bf_config.h"
+ #include "lib.h"
++#include "chupito.h"
+ #include "nlohmann/json.hpp"
+ #include "util/embedded.h"
+ #include "util/fs.h"
+@@ -27,6 +28,33 @@
+ namespace fpv {
+ 
+ void silenceAudio();  // api_present.cpp
++extern const ChupitoApi *chupito;
++void initChupito();
++
++static void addChupito(std::vector<DronePreset> &presets) {
++    if (!chupito) return;
++    for (const auto &p : presets) if (p.fileName == "tbs-chupito") {
++        FPV_LOGW("Conflicting tbs-chupito JSON. Skipping built-in wing.");
++        return;
++    }
++    // Supply valid metadata for the common camera, VTX, sound and EEPROM
++    // services. The simulator bypasses the quad plant on this aircraft.
++    DronePreset p = builtinDefaultPreset();
++    p.chupito = true;
++    p.name = "TBS Chupito (INAV)";
++    p.fileName = "tbs-chupito";
++    p.description = "800 mm flying wing  /  650 g  /  6S  /  5x3x3 pusher";
++    p.camera.offset = {0, .008f, .190f};
++    p.camera.uptiltDeg = 0;
++    p.camera.fovYDeg = 90;
++    p.physics.quadMass = .650f;
++    p.physics.quadInvInertia = {230, -45, 50};
++    p.physics.quadMotorPos[0] = {0, .014f, -.225f};
++    p.physics.motorKV[0] = 2000;
++    p.collision.propRadius = .0635f;
++    p.betaflightDiff.clear();
++    presets.push_back(std::move(p));
++}
+ 
+ Lib &lib() {
+     // Never destroyed: internal threads may outlive static destruction.
+@@ -74,6 +102,29 @@
+                                        : HearFrom::Auto;
+         s.osdStyle = j.value("osdStyle", s.osdStyle);
+         s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
++        s.wingUptilt = std::clamp(j.value("wingUptilt", 0.f), -30.f, 30.f);
++        if (j.contains("chupito") && j["chupito"].is_object()) {
++            auto &w = s.wing;
++            const auto &prefs = j["chupito"];
++            auto pick = [&](const char *key, int &out, int lo, int hi) {
++                if (prefs.contains(key) && prefs[key].is_number_integer())
++                    out = std::clamp(prefs[key].get<int>(), lo, hi);
++            };
++            pick("roll", w.roll, 3, 90);
++            pick("pitch", w.pitch, 3, 90);
++            pick("expo", w.expo, 0, 90);
++            pick("manualRoll", w.manualRoll, 10, 100);
++            pick("manualPitch", w.manualPitch, 10, 100);
++            pick("manualExpo", w.manualExpo, 0, 90);
++            pick("radius", w.radius, 35, 120);
++            pick("returnHeight", w.returnHeight, 10, 150);
++            pick("manualAux", w.manualAux, 0, lastSwitch);
++            pick("loiterAux", w.loiterAux, 0, lastSwitch);
++            pick("returnAux", w.returnAux, 0, lastSwitch);
++            pick("pad", w.pad, 0, 4);
++            if (w.returnAux == w.loiterAux) w.loiterAux = 0;
++            if (w.manualAux == w.returnAux || w.manualAux == w.loiterAux) w.manualAux = 0;
++        }
+         s.cameraFov = j.value("cameraFov", s.cameraFov);
+         s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
+         s.chaseSmoothing = j.value("chaseSmoothing", s.chaseSmoothing);
+@@ -168,6 +219,7 @@
+                                                            : "auto"},
+               {"osdStyle", s.osdStyle},
+               {"cameraUptilt", s.cameraUptilt},
++              {"wingUptilt", s.wingUptilt},
+               {"cameraFov", s.cameraFov},
+               {"cameraFisheye", s.cameraFisheye},
+               {"chaseSmoothing", s.chaseSmoothing},
+@@ -195,6 +247,10 @@
+               {"pilotPose", s.pilotPose},
+               {"standInDistance", s.standInDistance},
+               {"standInReturnDistance", s.standInReturnDistance}};
++    j["chupito"] = {{"roll", s.wing.roll}, {"pitch", s.wing.pitch}, {"expo", s.wing.expo},
++                   {"manualRoll", s.wing.manualRoll}, {"manualPitch", s.wing.manualPitch}, {"manualExpo", s.wing.manualExpo},
++                   {"radius", s.wing.radius}, {"returnHeight", s.wing.returnHeight}, {"manualAux", s.wing.manualAux},
++                   {"loiterAux", s.wing.loiterAux}, {"returnAux", s.wing.returnAux}, {"pad", s.wing.pad}};
+     if (!s.controlKeys.empty()) j["controlKeys"] = s.controlKeys;
+     if (!s.hintsSeen.empty()) j["hintsSeen"] = s.hintsSeen;
+     j["recordFlights"] = s.recordFlights;
+@@ -277,6 +333,7 @@
+ void syncBetaflightCameraAngle() {
+     Lib &L = lib();
+     const DronePreset &p = currentPreset();
++    if (p.chupito) return;
+     float tilt = L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg;
+     int deg = std::clamp((int)std::lround(tilt), 0, 90);
+     std::string out;
+@@ -391,6 +448,7 @@
+     std::vector<DronePreset> presets = loadPresetDirectory(L.presetDir, errors);
+     for (auto &e : errors) FPV_LOGW("preset ignored: %s", e.c_str());
+     if (presets.empty()) presets.push_back(builtinDefaultPreset());
++    addChupito(presets);
+     L.presets = std::move(presets);
+     int idx = findPreset(fileName);
+     L.presetIndex = idx >= 0 ? idx : 0;
+@@ -456,6 +514,7 @@
+     // the overlay must stay reachable with the key the game chose
+     int toggleKey = L.settings.overlayToggleKey;
+     L.settings = Settings{};
++    wingPanel.publish(L.settings.wing);
+     if (L.saveHostWind && L.hostWindEnabled) {
+         L.hostWindEnabled = false;
+         L.saveHostWind(0);
+@@ -715,7 +774,11 @@
+     L.presets = loadPresetDirectory(L.presetDir, errors);
+     for (auto &e : errors) FPV_LOGW("preset ignored: %s", e.c_str());
+     if (L.presets.empty()) L.presets.push_back(builtinDefaultPreset());
++    initChupito();
++    addChupito(L.presets);
+     loadSettings();
++    wingPanel.stop();
++    wingPanel.publish(L.settings.wing);
+     for (auto &kv : L.settings.controlKeys) L.input.setControlKey(kv.first, kv.second);
+     L.input.setKeyboardHover(L.settings.keyboardHover);
+     L.input.setKeyboardThrottleExpo(L.settings.keyboardThrottleExpo);
+diff --git a/src/client/api_replay.cpp b/src/client/api_replay.cpp
+--- a/src/client/api_replay.cpp
++++ b/src/client/api_replay.cpp
+@@ -151,7 +151,13 @@
+     static std::string s_presetFile, s_presetJson;
+     if (s_presetFile != p.fileName) {
+         s_presetFile = p.fileName;
+-        s_presetJson = presetSourceJson(pathToUtf8(pathFromUtf8(L.presetDir) / "quad" / (p.fileName + ".json")));
++        if (p.chupito) {
++            // Built-in wing has no user-editable quad JSON. Preserve the
++            // single pusher metadata even when replaying over a live quad.
++            s_presetJson = R"({"airframe":"tbs-chupito","controller":"INAV Acro","propeller":{"name":"5x3x3","bladeCount":3},"quad":{"collision":{"propRadius":0.0635}}})";
++        } else {
++            s_presetJson = presetSourceJson(pathToUtf8(pathFromUtf8(L.presetDir) / "quad" / (p.fileName + ".json")));
++        }
+     }
+     ctx.presetJson = s_presetJson;
+     ctx.osdRows = osdVisibleRows();
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -672,6 +672,7 @@
+     if (cur.turtle) flags |= FPV_DRONE_TURTLE;
+     if (cur.osdDisabled) flags |= FPV_DRONE_OSD_DISABLED;
+     if (cur.active && radioActive(cur)) flags |= FPV_DRONE_RADIO_ACTIVE;
++    if (currentPreset().chupito) flags |= FPV_DRONE_CHUPITO;
+     if (hearsFromPilot()) flags |= FPV_DRONE_HEARD_FROM_PILOT;
+ #if defined(LIBFPV_KAMIKAZE)
+     if (cur.active && cur.warhead.state == WarheadState::Detonated) flags |= FPV_DRONE_DETONATED;
+@@ -699,7 +700,7 @@
+ 
+     // --- cameras ---------------------------------------------------------------
+     const DronePreset &p = currentPreset();
+-    float tilt = (L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg) * kPi / 180.0f;
++    float tilt = (p.chupito ? L.settings.wingUptilt : L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg) * kPi / 180.0f;
+     float fov = L.settings.cameraFov > 0 ? L.settings.cameraFov : p.camera.fovYDeg;
+     Vec3 camPos = pos + rotate(rot, p.camera.offset);
+     Vec3 camFwd = rotate(rot, {0, std::sin(tilt), std::cos(tilt)});
+diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -1,6 +1,7 @@
+ // libfpv - input manager.
+ // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
+ #include "input/input.h"
++#include "wing_controls.h"
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -512,6 +513,7 @@
+     radioLost = false;
+     if (m_backend) m_backend->poll(m_devices);
+ 
++    uint32_t wingButtons = 0;
+     InputStatus st;
+     st.deviceCount = (int)m_devices.size();
+     float ch[kChannelCount];
+@@ -627,6 +629,7 @@
+                 st.deviceName = "radio disconnected";
+             } else if (pad) {
+                 mapGamepad(*pad, dt, ch);
++                wingButtons = pad->padButtons;
+                 st.source = InputSource::Gamepad;
+                 st.deviceName = pad->name;
+             } else if (padsOut) {
+@@ -652,6 +655,14 @@
+         // presses while setting up do not flip toggles for the flight after
+         m_toggleGuid.clear();
+     }
++    // Only the active device can command the wing. Keyboard and gamepad
++    // emulation use synthetic AUX values for quads, not physical switches.
++    WingSwitches switches;
++    if (controlRadio && controlMap && !m_wizardActive && !radioLost) switches.populate(*controlRadio,*controlMap,ch);
++    wingPanel.available=switches.available;
++    wingPanel.high=switches.high;
++    wingPanel.radio = !m_wizardActive && (st.source==InputSource::Radio || st.source==InputSource::Host);
++    wingPanel.buttons = m_wizardActive ? 0 : wingButtons;
+     // the wizard's presses are not the game's
+     if (!m_wizardActive) updateControls(controlRadio, controlMap, dt, m_padsOut);
+     std::copy(ch, ch + kChannelCount, out);
+diff --git a/src/client/lib.h b/src/client/lib.h
+--- a/src/client/lib.h
++++ b/src/client/lib.h
+@@ -10,6 +10,7 @@
+ #include <cstdint>
+ 
+ #include "config/preset.h"
++#include "wing_controls.h"
+ #include "input/input.h"
+ #include "libfpv.h"
+ #include "fpv_math.h"
+@@ -48,6 +49,8 @@
+     int osdStyle = FPV_OSD_STYLE_ANALOG;
+     // camera overrides (< 0 = use the preset's value)
+     float cameraUptilt = -1, cameraFov = -1;
++    float wingUptilt = 0;
++    WingSettings wing;
+     float cameraFisheye = 0.5f;  // lens strength 0..1, 0 = off (the preset's own k1/k2)
+     bool chaseSmoothing = true;
+     // the video feed post-process (frame.video_feed), on by default in games that draw it
+diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
+--- a/src/client/overlay/overlay.cpp
++++ b/src/client/overlay/overlay.cpp
+@@ -467,9 +467,27 @@
+ 
+ static void respawnDrone();  // the spawn point, repaired
+ 
++#include "wing.inc"
++
+ void Overlay::tabFly() {
+     Lib &L = lib();
+     const fpv_frame &f = L.lastFrame;
++    // Use exactly the same preset and EEPROM transaction as the Aircraft tab.
++    bool lockedAircraft = L.droneExists && ((f.flags & (FPV_DRONE_ARMED | FPV_DRONE_REPLAY)) || cheatsLocked());
++    std::vector<const char*> names;
++    for (const auto &p : L.presets) names.push_back(p.name.c_str());
++    int choice = L.presetIndex;
++    ImGui::BeginDisabled(lockedAircraft);
++    if (ImGui::Combo("Aircraft", &choice, names.data(), (int)names.size(), 16) && choice != L.presetIndex) {
++        selectPreset(L.presets[choice].fileName, true);
++        m_status.clear();
++    }
++    ImGui::EndDisabled();
++    bool wing = currentPreset().chupito;
++    if (lockedAircraft) ImGui::TextDisabled("Finish the flight or replay to switch aircraft.");
++    if (wing) {
++        wingFly(L);
++    }
+     if (!L.droneExists) {
+         ImGui::TextWrapped("No drone is spawned. The game spawns it; settings below still apply.");
+     } else {
+@@ -484,7 +502,7 @@
+                 const char *h = armingHelp(tok);
+                 bulletText("%s%s%s", tok, h[0] ? ": " : "", h);
+             }
+-        } else if (!armed) {
++        } else if (!armed && !wing) {
+             ImGui::TextWrapped("Ready: throttle down, flip the arm switch.");
+         }
+         if (f.flags & FPV_DRONE_FAILSAFE) ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "FAILSAFE");
+@@ -493,10 +511,10 @@
+ #endif
+         if (f.flags & FPV_DRONE_CRASHED)
+             ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "Crashed (broken props or burned motor): press Repair.");
+-        sectionTitle("Drone");
++        sectionTitle(wing ? "Wing" : "Drone");
+         ImGui::Text("Speed %.0f km/h   Battery %.2f V (%.2f V/cell), %.0f mAh used", f.speed_kmh, f.battery.voltage,
+                     f.battery.cell_voltage, f.battery.mah_drawn);
+-        for (int i = 0; i < 4; i++) {
++        for (int i = 0; i < (wing ? 1 : 4); i++) {
+             ImGui::Text("Motor %d: %5.0f rpm  %4.1f A  %3.0f C  prop %3.0f%%", i + 1, f.motors[i].rpm,
+                         f.motors[i].current_amp, f.motors[i].temperature_c, (1 - f.motors[i].prop_damage) * 100);
+         }
+@@ -1280,7 +1298,7 @@
+     Lib &L = lib();
+     bool armed = L.droneExists && (L.lastFrame.flags & FPV_DRONE_ARMED);
+     // a new quad is a new battery and props: a repair, with cheats off only between flights
+-    bool quadLocked = cheatsLocked() && L.droneExists;
++    bool quadLocked = L.droneExists && (cheatsLocked() || (L.lastFrame.flags & FPV_DRONE_REPLAY));
+     ImGui::BeginDisabled(quadLocked);
+     for (size_t i = 0; i < L.presets.size(); i++) {
+         const DronePreset &p = L.presets[i];
+@@ -1297,11 +1315,17 @@
+         ImGui::PopID();
+     }
+     ImGui::EndDisabled();
+-    if (quadLocked) ImGui::TextDisabled("Locked while a drone is out: cheats are off (Fly tab).");
++    if (quadLocked) ImGui::TextDisabled("Aircraft selection locked during replay or when cheats are off.");
+     if (!m_status.empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "%s", m_status.c_str());
+     const DronePreset &p = currentPreset();
+     sectionTitle(p.name.c_str());
+     ImGui::TextWrapped("%s", p.description.c_str());
++    if (p.chupito) {
++        ImGui::TextWrapped("INAV 9.0.1 Acro and Manual with in-game Loiter and Return Home. Use your existing radio mapping, without an elevon mix on the transmitter.");
++        ImGui::TextWrapped("Spawn with F2, arm at idle and advance through 30%% throttle. Hold F2 to reset. Use F1 for the external view, hold it for tracked LOS or press Ctrl+F1 for chase.");
++        ImGui::TextDisabled("Experimental flight model. Voltage and RPM are estimates.");
++        return;
++    }
+     const PhysicsParams &s = p.physics;
+     float arm = std::sqrt(s.quadMotorPos[0].x * s.quadMotorPos[0].x + s.quadMotorPos[0].z * s.quadMotorPos[0].z);
+     ImGui::Text("All-up weight   %.0f g", s.quadMass * 1000);
+@@ -1439,6 +1463,10 @@
+ }
+ 
+ void Overlay::tabRates() {
++    if (currentPreset().chupito) {
++        wingRates(lib().settings.wing);
++        return;
++    }
+     Lib &L = lib();
+     m_bf.refresh(wallSeconds());
+     static const char *types[] = {"BETAFLIGHT", "RACEFLIGHT", "KISS", "ACTUAL", "QUICK"};
+@@ -1511,6 +1539,11 @@
+ }
+ 
+ void Overlay::tabTuning() {
++    if (currentPreset().chupito) {
++        sectionTitle("TBS Chupito");
++        ImGui::TextWrapped("Use Fly for wing modes and Rates for Acro and Manual tuning. Select a quad to edit its Betaflight settings.");
++        return;
++    }
+     m_bf.refresh(wallSeconds());
+     ImGui::TextWrapped("Betaflight's simplified tuning. Sliders apply instantly; 100 is the default.");
+     struct S {
+@@ -1562,6 +1595,11 @@
+ }
+ 
+ void Overlay::tabOsd() {
++    if (currentPreset().chupito) {
++        sectionTitle("TBS Chupito");
++        ImGui::TextWrapped("Use Fly for wing modes and Rates for Acro and Manual tuning. Select a quad to edit its Betaflight settings.");
++        return;
++    }
+     Lib &L = lib();
+     m_bf.refresh(wallSeconds());
+     int style = L.settings.osdStyle;
+@@ -1732,6 +1770,11 @@
+ }
+ 
+ void Overlay::tabImport() {
++    if (currentPreset().chupito) {
++        sectionTitle("TBS Chupito");
++        ImGui::TextWrapped("Use Fly for wing modes and Rates for Acro and Manual tuning. Select a quad to edit its Betaflight settings.");
++        return;
++    }
+     ImGui::TextWrapped(
+         "Paste the output of `diff all` from your real quad's Betaflight CLI. Hardware lines (resources, serial, "
+         "motor protocol, VTX...) are skipped, ARM moves to AUX1 and other switches to AUX2-4. The rest of your "
+@@ -1784,14 +1827,15 @@
+ void Overlay::tabCamera() {
+     Lib &L = lib();
+     const DronePreset &p = currentPreset();
+-    float tilt = L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg;
++    float tilt = p.chupito ? L.settings.wingUptilt : (L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg);
+     float fov = L.settings.cameraFov > 0 ? L.settings.cameraFov : p.camera.fovYDeg;
+-    bool changed = ui::sliderFloat("Camera uptilt (deg)", &tilt, 0, 70, "%.0f");
++    bool changed = ui::sliderFloat(p.chupito ? "Wing tilt (deg)" : "Camera uptilt (deg)", &tilt, p.chupito ? -30 : 0, p.chupito ? 30 : 70, "%.0f");
+     bool done = ImGui::IsItemDeactivatedAfterEdit();
+     changed |= ui::sliderFloat("Field of view (vertical, deg)", &fov, 60, 150, "%.0f");
+     done |= ImGui::IsItemDeactivatedAfterEdit();
+     if (changed) {
+-        L.settings.cameraUptilt = tilt;
++        if (p.chupito) L.settings.wingUptilt = tilt;
++        else L.settings.cameraUptilt = tilt;
+         L.settings.cameraFov = fov;
+     }
+     if (L.config.flags & FPV_INIT_NO_LENS_DISTORTION) {
+@@ -1802,14 +1846,15 @@
+     }
+     if (done) saveSettings();
+     if (ImGui::Button("Use the drone's defaults")) {
+-        L.settings.cameraUptilt = -1;
++        if (p.chupito) L.settings.wingUptilt = 0;
++        else L.settings.cameraUptilt = -1;
+         L.settings.cameraFov = -1;
+         L.settings.cameraFisheye = Settings{}.cameraFisheye;
+         saveSettings();
+         done = true;
+     }
+     // Betaflight's FPV camera angle follows the uptilt (FPV ANGLE MIX mode)
+-    m_cameraAnglePending |= done;
++    m_cameraAnglePending |= done && !p.chupito;
+     bool armed = false;
+     if (m_cameraAnglePending && L.droneExists) {
+         FlightSnapshot prev, cur;
+@@ -2236,6 +2281,11 @@
+ }
+ 
+ void Overlay::tabConfigurator() {
++    if (currentPreset().chupito) {
++        sectionTitle("TBS Chupito");
++        ImGui::TextWrapped("Use Fly for wing modes and Rates for Acro and Manual tuning. Select a quad to edit its Betaflight settings.");
++        return;
++    }
+     configuratorConnection();
+     // libfpv's own, for every quad (settings.json): off by default
+     sectionTitle("Power-up");
+@@ -2798,7 +2848,7 @@
+         if (cheatsLocked()) break;
+         if (drone && ImGui::SmallButton("Repair")) fpv_drone_repair(&L.drone);
+         if (drone) ImGui::SameLine();
+-        if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
++        if (ImGui::SmallButton("Aircraft")) m_requestTab = &Overlay::tabDrone;
+         break;
+     case kHintArming:
+         if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
+@@ -2817,7 +2867,7 @@
+         break;
+     case kHintSignalLost:
+         if (cheatsLocked()) break;
+-        if (ImGui::SmallButton("Drone")) m_requestTab = &Overlay::tabDrone;
++        if (ImGui::SmallButton("Aircraft")) m_requestTab = &Overlay::tabDrone;
+         ImGui::SameLine();
+         if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
+         break;
+@@ -3163,7 +3213,7 @@
+ #if defined(LIBFPV_KAMIKAZE) || defined(LIBFPV_KAMIKAZE_PROMOTE)
+                                      {"Kamikaze", &Overlay::tabKamikaze},
+ #endif
+-                                     {"Drone", &Overlay::tabDrone},
++                                     {"Aircraft", &Overlay::tabDrone},
+                                      {"Rates", &Overlay::tabRates},
+                                      {"Tuning", &Overlay::tabTuning},
+                                      {"OSD", &Overlay::tabOsd},
+diff --git a/src/client/overlay/wing.inc b/src/client/overlay/wing.inc
+new file mode 100644
+--- /dev/null
++++ b/src/client/overlay/wing.inc
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Included by overlay.cpp in namespace fpv. Only shown on the Chupito.
++static std::string wingSwitchName(int id) {
++    if (id<=0) return "Off";
++    if (id<firstAxis) return "AUX"+std::to_string(id+1);
++    if (id<firstButton) return "Axis "+std::to_string(id-firstAxis+1);
++    return "Button "+std::to_string(id-firstButton+1);
++}
++
++static void wingFly(Lib &L) {
++    auto &w = L.settings.wing;
++    const bool flying = wingPanel.flying.load();
++    const int aux = wingPanel.overrideAux.load();
++    const int mode = wingPanel.actual.load();
++    static const char *const modes[] = {"Acro", "Manual", "Loiter", "Return home"};
++    static const char *const pads[] = {"Off", "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right"};
++    ImGui::BeginDisabled((L.lastFrame.flags & FPV_DRONE_REPLAY) != 0);
++    ImGui::TextUnformatted("Mode");
++    for (int i=0;i<4;++i) {
++        ImGui::SameLine();
++        ImGui::BeginDisabled((i>=2 && !flying) || aux!=0);
++        if (ui::radioButton(modes[i], i==mode)) wingPanel.selected=i;
++        ImGui::EndDisabled();
++    }
++    if (aux) ImGui::TextColored(ImVec4(1,.82f,.35f,1),"%s controls %s. Release the switch to return to menu control.",wingSwitchName(aux).c_str(),modes[mode]);
++    if (flying && mode==int(WingMode::Return)) {
++        ImGui::Text("RTH   %s   /   %d m radius   /   %d m minimum height",
++                    wingPanel.orbit.load() ? "Circling home" : "Returning",w.radius,w.returnHeight);
++    } else if (flying && mode==int(WingMode::Loiter)) {
++        ImGui::Text("Loiter   /   %d m radius around the point where you switched",w.radius);
++    } else if (!flying) {
++        ImGui::TextWrapped("Arm at idle. Advance past 30%% to launch. Start near 50%%. Loiter and RTH become available in flight.");
++    } else {
++        ImGui::TextUnformatted(mode==1 ? "Manual   /   Direct elevons, no gyro stabilization" :
++                                          "Acro   /   INAV rate control");
++    }
++    ImGui::TextDisabled("Ctrl+F1 chase camera    |    Gamepad RTH   %s    |    Rates tab for tuning",pads[w.pad]);
++    if (ui::collapsingHeader("Wing switches and navigation")) {
++        const uint64_t available=wingPanel.available.load(), high=wingPanel.high.load();
++        bool edited=false;
++        auto bind = [&](const char *name, int &channel, int &other1, int &other2) {
++            int pick=ui::comboPick(name,lastSwitch+1,channel);
++            ImGui::SetNextItemWidth(15*ImGui::GetFontSize());
++            auto label=wingSwitchName(channel);
++            if (channel && !(available & WingSwitches::bit(channel))) label+=" (unmapped)";
++            if (ui::beginCombo(name,label.c_str(),ImGuiComboFlags_HeightLarge)) {
++                for (int id=0; id<=lastSwitch; ++id) {
++                    if (id>=firstAxis && !(available & WingSwitches::bit(id))) continue;
++                    auto item=wingSwitchName(id);
++                    if (id && !(available & WingSwitches::bit(id))) item+=" (unmapped)";
++                    if (high & WingSwitches::bit(id)) item+=" (high)";
++                    if (ui::selectable(item.c_str(),id==channel)) pick=id;
++                }
++                ImGui::EndCombo();
++            }
++            if (pick>=0 && pick!=channel) {
++                channel=pick;
++                if (channel==other1) other1=0;
++                if (channel==other2) other2=0;
++                edited=true;
++            }
++        };
++        ImGui::TextWrapped("Choose an AUX or an unused radio axis or button. Move a switch to see it marked high. Active switches override the menu in priority order.");
++        bind("RTH switch",w.returnAux,w.manualAux,w.loiterAux);
++        bind("Loiter switch",w.loiterAux,w.returnAux,w.manualAux);
++        bind("Manual switch",w.manualAux,w.returnAux,w.loiterAux);
++        ImGui::SetNextItemWidth(11*ImGui::GetFontSize());
++        edited |= ui::combo("Gamepad RTH",&w.pad,pads,5);
++        ImGui::TextWrapped("Press once to return and circle, again for pilot control. Applies when flying with the gamepad.");
++        ui::sliderInt("Orbit radius",&w.radius,35,120,"%d m",ImGuiSliderFlags_AlwaysClamp);
++        edited |= ImGui::IsItemDeactivatedAfterEdit();
++        ui::sliderInt("RTH minimum height",&w.returnHeight,10,150,"%d m",ImGuiSliderFlags_AlwaysClamp);
++        edited |= ImGui::IsItemDeactivatedAfterEdit();
++        ImGui::TextWrapped("RTH holds the higher of your current height and the minimum above launch. Loiter holds entry height. Neither avoids buildings or terrain.");
++        if (edited) { wingPanel.publish(w); saveSettings(); }
++    }
++    ImGui::EndDisabled();
++}
++
++static void wingRates(WingSettings &w) {
++    sectionTitle("INAV Acro");
++    bool changed=false;
++    auto slider=[&](const char *name,int &v,int lo,int hi,const char *fmt) {
++        ui::sliderInt(name,&v,lo,hi,fmt,ImGuiSliderFlags_AlwaysClamp);
++        changed |= ImGui::IsItemDeactivatedAfterEdit();
++    };
++    auto rate=[&](const char *name,int &value) {
++        int dps=value*10;
++        slider(name,dps,30,900,"%d deg/s");
++        value=(dps+5)/10;
++    };
++    rate("Roll rate",w.roll);
++    rate("Pitch rate",w.pitch);
++    slider("Acro expo",w.expo,0,90,"%d%%");
++    sectionTitle("INAV Manual");
++    slider("Roll throw",w.manualRoll,10,100,"%d%%");
++    slider("Pitch throw",w.manualPitch,10,100,"%d%%");
++    slider("Manual expo",w.manualExpo,0,90,"%d%%");
++    ImGui::TextWrapped("Manual changes elevon travel. Acro changes the requested rotation speed in steps of 10 deg/s. Expo softens the centre. Loiter and RTH use independent settings.");
++    if (ImGui::Button("Reset wing rates")) {
++        const WingSettings defaults{};
++        w.roll=defaults.roll; w.pitch=defaults.pitch; w.expo=defaults.expo;
++        w.manualRoll=defaults.manualRoll; w.manualPitch=defaults.manualPitch; w.manualExpo=defaults.manualExpo;
++        changed=true;
++    }
++    if (changed) { wingPanel.publish(w); saveSettings(); }
++}
+diff --git a/src/client/util/platform.cpp b/src/client/util/platform.cpp
+--- a/src/client/util/platform.cpp
++++ b/src/client/util/platform.cpp
+@@ -1,6 +1,7 @@
+ // libfpv - OS specifics.
+ // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
+ #include "util/platform.h"
++#include "chupito.h"
+ 
+ #include <atomic>
+ #include <cstdlib>
+@@ -22,6 +23,32 @@
+ #endif
+ 
+ namespace fpv {
++
++// Initialise once, before the simulator thread starts. A missing optional
++// module or a rejected asset cannot prevent a normal quad session.
++const ChupitoApi *chupito = nullptr;
++void initChupito() {
++#if defined(_WIN32) && !defined(LIBFPV_SPLIT_PROCESS)
++    if (chupito) return;
++    auto location = libraryDirectory();
++    if (location.empty()) return;
++    auto dir = pathFromUtf8(location) / "wing";
++    auto file = dir / "chupito.dll";
++    if (!file.is_absolute() || GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return;
++    HMODULE module = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++    auto fn = module ? reinterpret_cast<GetChupitoApi>(GetProcAddress(module, "chupito_access")) : nullptr;
++    auto api = fn ? fn(kChupitoAbi) : nullptr;
++    if (!api || !api->init(pathToUtf8(dir).c_str())) {
++        FPV_LOGW("Chupito unavailable: check wing/chupito.dll and its aircraft XML");
++        if (module) FreeLibrary(module);
++        return;
++    }
++    // Pinned for the lifetime of the in-process simulation, like libfpv.
++    chupito = api;
++    FPV_LOGI("TBS Chupito ready: INAV 9.0.1 fixed-wing Acro + JSBSim 1.2.3");
++#endif
++}
++
+ 
+ #if defined(_WIN32)
+ static std::string utf8(const wchar_t *w) {
+diff --git a/src/server/sim/chupito.inc b/src/server/sim/chupito.inc
+new file mode 100644
+--- /dev/null
++++ b/src/server/sim/chupito.inc
+@@ -0,0 +1,185 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Included in flight.cpp, in namespace fpv. Clock, input, wind, world and
++// video belong to Flight. The optional backend owns the FC and aerodynamics.
++extern const ChupitoApi *chupito;
++void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique_lock<std::mutex> &lock) {
++    auto &w = m_wing;
++    updateRcLink();
++    const bool simulateLink = m_rcLink.config().enabled;
++    if (!simulateLink || m_simTime >= w.nextPacket) {
++        w.nextPacket = m_simTime + 1.0 / std::max(1.f, rcLinkMode(m_rcLink.config().mode).rateHz);
++        if (!lost && (!simulateLink || rcPacketArrives())) {
++            for (int i=0; i<kChannelCount; ++i) w.rc[i] = std::clamp(channels[i], -1.f, 1.f);
++            w.lastReceived = m_simTime;
++        }
++    }
++    lost = lost || w.lastReceived < 0 || m_simTime - w.lastReceived > .25;
++    bool arm = !lost && w.rc[kAux1] > .4f;
++    float throttle = lost ? 0.f : (w.rc[kThrottle]+1.f)*.5f;
++    // An old high switch (including after a repair, swap or disconnect)
++    // cannot launch a new airframe. A motor cut in the air leaves a glide.
++    if (!arm) {
++        w.armed = false;
++        w.safe = !lost && !w.flying;
++        if (w.held) {
++            movePos(up()*-1.5f);
++            w.held = false;
++            ++m_teleports;
++        }
++    } else if (w.safe && !w.flying && !w.failed) {
++        w.safe = false;
++        if (throttle <= .08f) {
++            w.armed = w.held = true;
++            Vec3 forward = rotate(m_rot, {0,0,1});
++            m_rot = axisAngle({0,1,0}, std::atan2(forward.x,forward.z));
++            movePos(up()*1.5f);
++            ++m_teleports;
++            m_vel = m_angVel = {};
++        }
++    }
++    Vec3 wind = updateWind(dt);
++    bool release = w.held && w.armed && throttle >= .30f;
++    const auto prefs = wingPanel.read();
++    const auto mode = w.selector.select(wingPanel, prefs, w.rc+kAux2, w.armed && w.flying);
++    if (release || w.flying) {
++        // No callback touches the game, the input manager or a world mutex.
++        lock.unlock();
++        if (release) {
++            Vec3 f = rotate(m_rot, {0,0,1});
++            w.held = false;
++            w.flying = chupito->launch(std::atan2(f.x, f.z), &w.sensor) != 0;
++            w.failed = !w.flying;
++            w.launchTime = m_simTime;
++            w.home = m_pos;
++            w.launchHeight = m_pos.y;
++            w.remainder = 0;
++        }
++        w.remainder += dt;
++        constexpr double step = .002; // INAV and the actuators always see 500 Hz
++        while (w.flying && w.remainder+1.e-10 >= step) {
++            w.remainder -= step;
++            // libfpv's wizard maps stick forward positive. INAV expects
++            // positive pitch to raise the nose. This is the only reversal.
++            ChupitoInput u;
++            if (w.armed) {
++                u.mode=mode;
++                u.roll=w.rc[kRoll]; u.pitch=-w.rc[kPitch]; u.power=throttle;
++            }
++            const bool manual=u.mode==WingMode::Manual;
++            u.rollRate=manual ? prefs.manualRoll : prefs.roll;
++            u.pitchRate=manual ? prefs.manualPitch : prefs.pitch;
++            u.expo=manual ? prefs.manualExpo : prefs.expo;
++            u.radius=prefs.radius; u.returnHeight=prefs.returnHeight;
++            u.north=m_pos.z-w.home.z; u.east=m_pos.x-w.home.x; u.height=m_pos.y-w.home.y;
++            u.wn=wind.z; u.we=wind.x; u.wd=-wind.y;
++            if (!chupito->step(&u, &w.sensor)) {
++                w.failed = true;
++                w.flying = false;
++            }
++        }
++        lock.lock();
++        if (w.failed) {
++            FPV_LOGW("Chupito dynamics stopped, disarmed. Respawn to retry.");
++            w.armed = false;
++            m_vel = m_angVel = {};
++        }
++    }
++    if (w.flying) {
++        const auto &s = w.sensor;
++        // JSBSim north/east/down and FRD -> the simulation's right/up/forward.
++        m_vel = {s.ve, -s.vd, s.vn};
++        m_rot = normalize(axisAngle({0,1,0},s.yaw) * axisAngle({1,0,0},-s.pitch) *
++                          axisAngle({0,0,1},-s.roll));
++        m_angVel = rotate(m_rot, {-s.q, s.r, -s.p});
++    } else if (!w.held) {
++        // Ground handling after contact is a damped belly slide. Keep using
++        // the live world when a moving surface leaves or a wing hits a wall.
++        m_vel += m_gravity*dt;
++        m_angVel = {};
++    }
++    w.hit = false;
++    if (!w.held) {
++        int sub = std::clamp(int(std::ceil(length(m_vel)*dt/.009f)), 1, 64);
++        float h = dt / sub;
++        for (int k=0;k<sub;++k) {
++            m_contactTime = m_simTime - dt + h*(k+1);
++            movePos(m_vel*h);
++            resolveContacts(h);
++            if (w.hit && w.flying) {
++                w.flying = w.armed = w.safe = false;
++                w.power = 0;
++                m_angVel = {};
++                Vec3 forward = rotate(m_rot, {0,0,1});
++                m_rot = axisAngle({0,1,0}, std::atan2(forward.x, forward.z));
++                m_vel *= .32f;
++                ++m_teleports;
++                break;
++            }
++        }
++        if (w.hit) m_vel *= std::exp(-5.f*dt);
++    }
++    wingPanel.orbit = w.armed && w.flying && w.sensor.circling;
++    w.power = w.armed && w.flying ? w.sensor.power : 0;
++    w.rpm += (w.power*36000.f-w.rpm)*(1.f-std::exp(-dt*24.f));
++    m_snap.simTime = m_simTime;
++    m_snap.active = true;
++    m_snap.pos = m_pos; m_snap.vel = m_vel; m_snap.rot = m_rot; m_snap.angVel = m_angVel;
++    m_snap.wind = wind;
++    m_snap.teleports = m_teleports;
++    m_snap.motors = {};
++    auto &motor = m_snap.motors[0];
++    motor.command = w.power;
++    motor.rpm = w.rpm;
++    motor.thrust = 11.f*w.power*w.power;
++    motor.current = 32.f*w.power*w.power;
++    motor.temperature = 25.f;
++    m_snap.batVoltage = m_snap.batVoltageSag = 25.2f - .03f*motor.current;
++    m_snap.batCurrent = motor.current;
++    m_snap.mahDrawn = 0;
++    m_snap.armed = w.armed;
++    m_snap.failsafe = lost;
++    m_snap.beeper = m_snap.beeperSwitch = m_snap.modeAngle = m_snap.modeHorizon = false;
++    m_snap.crashed = m_snap.turtle = m_snap.osdDisabled = false;
++    m_snap.armingDisableFlags = 0;
++    m_snap.onGround = !w.held && !w.flying && m_lastGroundContact>=0 && m_simTime - m_lastGroundContact < .05;
++    m_snap.rcLinkOn = simulateLink;
++    m_snap.rcLink = m_rcLink.status();
++    m_snap.vtxDamage = 0;
++    std::copy(channels,channels+kChannelCount,m_snap.channels.begin());
++    if ((m_videoTick & 7) == 0) {
++        float t; Vec3 normal; uint8_t mat; uint32_t obj;
++        m_snap.altitude = m_world->raycast(m_pos, up()*-1.f, 1000.f, m_simTime, t, normal, mat, obj) ? t : -1.f;
++    }
++    updateVideo(dt);
++    if (m_simTime >= w.nextOsd) {
++        w.nextOsd = m_simTime + .05;
++        auto osd = m_snap.osd;
++        osd.fill(' ');
++        auto line = [&](int row,int col,const char *text) {
++            std::memcpy(osd.data()+row*30+col, text, std::min<size_t>(30-col,std::strlen(text)));
++        };
++        char text[30];
++        const bool orbit = w.sensor.circling != 0;
++        line(0,0, mode==WingMode::Return ? (orbit ? "RTH ORBIT" : "RTH") :
++                  mode==WingMode::Loiter ? "LOITER" : mode==WingMode::Manual ? "INAV MANUAL" : "INAV ACRO");
++        line(0,23,"CHUPITO");
++        if (w.armed && w.flying && (mode==WingMode::Return || mode==WingMode::Loiter)) {
++            std::snprintf(text,sizeof text,"HOME %.0f M",std::hypot(m_pos.z-w.home.z,m_pos.x-w.home.x));
++            line(1,0,text);
++        }
++        std::snprintf(text,sizeof text,"%3.0f KM/H",w.flying ? w.sensor.airspeed*3.6f : 0.f);
++        line(12,0,text);
++        std::snprintf(text,sizeof text,"%3.0f%%",w.power*100.f);
++        line(12,13,text);
++        if (w.flying) {
++            std::snprintf(text,sizeof text,"%+.0f M",m_pos.y-w.launchHeight);
++            line(12,21,text);
++        }
++        if (w.failed) line(6,4,"HOLD F2 TO RESPAWN");
++        else if (lost) line(6,11,"RXLOSS");
++        else if (w.held) line(6,4,"30% THROTTLE TO LAUNCH");
++        else if (!w.armed && !w.flying) line(6,3,arm ? "LOWER THROTTLE  RE-ARM" : "ARM AT LOW THROTTLE");
++        else if (!w.armed) line(6,10,"GLIDING");
++        if(osd != m_snap.osd) { m_snap.osd = osd; ++m_snap.osdRevision; }
++    }
++}
+diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
+--- a/src/server/sim/flight.cpp
++++ b/src/server/sim/flight.cpp
+@@ -1,6 +1,7 @@
+ // libfpv - one drone: SimITL flight model + libfpv rigid body and collisions.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "sim/flight.h"
++#include <cstdio>
+ 
+ #include <algorithm>
+ #include <chrono>
+@@ -197,6 +198,18 @@
+     // bigger quad would otherwise start inside the ground, and the
+     // penetration push would shove it sideways until it fell through
+     float bottom = m_shape.empty() ? 0 : shapeBottom();
++    if (m_active && m_preset.chupito != preset.chupito) {
++        // A switch is a fresh placement on the same support surface.
++        // Drop stale rotational speed, hand height and rotor state.
++        if (m_wing.held) bottom -= 1.50f;
++        Vec3 f = rotate(m_rot, {0,0,1});
++        m_rot = axisAngle({0,1,0}, std::atan2(f.x, f.z));
++        m_vel = m_angVel = m_posCarry = {};
++        ++m_teleports;
++        m_wing = {};
++        wingPanel.stop();
++        stopMotors();
++    }
+     m_preset = preset;
+     StateInit init = toStateInit(preset.physics, m_physicsV3, m_gravityBoost);
+     m_v3Ground = init.groundEffectGain != 0;
+@@ -276,6 +289,8 @@
+         m_cargoPos = pos + (m_cargoPos - m_pos);
+         m_cargoVel = {};
+     }
++    m_wing = {};
++    if (m_preset.chupito) wingPanel.stop();
+     m_pos = pos;
+     m_posCarry = {};
+     m_rot = normalize(rot);
+@@ -664,6 +679,7 @@
+         }
+     }
+     if (items.empty()) return;
++    if (m_preset.chupito) m_wing.hit = true;
+ #if defined(LIBFPV_KAMIKAZE)
+     m_impactVel = m_vel;
+ #endif
+@@ -1067,6 +1083,8 @@
+     return com;
+ }
+ 
++#include "chupito.inc"
++
+ void Flight::step(float dt, const float channels[kChannelCount], bool radioLost, bool controllerWarmup) {
+     using ProfClock = std::chrono::steady_clock;
+     ProfClock::time_point pt = m_profOn ? ProfClock::now() : ProfClock::time_point();
+@@ -1095,6 +1113,10 @@
+             m_portals = m_portalsIn;
+             m_portalsChanged = false;
+         }
++    }
++    if (m_active && m_preset.chupito && !controllerWarmup) {
++        stepChupito(dt, channels, radioLost, worldLock);
++        return;
+     }
+     // --- inputs for SimITL ----------------------------------------------
+     // the blackbox logs every armed flight, for the recorder's .bbl (D52)
+diff --git a/src/server/sim/flight.h b/src/server/sim/flight.h
+--- a/src/server/sim/flight.h
++++ b/src/server/sim/flight.h
+@@ -12,6 +12,7 @@
+ #include <vector>
+ 
+ #include "config/preset.h"
++#include "wing_controls.h"
+ #include "fpv_math.h"
+ #include "input/channels.h"
+ #include "network/packets.h"
+@@ -214,6 +215,18 @@
+     StepProfile m_prof;
+     std::vector<ImpactEvent> m_impacts;
+     FlightSnapshot m_snap;
++    struct Wing {
++        ChupitoSample sensor{};
++        WingSelector selector;
++        Vec3 home{};
++        double remainder = 0, launchTime = 0;
++        bool safe = false, armed = false, flying = false, hit = false, failed = false;
++        bool held = false, received = false;
++        float power = 0, rpm = 0, launchHeight = 0;
++        float rc[kChannelCount]{};
++        double nextPacket = 0, lastReceived = -1, nextOsd = 0;
++    } m_wing;
++    void stepChupito(float dt, const float *channels, bool lost, std::unique_lock<std::mutex> &lock);
+     std::mutex m_portalMutex;
+     std::vector<PortalLink> m_portalsIn;
+     bool m_portalsChanged = false;
+diff --git a/src/shared/chupito.h b/src/shared/chupito.h
+new file mode 100644
+--- /dev/null
++++ b/src/shared/chupito.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++// Plain layout. No C++ ownership crosses into the optional Windows module.
++enum class WingMode : int { Acro, Manual, Loiter, Return };
++struct ChupitoSample {
++    float vn, ve, vd, roll, pitch, yaw, p, q, r, airspeed, power;
++    int circling;
++};
++struct ChupitoInput {
++    float roll = 0, pitch = 0, power = 0;
++    float wn = 0, we = 0, wd = 0;
++    // Game displacement from this launch, metres. No GPS or external transport.
++    float north = 0, east = 0, height = 0;
++    WingMode mode = WingMode::Acro;
++    int rollRate = 18, pitchRate = 12, expo = 30;
++    int radius = 55, returnHeight = 40;
++};
++struct ChupitoApi {
++    int (*init)(const char *assets);
++    int (*launch)(float heading, ChupitoSample *sample);
++    int (*step)(const ChupitoInput *input, ChupitoSample *sample);
++    void (*close)();
++};
++using GetChupitoApi = const ChupitoApi *(*)(unsigned abi);
++constexpr unsigned kChupitoAbi = 2;
+diff --git a/src/shared/config/preset.h b/src/shared/config/preset.h
+--- a/src/shared/config/preset.h
++++ b/src/shared/config/preset.h
+@@ -81,6 +81,7 @@
+ };
+ 
+ struct DronePreset {
++    bool chupito = false; // internal, never accepted from a user quad JSON
+     std::string name;       // display name
+     std::string fileName;   // without extension
+     std::string description;
+diff --git a/src/shared/wing_controls.h b/src/shared/wing_controls.h
+new file mode 100644
+--- /dev/null
++++ b/src/shared/wing_controls.h
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include "chupito.h"
++#include <atomic>
++#include <cstdint>
++#include <mutex>
++
++namespace fpv {
++// Persistent preferences belong to the wing, never to the quad EEPROM.
++struct WingSettings {
++    int roll=18, pitch=12, expo=30; // INAV rates, units of 10 degrees/s
++    int manualRoll=100, manualPitch=100, manualExpo=30;
++    int radius=55, returnHeight=40;
++    int manualAux=0, loiterAux=0, returnAux=0; // 0 off, 1..5 AUX2..6, then spare axes/buttons
++    int pad=1; // 0 off, 1..4 SDL D-pad up, down, left, right
++};
++constexpr int firstAxis=6, firstButton=22, lastSwitch=37;
++struct WingSwitches {
++    uint64_t available=0, high=0;
++    static constexpr uint64_t bit(int id) { return uint64_t(1)<<id; }
++    void offer(int id, bool on) { available |= bit(id); if (on) high |= bit(id); }
++    // Spare controls are wing-only. Never offer a stick or the arm switch.
++    template<class Device, class Mapping>
++    void populate(const Device &device, const Mapping &map, const float *channels) {
++        for(int i=0; i<16 && i<int(device.axes.size()); ++i)
++            offer(firstAxis+i,device.axes[i]>.5f);
++        for(int i=0; i<16 && i<int(device.buttons.size()); ++i)
++            offer(firstButton+i,device.buttons[i]!=0);
++        for(int i=0; i<10; ++i) {
++            const auto &b=map.channels[i];
++            if (b.axis>=0 && b.axis<16) available &= ~bit(firstAxis+b.axis);
++            if (b.button>=0 && b.button<16) available &= ~bit(firstButton+b.button);
++            if (i>=5 && ((b.axis>=0 && b.axis<int(device.axes.size())) ||
++                         (b.button>=0 && b.button<int(device.buttons.size()))))
++                offer(i-4,channels[i]>.5f);
++        }
++        high &= available;
++    }
++};
++struct WingPanel {
++    std::mutex lock;
++    WingSettings saved;
++    void publish(const WingSettings &w) { std::lock_guard<std::mutex> l(lock); saved=w; }
++    WingSettings read() { std::lock_guard<std::mutex> l(lock); return saved; }
++    std::atomic<bool> radio{false}, flying{false}, orbit{false};
++    std::atomic<uint32_t> buttons{0};
++    std::atomic<uint64_t> available{0}, high{0};
++    std::atomic<int> selected{0}, actual{0}, overrideAux{0};
++    void stop() {
++        flying=false; orbit=false; overrideAux=0;
++        selected=actual=0;
++    }
++};
++// The in-process client and simulation share this mailbox. The wing DLL
++// never reaches back into the game or reads UI state.
++inline WingPanel wingPanel;
++
++struct WingSelector {
++    WingMode previous = WingMode::Acro;
++    int padMapping=-1;
++    bool down=false;
++
++    WingMode select(WingPanel &ui, const WingSettings &prefs, const float *aux2, bool flying) {
++        const bool pressed=prefs.pad>0 && (ui.buttons.load() & (1u << (10+prefs.pad)));
++        bool toggle=pressed && !down && prefs.pad==padMapping;
++        down=pressed; padMapping=prefs.pad;
++        auto base=static_cast<WingMode>(ui.selected.load());
++        if (!flying && (base==WingMode::Loiter || base==WingMode::Return)) {
++            base=previous; ui.selected=int(base);
++        }
++        if (base==WingMode::Manual || base==WingMode::Acro) previous=base;
++        auto high=[&](int n) {
++            if (n>=1 && n<=5) return aux2[n-1]>.5f;
++            return n>=firstAxis && n<=lastSwitch && (ui.high.load() & WingSwitches::bit(n))!=0;
++        };
++        int active=0;
++        auto out=base;
++        if (ui.radio.load()) {
++            if (flying && high(prefs.returnAux)) { active=prefs.returnAux; out=WingMode::Return; }
++            else if (flying && high(prefs.loiterAux)) { active=prefs.loiterAux; out=WingMode::Loiter; }
++            else if (high(prefs.manualAux)) { active=prefs.manualAux; out=WingMode::Manual; }
++        } else if (flying && toggle) {
++            out=base==WingMode::Return ? previous : WingMode::Return;
++            ui.selected=int(out);
++        }
++        ui.flying=flying;
++        ui.overrideAux=active;
++        ui.actual=int(out);
++        return out;
++    }
++};
++} // namespace fpv
+diff --git a/src/shared/world/drone_shape.cpp b/src/shared/world/drone_shape.cpp
+--- a/src/shared/world/drone_shape.cpp
++++ b/src/shared/world/drone_shape.cpp
+@@ -29,6 +29,28 @@
+ // (ensureCameraClearance).
+ void buildDroneShape(const DronePreset &p, std::vector<ShapeSphere> &out) {
+     out.clear();
++    if (p.chupito) {
++        // Local right, up, forward in metres. Never give the wing four rotor discs.
++        out.push_back({{0, -.015f, .020f}, .035f, -1});
++        for (int j=-3; j<=3; ++j) out.push_back({{0, 0, j*.054f}, .029f, -1});
++        out.push_back({{0, .008f, .190f}, .015f, -1});
++        out.push_back({{0, .014f, -.217f}, .022f, -1});
++        for (int j=0; j<8; ++j) {
++            float a = j*.78539816f;
++            out.push_back({{.053f*std::cos(a), .014f+.053f*std::sin(a), -.225f}, .0105f, -1});
++        }
++        for (int j=0; j<4; ++j) out.push_back({{0, .02f+.032f*j, -.17f}, .021f, -1});
++        for (int side : {-1, 1}) {
++            for (int j=1; j<=10; ++j) {
++                float x = .038f*j;
++                float lead = .24f*x-.010f;
++                float trail = -.135f + .30f*x;
++                for (int row=0; row<=3; ++row)
++                    out.push_back({{side*x,.030f*x,lead+(trail-lead)*(row/3.0f)}, .020f, -1});
++            }
++        }
++        return;
++    }
+     const CollisionSettings &c = p.collision;
+     const bool ducted = p.physics.ductThrustGain > 0;
+     out.push_back({{0, 0, 0}, c.bodyRadius, -1});
+diff --git a/src/shared/world/drone_shape.h b/src/shared/world/drone_shape.h
+--- a/src/shared/world/drone_shape.h
++++ b/src/shared/world/drone_shape.h
+@@ -29,7 +29,7 @@
+ // An open five-inch prop on the shared 225 mm X frame. Only blade contacts
+ // use this footprint; the motor positions for flight and landing stay stock.
+ inline bool fiveInchRim(const DronePreset &p) {
+-    return p.physics.ductThrustGain <= 0 && p.collision.propRadius >= 0.060f && p.collision.propRadius <= 0.0675f;
++    return !p.chupito && p.physics.ductThrustGain <= 0 && p.collision.propRadius >= 0.060f && p.collision.propRadius <= 0.0675f;
+ }
+ // Only the two native ducted presets have matching guard tracks in the mod.
+ inline bool whoopRim(const DronePreset &p) {

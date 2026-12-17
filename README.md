@@ -1,5 +1,7 @@
 # LarpFPV
 
+This test branch adds **TBS Chupito (INAV)** to **Fly → Aircraft**. See the [wing pilot notes and local build steps](fpvhost/wing/README.md) for launch controls, extra dependencies and limits.
+
 Fly an FPV drone through the game's city with your own radio or a gamepad.
 
 LarpFPV is a mod that runs through CNF/Larp and its forks, such as [Larp](https://github.com/larpcity/larp)
@@ -268,7 +270,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 comment in `env.ps1`).
 
 1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0017` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+   numerical order through `0018` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure

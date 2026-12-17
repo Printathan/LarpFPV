@@ -30,7 +30,7 @@ use zrox_rt::layout::game as g;
 pub const HASH: u64 = 0x755e_adb3_8914_2843;
 
 fn complete_hash(kind: Airframe) -> u64 {
-    kind.base().map_or(HASH, |base| crate::spin_files::FILES[base + 3].1)
+    kind.meshes().map_or(HASH, |files| crate::spin_files::FILES[files.end - 1].1)
 }
 
 include!("spin.rs");
@@ -73,6 +73,8 @@ impl Model {
         let hash = complete_hash(kind);
         let origin = at - rows[2] * drop_m;
         if !origin.is_finite() || !rows.iter().all(|v| v.is_finite()) { return None; }
+        // The single complete wing must work independently of the animated parts.
+        if kind == Airframe::Chupito && !crate::native_quad::model_ready(hash) { return None; }
         let known = engine::lookup_model(hash).is_some();
         let obj = engine::create_object(hash, origin, 0.0);
         let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
@@ -95,7 +97,7 @@ impl Model {
 
     // Reuse the straight-down contact. Do not follow changing terrain in flight.
     pub fn calibrate(&mut self, at: Vec3, up: Vec3, still: bool, planes: &[crate::bridge::Plane]) {
-        if self.samples == 6 || self.kind == Airframe::Stock { return; }
+        if self.samples == 6 || matches!(self.kind, Airframe::Stock | Airframe::Chupito) { return; }
         let gap = planes.iter().find_map(|p| {
             let [x,y,z] = p.point;
             let h = at.z - z;
@@ -186,7 +188,10 @@ impl Model {
         b: &crate::bridge::Bridge, outside: bool, paused: bool,
     ) -> bool {
         if !self.alive() { return false; }
-        let glass = self.kind.base().is_some() && REFLECTIONS.load(Ordering::Relaxed);
+        // A wing spans both sides of the lens. Always hide the native objects
+        // in the goggles and keep the real CG for outside and parked poses.
+        let glass = !matches!(self.kind, Airframe::Stock | Airframe::Chupito)
+            && REFLECTIONS.load(Ordering::Relaxed);
         if self.kind != Airframe::Stock && (outside || glass) {
             let now = game.now_ms();
             if let Some(p) = self.spin.sample(self.kind, b.props(), now) {

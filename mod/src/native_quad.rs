@@ -207,17 +207,34 @@ fn request_pack() -> Option<u32> {
     Some(id)
 }
 
-pub fn gear_ready(key: u64) -> bool {
+pub fn model_ready(key: u64) -> bool {
     request_pack().is_some_and(engine::streaming_object_loaded)
         && engine::lookup_model(key).is_some()
 }
 
-pub fn spin_ready(kind: crate::airframe::Airframe, report: bool) -> bool {
-    let Some(base) = kind.base() else { return false; };
+use crate::airframe::Airframe;
+
+impl Airframe {
+    // Frame, moving parts, then complete static fallback. Quad groups have two
+    // blade hands and the wing has one aft pusher.
+    pub fn meshes(self) -> Option<core::ops::Range<usize>> {
+        use crate::spin_files::CHUPITO_INDEX;
+        Some(match self {
+            Self::Stock => return None,
+            Self::Five => 0..4,
+            Self::Air65 => 4..8,
+            Self::Meteor75 => 8..12,
+            Self::Chupito => CHUPITO_INDEX..CHUPITO_INDEX + 3,
+        })
+    }
+}
+
+pub fn spin_ready(kind: Airframe, report: bool) -> bool {
+    let Some(files) = kind.meshes() else { return false; };
     let Some(id) = request_pack() else { return false; };
     let loaded = engine::streaming_object_loaded(id);
     let ready = loaded
-        && crate::spin_files::FILES[base..base + 4]
+        && crate::spin_files::FILES[files]
             .iter()
             .all(|f| engine::lookup_model(f.1).is_some());
     if report {

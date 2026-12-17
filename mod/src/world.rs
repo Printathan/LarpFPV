@@ -26,7 +26,7 @@ fn unit(v: Vec3) -> Vec3 {
 /// alone remains sufficient on open five-inch frames, including custom presets.
 pub fn sweep(props: Option<&Props>, confirmed: Airframe, rotation: [f32; 4]) -> Option<(&Props, [Vec3; 3])> {
     let p = props?;
-    if p.five_inch() || (confirmed.preset_key().is_some() && Airframe::candidate(p) == confirmed) {
+    if p.five_inch() || p.chupito() || (confirmed.preset_key().is_some() && Airframe::candidate(p) == confirmed) {
         Some((p, crate::model::rows(rotation)))
     } else {
         None
@@ -144,9 +144,11 @@ fn probe(
 
     // Look for a jamb even when every centre probe sees daylight. Don't use
     // these offset hits for centre-based triggers or take-off calibration.
-    if let Some((props, rows)) = sweep.filter(|(p, _)| (p.five_inch() || p.ducted) && speed > 0.1 && speed.is_finite()) {
+    if let Some((props, rows)) = sweep.filter(|_| speed > 0.1 && speed.is_finite()) {
         let v = unit(velocity);
-        let range = (0.25 + speed * 0.085).min(4.0);
+        // Include the full leading extent when the wing slides sideways.
+        let extent = if props.chupito() { 0.45 } else { 0.25 };
+        let range = (extent + speed * 0.085).min(4.0);
         tip_tracks(props, rows, v, |offset| {
             let from = at + offset;
             let Ok(sample) = trace(game, from, v, range, ignore, own) else { return };
@@ -183,14 +185,11 @@ fn probe(
     planes
 }
 
-/// Project the swept rotor edges onto a plane through the simulated centre
+/// Project the swept rotor or wing edges onto a plane through the simulated centre
 /// perpendicular to motion. Also sample fore/aft extremes on steep approaches.
 /// Keep in step with the host-ray queries in libfpv's refreshRaycastProxies.
 fn tip_tracks(p: &Props, [right, forward, up]: [Vec3; 3], v: Vec3, mut visit: impl FnMut(Vec3)) {
     if ![right, forward, up].iter().all(|a| (0.98..=1.02).contains(&a.length())) { return; }
-    let tangent = right * v.dot(forward) - forward * v.dot(right);
-    let side = if tangent.length() > 0.01 { unit(tangent) } else { right };
-    let along = forward * side.dot(right) - right * side.dot(forward);
     let mut tracks = [Vec3::ZERO; 14];
     let mut n = 0;
     let mut add = |edge: Vec3| {
@@ -200,6 +199,27 @@ fn tip_tracks(p: &Props, [right, forward, up]: [Vec3; 3], v: Vec3, mut visit: im
         n += 1;
         visit(offset);
     };
+    if p.chupito() {
+        // 14 paths at most, within the same budget as a banked whoop.
+        // Match the body's collision samples and span in tools/chupito.
+        for sign in [-1.0, 1.0] {
+            for (x, y, z) in [
+                (0.100, 0.010, 0.005), (0.200, 0.036, 0.007),
+                (0.300, 0.060, 0.009), (0.400, 0.093, 0.012),
+                (0.400, -0.036, 0.012),
+            ] {
+                add(right * (sign * x) + forward * y + up * z);
+            }
+        }
+        add(forward * 0.190 + up * 0.008);
+        add(forward * 0.020 - up * 0.050);
+        add(up * 0.137 - forward * 0.172);
+        add(up * 0.014 - forward * 0.225);
+        return;
+    }
+    let tangent = right * v.dot(forward) - forward * v.dot(right);
+    let side = if tangent.length() > 0.01 { unit(tangent) } else { right };
+    let along = forward * side.dot(right) - right * side.dot(forward);
     if p.ducted {
         // Match the libfpv duct radii, belly depth, upper rim and canopy
         // height in metres. Two centre tracks plus at most three per motor.

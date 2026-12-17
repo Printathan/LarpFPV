@@ -9,12 +9,17 @@ pub enum Airframe {
     Five,
     Air65,
     Meteor75,
+    Chupito,
 }
 
 impl Airframe {
     /// Check live geometry first. An old preset on disk can briefly lag a change
     /// in the flight menu, and another ducted aircraft can use the same prop.
     pub fn candidate(p: &Props) -> Self {
+        // The aft pusher is also five inches. It never identifies a quad.
+        if p.chupito() {
+            return Self::Chupito;
+        }
         if p.five_inch() {
             return Self::Five;
         }
@@ -45,7 +50,7 @@ impl Airframe {
     /// Both pilot tracking and glass inspection use the same native frames.
     /// A whoop must match the confirmed preset and the live motor geometry.
     pub fn supports_los(self, p: &Props) -> bool {
-        p.five_inch()
+        p.five_inch() || (self == Self::Chupito && p.chupito())
             || (matches!(self, Self::Air65 | Self::Meteor75) && Self::candidate(p) == self)
     }
 
@@ -57,23 +62,13 @@ impl Airframe {
         }
     }
 
-    /// In manifest order, each group holds frame, two blade hands and parked quad.
-    pub fn base(self) -> Option<usize> {
-        match self {
-            Self::Stock => None,
-            Self::Five => Some(0),
-            Self::Air65 => Some(4),
-            Self::Meteor75 => Some(8),
-        }
-    }
-
     /// Half the lateral motor span and shaft height from the mesh origin, metres.
     pub fn hub(self) -> (f32, f32) {
         match self {
             Self::Five => (0.079549514, 0.0303),
             Self::Air65 => (0.023, 0.026),
             Self::Meteor75 => (0.0286, 0.032),
-            Self::Stock => (0.0, 0.0),
+            Self::Stock | Self::Chupito => (0.0, 0.0),
         }
     }
 
@@ -107,6 +102,8 @@ impl Airframe {
             Self::Five => 0.047,
             Self::Air65 => 0.038,
             Self::Meteor75 => 0.043,
+            // The wing mesh is authored about the centre of gravity.
+            Self::Chupito => 0.0,
         }
     }
 }

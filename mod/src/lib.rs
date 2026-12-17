@@ -14,6 +14,7 @@ mod airframe;
 mod boxer;
 mod bridge;
 mod camera_guard;
+mod chase;
 mod gear;
 mod game_hud;
 mod listener;
@@ -148,7 +149,7 @@ struct Flight {
     recorded: replay::Scene,
     /// F1: the game's own camera shows instead of the drone's; the drone flies on.
     outside: bool,
-    /// Pilot tracking or the optional glass inspection view. The host keeps its FPV camera.
+    /// Pilot tracking, wing chase or glass inspection. The host keeps its FPV camera.
     los: Option<los::Tracking>,
     /// Confirmed flight geometry, independent of which render object we got.
     kind: Airframe,
@@ -205,7 +206,7 @@ fn option(i: usize) -> i32 {
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
-    module.description("LarpFPV: fly an FPV drone with your radio (F2 flies or parks, hold F2 for a fresh drone, F3 flips it upright (hold F3 on foot to save a map spot), F1 outside view (hold for tracking LOS), F4 settings)");
+    module.description("LarpFPV: fly an FPV drone with your radio (F2 flies or parks, hold F2 for a fresh drone, F3 flips it upright (hold F3 on foot to save a map spot), F1 outside view (hold for tracking LOS, Ctrl+F1 wing chase), F4 settings)");
     match module.setting_u64("bridge") {
         Some(at) => bridge::set(at),
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
@@ -254,7 +255,7 @@ fn register(module: &mut Mod) {
         // Keep the confirmed preset even if its drawable was disabled or failed.
         let mut probe_kind = Airframe::Stock;
         let mut view_key = los::Key::default();
-        let mut glass_chord = false;
+        let mut ctrl_view = false;
         let (mut last_timer, mut timer_moved, mut was_paused) = (0u32, 0u64, false);
         game.every(1, move |game| {
             // libfpv's settings window (fpvhost) is a window of this process too: while it is
@@ -285,25 +286,29 @@ fn register(module: &mut Mod) {
             let allowed = !watching && focused && !f1_settings && !was_paused && flight().is_some()
                 && !zrox_rt::win32::async_key_down(FLY_KEY) && !was_down;
             // Latch Ctrl while F1 is down so release order doesn't matter.
-            if allowed && view_down && model::inspection_enabled() && zrox_rt::win32::async_key_down(0x11) {
-                glass_chord = true;
+            if allowed && view_down && zrox_rt::win32::async_key_down(0x11) {
+                ctrl_view = true;
             }
             if let Some(action) = view_key.poll(view_down, allowed, game.now_ms()) {
                 if let Some(f) = flight().as_mut() {
-                    let inspect = glass_chord && !f.outside;
+                    let chase = ctrl_view && f.kind == Airframe::Chupito;
+                    let inspect = ctrl_view && !chase && !f.outside && model::inspection_enabled();
+                    let target = if chase { los::View::Chase }
+                        else if inspect { los::View::Inspection } else { los::View::Pilot };
                     match action {
-                        los::Action::Tap if !inspect => toggle_view(game, f),
+                        _ if chase && f.los.is_some_and(|v| v.view == los::View::Chase) => toggle_view(game, f),
+                        los::Action::Tap if !inspect && !chase => toggle_view(game, f),
                         _ if !bridge::get().ok().filter(|b| b.idle() && b.state()==bridge::STATE_FLYING)
                             .and_then(|b| b.props()).is_some_and(|p| f.kind.supports_los(&p)) => {
                             overlay::unsupported_los(game);
                         }
-                        _ => if let Err(e)=los::enter(game,f,inspect) {
-                            zrox::log!("larp-fpv: could not enter LOS: {e}");
+                        _ => if let Err(e)=los::enter(game,f,target) {
+                            zrox::log!("larp-fpv: could not enter outside view: {e}");
                         },
                     }
                 }
             }
-            if !allowed || !view_down { glass_chord = false; }
+            if !allowed || !view_down { ctrl_view = false; }
             // A tap parks the drone or flies on (on release); a hold gives a fresh drone.
             let down = focused && zrox_rt::win32::async_key_down(FLY_KEY);
             let now = game.now_ms();
@@ -369,7 +374,7 @@ fn register(module: &mut Mod) {
                 None
             };
             // War mode: the drone explodes on a vehicle or a person.
-            let war_on = option(bridge::OPT_WAR_MODE) == 1;
+            let war_on = probe_kind != Airframe::Chupito && option(bridge::OPT_WAR_MODE) == 1;
             match reacting_drone().filter(|_| war_on && !paused) {
                 Some((at, velocity)) => {
                     let (armed, rotation) = bridge::get().map_or((false, [f32::NAN; 4]), |b| (b.armed(), b.rotation()));
@@ -395,7 +400,7 @@ fn register(module: &mut Mod) {
             peds::update(game, if paused { None } else { reacting_drone() }, reactions);
             // Goggles on while a flight is on (take_off/fly_on), off once end_flight (or park) ends it.
             let pilot = flight().as_ref();
-            let tracking = pilot.and_then(|f| f.los).is_some_and(|v| !v.inspect);
+            let tracking = pilot.and_then(|f| f.los).is_some_and(|v| v.view == los::View::Pilot);
             gear::tick(game, pilot.is_some_and(|f| f.gear), paused, tracking);
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
             game_hud::update(game, (flight().is_some() || cinematic) && !paused);
@@ -595,6 +600,25 @@ const FOCUS_FROM_M: f32 = 15.0;
 /// Often enough that a fast drone (36 m/s at 130 km/h) does not outrun its own solid zone.
 const FOCUS_EVERY_MS: u64 = 300;
 
+fn follow_view(
+    game: &Game<'_>, f: &mut Flight, drone: Vec3, rotation: [f32; 4],
+    now: u64, surfaces: &[bridge::Plane],
+) -> Option<Vec3> {
+    let cam = f.los.as_mut()?;
+    match los::follow(game, cam, drone, rotation, f.kind, now, surfaces) {
+        Ok(dir) => dir,
+        Err(e) => {
+            zrox::log!("larp-fpv: LOS unavailable ({e}), returning to FPV");
+            if cam.view == los::View::Chase {
+                // The wing was already placed for this frame. Hide it before switching back.
+                if let Some(m) = f.model.as_mut() { m.suspend(game); }
+            }
+            toggle_view(game, f);
+            None
+        }
+    }
+}
+
 /// Keeps the flight going; returns the drone's height above the take-off point.
 fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Option<f32> {
     let now = game.now_ms();
@@ -701,9 +725,12 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
                 *probe_kind = confirmed;
                 // A refusal to create a prop must never revoke LOS eligibility.
                 // Retry the native model independently of preset revalidation.
-                let render = if b.drone_model() != 0 && confirmed != Airframe::Stock
+                // Reserve the wing even while its pack streams. A stock drone
+                // would be the wrong silhouette for a single-pusher aircraft.
+                let render = if confirmed == Airframe::Chupito || (b.drone_model() != 0
+                    && confirmed != Airframe::Stock
                     && now >= f.retry_native_at
-                    && (confirmed == f.render_kind || native_quad::spin_ready(confirmed, false))
+                    && (confirmed == f.render_kind || native_quad::spin_ready(confirmed, false)))
                 { confirmed } else { Airframe::Stock };
                 if render != f.render_kind {
                     f.render_kind = render;
@@ -711,7 +738,9 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
                     f.next_model_check = now;
                 }
             }
-            if f.los.is_some() && !f.kind.supports_los(&p) {
+            if f.los.is_some_and(|v| v.view == los::View::Chase) && !p.chupito() {
+                toggle_view(game, f);
+            } else if f.los.is_some() && !f.kind.supports_los(&p) {
                 zrox::log!("larp-fpv: leaving LOS after preset/geometry change, kind={:?}", f.kind);
                 toggle_view(game,f);
                 overlay::unsupported_los(game);
@@ -719,7 +748,8 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
             // Keep a usable stock fallback until its replacement exists.
             // A different private frame, however, belongs to the old preset.
             if f.model.as_ref().is_some_and(|m| b.drone_model() == 0
-                || (m.kind != Airframe::Stock && m.kind != f.render_kind)) {
+                || ((m.kind != Airframe::Stock || f.kind == Airframe::Chupito)
+                    && m.kind != f.render_kind)) {
                 if let Some(old) = f.model.take() { old.remove(); }
                 f.next_model_check = now;
                 f.model_attempts = 0;
@@ -727,22 +757,16 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
         }
     }
     let rotation = b.rotation();
-    let mut tracking_direction = None;
-    if let Some(cam) = f.los.filter(|_| !paused) {
-        match los::follow(game,cam,drone,rotation,f.kind,now) {
-            Ok(dir) => tracking_direction=dir,
-            Err(e) => {
-                zrox::log!("larp-fpv: LOS unavailable ({e}), returning to FPV");
-                toggle_view(game,f);
-            }
-        }
-    }
+    let chase = f.los.is_some_and(|cam| cam.view == los::View::Chase);
+    let tracking_direction = if !paused && !chase {
+        follow_view(game, f, drone, rotation, now, &[])
+    } else { None };
     // Only the render prop may move behind the lens. All probes still use the actual position.
     let fpv_view = !f.outside && game.cameras_rendering() && f.camera.is_rendering();
     // The prop's archetype may be missing at takeoff. Probe only on the game
     // thread, without creating a second entity while a drawable streams in.
     if f.model.as_ref().is_none_or(|m| m.kind != f.render_kind)
-        && !paused && b.drone_model() != 0 && b.idle()
+        && geometry.is_some() && !paused && b.drone_model() != 0 && b.idle()
         && b.state() == bridge::STATE_FLYING && now >= f.next_model_check
         && rotation.iter().all(|v| v.is_finite())
     {
@@ -753,7 +777,8 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
             if let Some(old) = f.model.replace(next) { old.remove(); }
             zrox::log!("larp-fpv: drone model recovered after {} checks", f.model_attempts);
             f.model_attempts = 0;
-        } else if f.model.is_none() && f.render_kind != Airframe::Stock && f.model_attempts % 10 == 3 {
+        } else if f.model.is_none() && !matches!(f.render_kind, Airframe::Stock | Airframe::Chupito)
+            && f.model_attempts % 10 == 3 {
             // Prefer the correct quad on every retry. Only back off if the
             // fallback actually exists, never when both creations failed.
             if let Some(stock) = model::Model::spawn(drone, model::rows(rotation), Airframe::Stock) {
@@ -791,6 +816,11 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     }
     let sweep = world::sweep(geometry.as_ref(), *probe_kind, rotation);
     let (mut planes, water) = world::surroundings(game, drone, b.velocity(), ignore.as_ref(), own, sweep);
+    // Chase needs the current surfaces, after we have moved the visible
+    // assembly. A separate ray before placement could see last frame's wing.
+    if chase && !paused {
+        follow_view(game, f, drone, rotation, now, &planes);
+    }
     if takeoff::support(&mut f.launch_floor, at, &mut planes) && f.probes == 0 {
         zrox::log!("larp-fpv: retaining measured take-off surface during streaming");
     }
@@ -875,6 +905,9 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
             planes.len(), water, f.probes as f32 / secs.max(1.0),
             player.as_ref().and_then(|p| p.position().ok()).map_or(-1.0, |p| p.distance(drone))
         );
+        if let Some(cam) = f.los.as_mut().filter(|c| c.view == los::View::Chase) {
+            zrox::log!("larp-fpv: chase minimum camera distance {:.3} m", cam.chase.take_min_range());
+        }
         f.probes = 0;
     }
     if f.outside {
@@ -997,9 +1030,9 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>, confirmed
         }
         if value(bridge::OPT_PROPS) == 0 {
             frame.props = if let Some(track) = replay {
-                track.props().map(|p| (p, track.kind()))
+                track.props().filter(|p| !p.chupito()).map(|p| (p, track.kind()))
             } else {
-                b.props().map(|p| (p, confirmed))
+                b.props().filter(|p| !p.chupito()).map(|p| (p, confirmed))
             };
         }
     }
