@@ -207,6 +207,8 @@ pub struct Props {
     pub axes: [f32; 9],
     pub center: [f32; 3],
     /// Per motor: hub x, y, z and rpm (+ turns from right toward forward).
+    /// On Chupito only, the pusher occupies 0..4 and elements 4 and 5 are
+    /// actual left and right servo travel, from -1 (down) to +1 (up).
     pub hubs: [f32; 16],
     pub broken: u32,
 }

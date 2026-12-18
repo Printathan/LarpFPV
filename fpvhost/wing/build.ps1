@@ -49,9 +49,15 @@ if ($Test) {
         foreach ($hz in 1000,500,8000) {
             & .\session_test.exe $hz
             if ($LASTEXITCODE) { throw "Switching aircraft failed at $hz Hz" }
+            & .\session_test.exe $hz elevons
+            if ($LASTEXITCODE) { throw "Elevon checks failed at $hz Hz" }
         }
+        & .\session_test.exe 1000 glide
+        if ($LASTEXITCODE) { throw 'Glide recording test failed' }
         & .\session_test.exe 1000 modes
         if ($LASTEXITCODE) { throw 'Wing navigation and wind test failed' }
+        & .\session_test.exe 1000 osd
+        if ($LASTEXITCODE) { throw 'Wing OSD test failed' }
         $without = (New-Item -ItemType Directory -Force -Path "$bin\no-wing").FullName
         Copy-Item -LiteralPath '.\libfpv.dll','.\session_test.exe' -Destination $without -Force
         & "$without\session_test.exe" 1000 missing

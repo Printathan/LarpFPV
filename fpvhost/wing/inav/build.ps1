@@ -9,12 +9,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $upstream = (Resolve-Path -LiteralPath $InavRoot).Path
 $revision = 'd44f2cf6e60cc9318b10551291b596370b5c957b'
-$head = git -C $upstream rev-parse --verify HEAD
-if ($LASTEXITCODE -or $head -ne $revision) {
-    throw "Expected iNavFlight/inav tag 9.0.1 at $revision"
+# The companion source ZIP contains pinned source trees without Git metadata.
+if (Test-Path -LiteralPath "$upstream\.git") {
+    $head = git -C $upstream rev-parse --verify HEAD
+    if ($LASTEXITCODE -or $head -ne $revision) {
+        throw "Expected iNavFlight/inav tag 9.0.1 at $revision"
+    }
+    $changes = git --no-optional-locks -C $upstream status --porcelain --untracked-files=all -- src/main src/test/unit LICENSE AUTHORS
+    if ($LASTEXITCODE -or $changes) { throw 'Use a clean checkout of the pinned INAV sources' }
+} elseif ((Get-Content -LiteralPath "$upstream\LarpFPV-revision.txt" -Raw).Trim() -ne $revision) {
+    throw "Expected the source snapshot for $revision"
 }
-$changes = git --no-optional-locks -C $upstream status --porcelain --untracked-files=all -- src/main src/test/unit LICENSE AUTHORS
-if ($LASTEXITCODE -or $changes) { throw 'Use a clean checkout of the pinned INAV sources' }
 
 $dir = (New-Item -ItemType Directory -Force -Path $Out).FullName
 # Internalize firmware symbols and discard unreachable drivers and modes.

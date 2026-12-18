@@ -9,12 +9,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $jsb = (Resolve-Path -LiteralPath $JSBSimRoot).Path
 $revision = '570e8115a102df8f877b11e0e59b964ea483e3c0'
-$head = git -C $jsb rev-parse --verify HEAD
-if ($LASTEXITCODE -or $head -ne $revision) {
-    throw "Expected JSBSim-Team/jsbsim tag v1.2.3 at $revision"
+# The companion source ZIP contains pinned source trees without Git metadata.
+if (Test-Path -LiteralPath "$jsb\.git") {
+    $head = git -C $jsb rev-parse --verify HEAD
+    if ($LASTEXITCODE -or $head -ne $revision) {
+        throw "Expected JSBSim-Team/jsbsim tag v1.2.3 at $revision"
+    }
+    $changes = git --no-optional-locks -C $jsb status --porcelain --untracked-files=all -- src CMakeLists.txt COPYING
+    if ($LASTEXITCODE -or $changes) { throw 'Use a clean checkout of the pinned JSBSim sources' }
+} elseif ((Get-Content -LiteralPath "$jsb\LarpFPV-revision.txt" -Raw).Trim() -ne $revision) {
+    throw "Expected the source snapshot for $revision"
 }
-$changes = git --no-optional-locks -C $jsb status --porcelain --untracked-files=all -- src CMakeLists.txt COPYING
-if ($LASTEXITCODE -or $changes) { throw 'Use a clean checkout of the pinned JSBSim sources' }
 
 $dir = (New-Item -ItemType Directory -Force -Path $Out).FullName
 $lib = "$dir\jsb\src\libJSBSim.a"

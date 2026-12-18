@@ -94,9 +94,11 @@ struct Wing {
         s.q = float(prop->GetPQR(2));
         s.r = float(prop->GetPQR(3));
         s.airspeed = float(fdm.GetAuxiliary()->GetVtrueFPS() * metre_per_ft);
+        s.elevons[0] = float(left);
+        s.elevons[1] = float(right);
         for (double v : {s.north, s.east, s.down})
             if (!std::isfinite(v)) return false;
-        for (float v : {s.vn, s.ve, s.vd, s.roll, s.pitch, s.yaw, s.p, s.q, s.r, s.airspeed})
+        for (float v : {s.vn, s.ve, s.vd, s.roll, s.pitch, s.yaw, s.p, s.q, s.r, s.airspeed, s.elevons[0], s.elevons[1]})
             if (!std::isfinite(v)) return false;
         *out = s;
         return true;

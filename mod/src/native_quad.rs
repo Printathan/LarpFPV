@@ -216,7 +216,7 @@ use crate::airframe::Airframe;
 
 impl Airframe {
     // Frame, moving parts, then complete static fallback. Quad groups have two
-    // blade hands and the wing has one aft pusher.
+    // blade hands. The wing has a pusher, two elevons, two servo arms and two pushrods.
     pub fn meshes(self) -> Option<core::ops::Range<usize>> {
         use crate::spin_files::CHUPITO_INDEX;
         Some(match self {
@@ -224,7 +224,7 @@ impl Airframe {
             Self::Five => 0..4,
             Self::Air65 => 4..8,
             Self::Meteor75 => 8..12,
-            Self::Chupito => CHUPITO_INDEX..CHUPITO_INDEX + 3,
+            Self::Chupito => CHUPITO_INDEX..CHUPITO_INDEX + 9,
         })
     }
 }

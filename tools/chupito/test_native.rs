@@ -3,6 +3,63 @@ use airframe::Airframe;
 use bridge::Props;
 mod chase;
 
+// Check both ends of the swept hinge in body and world space. The tip
+// cannot creep along the hinge, even when the aircraft is inverted.
+fn elevon_sweep(plane: [Vec3; 3]) {
+    let wing = Airframe::Chupito;
+    assert_eq!(part_count(wing), 8);
+    assert_eq!(part_count(Airframe::Five), 5);
+    let mut p = Props::default();
+    for (k, side) in [(0, -1.0), (1, 1.0)] {
+        let right = k == 1;
+        let pivot = part_poses(wing, plane, &p)[2 + k].offset;
+        let point =
+            |basis: [Vec3; 3], x: f32, y: f32, z: f32| basis[0] * x + basis[1] * y + basis[2] * z;
+        assert!(pivot.distance(point(plane, side * 0.185, -0.08997778, 0.00746346)) < 1e-6);
+        assert_eq!(elevon_basis(plane, right, f32::NAN), plane);
+        assert_eq!(elevon_basis(plane, right, 0.), plane);
+        assert_eq!(
+            elevon_basis(plane, right, 2.),
+            elevon_basis(plane, right, 1.)
+        );
+        for input in [-1., -0.8, -0.6, 0.6, 0.8, 1.] {
+            p.hubs[4 + k] = input;
+            p.hubs[4 + (1 - k)] = -input;
+            let poses = part_poses(wing, plane, &p);
+            let surface = poses[2 + k].basis;
+            assert_eq!(surface, elevon_basis(plane, right, input));
+            // Endpoints baked in each object's local coordinates, in metres.
+            // The rod eyes must stay on their pins even at the end stops.
+            let servo = poses[4 + k];
+            let rod = poses[6 + k];
+            let horn_pin = pivot
+                + point(
+                    surface,
+                    -side * 0.044,
+                    -0.01596936 + 0.0017,
+                    -0.001222116 + 0.019,
+                );
+            let servo_pin = servo.offset + point(servo.basis, 0., 0.0017, 0.019);
+            let rod_end = rod.offset + point(rod.basis, 0., 0.077, -0.001);
+            assert!(horn_pin.distance(rod.offset) < 1e-6);
+            assert!(servo_pin.distance(rod_end) < 1e-6);
+            assert!((horn_pin.distance(servo_pin) - 0.07700649).abs() < 1e-6);
+            for i in 0..3 {
+                assert!((surface[i].length() - 1.).abs() < 1e-5);
+                assert!(surface[i].dot(surface[(i + 1) % 3]).abs() < 1e-5);
+            }
+            let end = |r| point(r, side * 0.104, 0.037746, 0.002889);
+            assert!(end(surface).distance(end(plane)) < 0.00001);
+            let trailing = -surface[1] * 0.037;
+            let lift = trailing.dot(plane[2]);
+            assert!(input * lift > 0.);
+            if input.abs() == 1. {
+                assert!((0.016..0.019).contains(&lift.abs()));
+            }
+        }
+    }
+}
+
 fn chase_flight() {
     // At 30 game ticks/s the wing travels about a metre between draws.
     // Vary the step, speed and city coordinates. A stale world-space camera
@@ -127,6 +184,7 @@ fn main() {
             let right = Vec3::new(basis[0].x, -s * basis[0].z, c * basis[0].z);
             let up = Vec3::new(basis[2].x, -s * basis[2].z, c * basis[2].z);
             let plane = [right, travel, up];
+            elevon_sweep(plane);
             let at = Vec3::new(-6800., -100., 45.);
             let mut camera = chase::Chase::default();
             let (eye, dir) = camera.pose(at, plane, &[], 0).unwrap();
@@ -172,5 +230,5 @@ fn main() {
             }
         }
     }
-    println!("Chupito native selection, pusher basis, {samples} camera poses and sweeps and 148 wall scans passed");
+    println!("Chupito native selection, pusher basis, both elevons and linkages, {samples} camera poses and sweeps and 148 wall scans passed");
 }

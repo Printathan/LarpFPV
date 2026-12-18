@@ -132,7 +132,7 @@ impl Model {
     /// Leave the real drone parked at the live pose while the pilot watches
     /// another flight. Keep its objects so Stop can resume without streaming.
     pub fn suspend(&mut self, game: &Game<'_>) {
-        if self.spin.parts[0].is_some() && !self.spin.park(game) { self.stop_spin(); }
+        if self.spin.parts[0].is_some() && !self.spin.park(game, self.kind) { self.stop_spin(); }
         self.set_hidden(game, true);
     }
 
@@ -143,7 +143,7 @@ impl Model {
         track: &crate::bridge::Track, paused: bool, draw: bool,
     ) -> bool {
         if !self.alive() { return false; }
-        PARTS[10].store(self.obj, Ordering::Relaxed);
+        PARTS[RECORDED_MODEL].store(self.obj, Ordering::Relaxed);
         self.spin.replay_rate = Some(track.rate);
         let shown = if let Some(props) = track.props().filter(|_| self.kind != Airframe::Stock) {
             let origin = at - rows[2] * self.drop_m;
@@ -162,7 +162,7 @@ impl Model {
     }
 
     pub fn park(&mut self, game: &Game<'_>) {
-        if self.reflective_whoop() && self.alive() && self.spin.park(game) {
+        if self.reflective_whoop() && self.alive() && self.spin.park(game, self.kind) {
             zrox::log!("native spin: {:?} parked frame and rotors", self.kind);
         } else {
             self.stop_spin();
@@ -207,7 +207,7 @@ impl Model {
                     })
                 };
                 // Keep the parts together even when lens clearance requires temporarily
-                // hiding them. A quick reversal must not delete and recreate five objects.
+                // hiding them. A quick reversal must not delete and recreate the assembly.
                 let draw = setback.is_some();
                 let pos = at - rows[1] * setback.unwrap_or(0.0);
                 let origin = pos - rows[2] * self.drop_m;
@@ -248,7 +248,7 @@ impl Model {
             let handle = ScriptHandle(unsafe { engine::script_handle(obj) });
             game.entity_from_handle(handle).ok().and_then(|e| e.alpha().ok())
         };
-        let mut parts = [None; 5];
+        let mut parts = [None; MAX_PARTS];
         for (v, part) in parts.iter_mut().zip(self.spin.parts.iter()) {
             if let Some(part) = part.as_ref().filter(|part| part.valid()) {
                 *v = alpha(part.obj);
@@ -300,7 +300,7 @@ impl Model {
     }
 
     pub fn remove(self) {
-        let _ = PARTS[10].compare_exchange(self.obj, 0, Ordering::Relaxed, Ordering::Relaxed);
+        let _ = PARTS[RECORDED_MODEL].compare_exchange(self.obj, 0, Ordering::Relaxed, Ordering::Relaxed);
         if self.alive() {
             // SAFETY: still our live object.
             unsafe { engine::delete_object(self.obj) };

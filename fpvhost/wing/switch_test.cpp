@@ -6,6 +6,16 @@
 using namespace fpv;
 
 int main() {
+    CHECK(std::string_view(wingPilotName("Pilot123").data())=="PILOT12");
+    // Heading increases clockwise. The font orders its arrows counterclockwise.
+    constexpr float sector=3.14159265f/8;
+    const uint8_t directions[] = {0x68,0x67,0x66,0x65,0x64,0x63,0x62,0x61,
+                                  0x60,0x6f,0x6e,0x6d,0x6c,0x6b,0x6a,0x69};
+    for (int i=-16;i<32;++i) {
+        CHECK(wingHomeArrow((i-.49f)*sector)==directions[(i+16)%16]);
+        CHECK(wingHomeArrow((i+.49f)*sector)==directions[(i+16)%16]);
+    }
+
     struct Binding { int axis=-1, button=-1; };
     struct Mapping { Binding channels[10]{}; } map;
     struct Device { std::array<float,8> axes{}; std::array<uint8_t,16> buttons{}; } device;

@@ -12,7 +12,8 @@ WingState state{};
 Guidance guidance{};
 int publish(ChupitoSample *s, float power) {
     *s = {state.vn, state.ve, state.vd, state.roll, state.pitch, state.yaw,
-          state.p, state.q, state.r, state.airspeed, power, guidance.circling};
+          state.p, state.q, state.r, state.airspeed, power, guidance.circling,
+          {state.elevons[0], state.elevons[1]}};
     for (float x : {s->vn, s->ve, s->vd, s->roll, s->pitch, s->yaw, s->p, s->q, s->r, s->airspeed, power})
         if (!std::isfinite(x)) return 0;
     return state.airspeed < 150.0f;

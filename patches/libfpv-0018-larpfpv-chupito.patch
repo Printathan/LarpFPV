@@ -1,19 +1,29 @@
 diff --git a/include/libfpv.h b/include/libfpv.h
 --- a/include/libfpv.h
 +++ b/include/libfpv.h
-@@ -560,6 +560,7 @@
+@@ -557,6 +557,8 @@
+      * chase views; in the LOS and pilot views its camera is already there.
+      * See docs/INTEGRATION.md#audio. */
+     FPV_DRONE_HEARD_FROM_PILOT = 1u << 12,
++    FPV_DRONE_CHUPITO = 1u << 14, /* single pusher, INAV */
++    FPV_DRONE_WING_AIRBORNE = 1u << 15, /* launch to touchdown, including a disarmed glide */
      /* The frame comes from a flight recording (a replay: F8 > Replay,
       * fpv_replay_play, fpv_replay_sample), not from the simulation. See
       * docs/INTEGRATION.md#replays. */
-+    FPV_DRONE_CHUPITO = 1u << 14, /* single pusher, INAV */
-     FPV_DRONE_REPLAY = 1u << 13
- #if defined(LIBFPV_KAMIKAZE)
-     ,
+@@ -806,6 +808,9 @@
+     /* Replay-only rate for the external rotors and recorded airframe ID. */
+     float recorded_speed;
+     char recorded_preset[64];
++    /* FPV_DRONE_CHUPITO only. Actual left and right elevon travel [-1,1],
++     * trailing edge up positive. Zero on the ground and in older recordings. */
++    float elevons[2];
+ } fpv_frame;
+
+ typedef enum fpv_camera_kind {
 diff --git a/src/client/api.cpp b/src/client/api.cpp
 --- a/src/client/api.cpp
 +++ b/src/client/api.cpp
-@@ -13,6 +13,7 @@
- 
+@@ -14,5 +14,6 @@
  #include "config/bf_config.h"
  #include "lib.h"
 +#include "chupito.h"
@@ -22,7 +32,7 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
  #include "util/fs.h"
 @@ -27,6 +28,33 @@
  namespace fpv {
- 
+
  void silenceAudio();  // api_present.cpp
 +extern const ChupitoApi *chupito;
 +void initChupito();
@@ -51,10 +61,10 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
 +    p.betaflightDiff.clear();
 +    presets.push_back(std::move(p));
 +}
- 
+
  Lib &lib() {
      // Never destroyed: internal threads may outlive static destruction.
-@@ -74,6 +102,29 @@
+@@ -74,6 +102,51 @@
                                         : HearFrom::Auto;
          s.osdStyle = j.value("osdStyle", s.osdStyle);
          s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
@@ -78,13 +88,35 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
 +            pick("loiterAux", w.loiterAux, 0, lastSwitch);
 +            pick("returnAux", w.returnAux, 0, lastSwitch);
 +            pick("pad", w.pad, 0, 4);
++            if (prefs.contains("osd") && prefs["osd"].is_object()) {
++                const auto &osd = prefs["osd"];
++                if (osd.contains("homeAlways") && osd["homeAlways"].is_boolean())
++                    w.osd.homeAlways = osd["homeAlways"].get<bool>();
++                for (int i = 0; i < wingFieldCount; ++i) {
++                    const char *key = wingElements[i].key;
++                    if (!osd.contains(key) || !osd[key].is_object()) continue;
++                    const auto &item = osd[key];
++                    auto &pos = w.osd.slots[i];
++                    if (item.contains("visible") && item["visible"].is_boolean())
++                        pos.visible = item["visible"].get<bool>();
++                    auto coord = [&](const char *name, int fallback, int limit) {
++                        if (!item.contains(name) || !item[name].is_number_integer()) return fallback;
++                        return int(std::clamp(item[name].get<double>(), 0., double(limit - 1)));
++                    };
++                    w.osd.place(i, coord("column", pos.col, wingCols), coord("row", pos.row, wingRows));
++                }
++                // Only the old default aircraft label shared the new pilot slot.
++                auto &name = w.osd.slots[int(WingField::Name)];
++                if (!osd.contains("pilot") && name.col == 23 && name.row == 0)
++                    name.row = wingElements[int(WingField::Name)].initial.row;
++            }
 +            if (w.returnAux == w.loiterAux) w.loiterAux = 0;
 +            if (w.manualAux == w.returnAux || w.manualAux == w.loiterAux) w.manualAux = 0;
 +        }
          s.cameraFov = j.value("cameraFov", s.cameraFov);
          s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
          s.chaseSmoothing = j.value("chaseSmoothing", s.chaseSmoothing);
-@@ -168,6 +219,7 @@
+@@ -168,6 +241,7 @@
                                                             : "auto"},
                {"osdStyle", s.osdStyle},
                {"cameraUptilt", s.cameraUptilt},
@@ -92,7 +124,7 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
                {"cameraFov", s.cameraFov},
                {"cameraFisheye", s.cameraFisheye},
                {"chaseSmoothing", s.chaseSmoothing},
-@@ -195,6 +247,10 @@
+@@ -195,6 +269,16 @@
                {"pilotPose", s.pilotPose},
                {"standInDistance", s.standInDistance},
                {"standInReturnDistance", s.standInReturnDistance}};
@@ -100,10 +132,16 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
 +                   {"manualRoll", s.wing.manualRoll}, {"manualPitch", s.wing.manualPitch}, {"manualExpo", s.wing.manualExpo},
 +                   {"radius", s.wing.radius}, {"returnHeight", s.wing.returnHeight}, {"manualAux", s.wing.manualAux},
 +                   {"loiterAux", s.wing.loiterAux}, {"returnAux", s.wing.returnAux}, {"pad", s.wing.pad}};
++    auto &osd = j["chupito"]["osd"];
++    osd["homeAlways"] = s.wing.osd.homeAlways;
++    for (int i = 0; i < wingFieldCount; ++i) {
++        const auto &pos = s.wing.osd.slots[i];
++        osd[wingElements[i].key] = {{"visible", pos.visible}, {"column", pos.col}, {"row", pos.row}};
++    }
      if (!s.controlKeys.empty()) j["controlKeys"] = s.controlKeys;
      if (!s.hintsSeen.empty()) j["hintsSeen"] = s.hintsSeen;
      j["recordFlights"] = s.recordFlights;
-@@ -277,6 +333,7 @@
+@@ -277,6 +361,7 @@
  void syncBetaflightCameraAngle() {
      Lib &L = lib();
      const DronePreset &p = currentPreset();
@@ -111,7 +149,15 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
      float tilt = L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg;
      int deg = std::clamp((int)std::lround(tilt), 0, 90);
      std::string out;
-@@ -391,6 +448,7 @@
+@@ -289,5 +374,7 @@
+ fpv_result selectPreset(const std::string &key, bool applyToFlight) {
+     Lib &L = lib();
++    if (applyToFlight && L.droneExists && L.lastFrameValid && (L.lastFrame.flags & FPV_DRONE_WING_AIRBORNE))
++        return setError(FPV_ERROR_BUSY, "land or reset the wing before switching aircraft");
+     int idx = key.empty() ? L.presetIndex : findPreset(key);
+     if (idx < 0) return setError(FPV_ERROR_NOT_FOUND, "no preset named \"%s\"", key.c_str());
+     L.presetIndex = idx;
+@@ -391,6 +478,7 @@
      std::vector<DronePreset> presets = loadPresetDirectory(L.presetDir, errors);
      for (auto &e : errors) FPV_LOGW("preset ignored: %s", e.c_str());
      if (presets.empty()) presets.push_back(builtinDefaultPreset());
@@ -119,7 +165,7 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
      L.presets = std::move(presets);
      int idx = findPreset(fileName);
      L.presetIndex = idx >= 0 ? idx : 0;
-@@ -456,6 +514,7 @@
+@@ -456,6 +544,7 @@
      // the overlay must stay reachable with the key the game chose
      int toggleKey = L.settings.overlayToggleKey;
      L.settings = Settings{};
@@ -127,13 +173,14 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
      if (L.saveHostWind && L.hostWindEnabled) {
          L.hostWindEnabled = false;
          L.saveHostWind(0);
-@@ -715,7 +774,11 @@
+@@ -715,7 +804,12 @@
      L.presets = loadPresetDirectory(L.presetDir, errors);
      for (auto &e : errors) FPV_LOGW("preset ignored: %s", e.c_str());
      if (L.presets.empty()) L.presets.push_back(builtinDefaultPreset());
 +    initChupito();
 +    addChupito(L.presets);
      loadSettings();
++    L.settings.wing.pilot = wingPilotName(L.hostTitle);
 +    wingPanel.stop();
 +    wingPanel.publish(L.settings.wing);
      for (auto &kv : L.settings.controlKeys) L.input.setControlKey(kv.first, kv.second);
@@ -142,7 +189,20 @@ diff --git a/src/client/api.cpp b/src/client/api.cpp
 diff --git a/src/client/api_replay.cpp b/src/client/api_replay.cpp
 --- a/src/client/api_replay.cpp
 +++ b/src/client/api_replay.cpp
-@@ -151,7 +151,13 @@
+@@ -109,6 +109,12 @@
+     for (int i = 0; i < 4; i++) {
+         const fpv_motor_state &m = f.motors[i];
+         r.motors[i] = {m.thrust_newton, m.current_amp, m.temperature_c, m.command, m.flags};
++    }
++    // Wing recordings have one motor. Reuse the two spare command fields
++    // on disk only. Existing wing clips have zeroes here (neutral surfaces).
++    if (r.flags & FPV_DRONE_CHUPITO) {
++        r.motors[1].command = f.elevons[0];
++        r.motors[2].command = f.elevons[1];
+     }
+     r.batVoltage = f.battery.voltage;
+     r.batCellVoltage = f.battery.cell_voltage;
+@@ -151,7 +157,13 @@
      static std::string s_presetFile, s_presetJson;
      if (s_presetFile != p.fileName) {
          s_presetFile = p.fileName;
@@ -157,19 +217,52 @@ diff --git a/src/client/api_replay.cpp b/src/client/api_replay.cpp
      }
      ctx.presetJson = s_presetJson;
      ctx.osdRows = osdVisibleRows();
+@@ -366,6 +378,11 @@
+         put3(o.position, cv.dirToHost(meta.motorPos[i]) * cv.unitsPerMeter());
+         o.spin_direction = kSpin[i];
+         o.flags = m.flags;
++    }
++    if (flags & FPV_DRONE_CHUPITO) {
++        f.elevons[0] = fr.motors[1].command;
++        f.elevons[1] = fr.motors[2].command;
++        f.motors[1].command = f.motors[2].command = 0.f;
+     }
+     f.battery.voltage = fr.batVoltage;
+     f.battery.cell_voltage = fr.batCellVoltage;
+@@ -651,7 +668,8 @@
+     Lib &L = lib();
+     if (L.replay.playing && !L.replay.ghost) return false;
+     if (L.hostName != "larp-fpv" && !cheatsLocked()) return false;
+-    return L.lastFrameValid && !(L.lastFrame.flags & FPV_DRONE_REPLAY) && (L.lastFrame.flags & FPV_DRONE_ARMED);
++    return L.lastFrameValid && !(L.lastFrame.flags & FPV_DRONE_REPLAY) &&
++           (L.lastFrame.flags & (FPV_DRONE_ARMED | FPV_DRONE_WING_AIRBORNE));
+ }
+
+ static std::shared_ptr<Recording> openRecording(const char *path, std::string &error) {
 diff --git a/src/client/frame.cpp b/src/client/frame.cpp
 --- a/src/client/frame.cpp
 +++ b/src/client/frame.cpp
-@@ -672,6 +672,7 @@
+@@ -672,11 +672,19 @@
      if (cur.turtle) flags |= FPV_DRONE_TURTLE;
      if (cur.osdDisabled) flags |= FPV_DRONE_OSD_DISABLED;
      if (cur.active && radioActive(cur)) flags |= FPV_DRONE_RADIO_ACTIVE;
-+    if (currentPreset().chupito) flags |= FPV_DRONE_CHUPITO;
++    if (currentPreset().chupito) {
++        flags |= FPV_DRONE_CHUPITO;
++        if (cur.wingAirborne) flags |= FPV_DRONE_WING_AIRBORNE;
++    }
      if (hearsFromPilot()) flags |= FPV_DRONE_HEARD_FROM_PILOT;
  #if defined(LIBFPV_KAMIKAZE)
      if (cur.active && cur.warhead.state == WarheadState::Detonated) flags |= FPV_DRONE_DETONATED;
-@@ -699,7 +700,7 @@
- 
+ #endif
+     f.flags = flags;
++    if (flags & FPV_DRONE_CHUPITO) {
++        f.elevons[0] = cur.elevons[0];
++        f.elevons[1] = cur.elevons[1];
++    }
+     f.arming_disable_flags = cur.armingDisableFlags;
+     std::string why;
+ #if defined(LIBFPV_KAMIKAZE)
+@@ -700,6 +708,6 @@
      // --- cameras ---------------------------------------------------------------
      const DronePreset &p = currentPreset();
 -    float tilt = (L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg) * kPi / 180.0f;
@@ -185,13 +278,13 @@ diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
  // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
  #include "input/input.h"
 +#include "wing_controls.h"
- 
+
  #include <algorithm>
  #include <cctype>
 @@ -512,6 +513,7 @@
      radioLost = false;
      if (m_backend) m_backend->poll(m_devices);
- 
+
 +    uint32_t wingButtons = 0;
      InputStatus st;
      st.deviceCount = (int)m_devices.size();
@@ -224,7 +317,7 @@ diff --git a/src/client/lib.h b/src/client/lib.h
 +++ b/src/client/lib.h
 @@ -10,6 +10,7 @@
  #include <cstdint>
- 
+
  #include "config/preset.h"
 +#include "wing_controls.h"
  #include "input/input.h"
@@ -242,17 +335,67 @@ diff --git a/src/client/lib.h b/src/client/lib.h
 diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
 --- a/src/client/overlay/overlay.cpp
 +++ b/src/client/overlay/overlay.cpp
-@@ -467,9 +467,27 @@
- 
+@@ -468,8 +468,77 @@
  static void respawnDrone();  // the spawn point, repaired
- 
+
++// Shared font atlas and grid hit testing. Each aircraft owns its layout.
++static bool osdGrid(const uint8_t *cells, int rows, int style, int &col, int &row, int width, bool guides) {
++    const float maxCell = ImGui::GetFontSize() * (guides ? 1.25f : 0.9f);
++    const float cw = std::clamp(ImGui::GetContentRegionAvail().x / FPV_OSD_COLS, 1.f, maxCell);
++    const float chh = cw * 1.5f;
++    ImVec2 p0 = ImGui::GetCursorScreenPos();
++    ImVec2 size(cw * FPV_OSD_COLS, chh * rows);
++    ImDrawList *dl = ImGui::GetWindowDrawList();
++    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(60, 70, 60, 255));
++    if (guides) {
++        const ImU32 line = IM_COL32(255, 255, 255, 31);
++        for (int c = 1; c < FPV_OSD_COLS; ++c) {
++            const float x = p0.x + c * cw;
++            dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p0.y + size.y), line);
++        }
++        for (int r = 1; r < rows; ++r) {
++            const float y = p0.y + r * chh;
++            dl->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + size.x, y), line);
++        }
++    }
++    const float aw = (float)OsdRenderer::kAtlasW, ah = (float)OsdRenderer::kAtlasH;
++    int fontOff = style == FPV_OSD_STYLE_HD ? OsdRenderer::kGlyphW * 16 : 0;
++    for (int r = 0; r < rows; r++) {
++        for (int c = 0; c < FPV_OSD_COLS; c++) {
++            uint8_t g = cells[r * FPV_OSD_COLS + c];
++            if (g == 0 || g == ' ') continue;
++            ImVec2 a(p0.x + c * cw, p0.y + r * chh), b(a.x + cw, a.y + chh);
++            ImVec2 uv0(((g % 16) * OsdRenderer::kGlyphW + fontOff) / aw, (g / 16) * OsdRenderer::kGlyphH / ah);
++            ImVec2 uv1(uv0.x + OsdRenderer::kGlyphW / aw, uv0.y + OsdRenderer::kGlyphH / ah);
++            dl->AddImage(ImTextureRef((ImTextureID)FPV_TEXTURE_OSD_FONT), a, b, uv0, uv1);
++        }
++    }
++    if (width > 0 && col >= 0 && col < FPV_OSD_COLS && row >= 0 && row < rows) {
++        ImVec2 a(p0.x + col * cw, p0.y + row * chh);
++        dl->AddRect(a, ImVec2(a.x + width * cw, a.y + chh), IM_COL32(255, 220, 60, 255));
++    }
++#if defined(__vita__)
++    // on release, as a button: a finger that scrolls the page from here
++    // places nothing (touchScroll drops the press)
++    bool place = ImGui::InvisibleButton(guides ? "winggrid" : "osdgrid", size);
++#else
++    ImGui::InvisibleButton(guides ? "winggrid" : "osdgrid", size);
++    bool place = ImGui::IsItemClicked();
++#endif
++    if (!place) return false;
++    const ImVec2 m = ImGui::GetIO().MousePos;
++    col = std::clamp(int((m.x - p0.x) / cw), 0, FPV_OSD_COLS - 1);
++    row = std::clamp(int((m.y - p0.y) / chh), 0, rows - 1);
++    return true;
++}
++
 +#include "wing.inc"
 +
  void Overlay::tabFly() {
      Lib &L = lib();
      const fpv_frame &f = L.lastFrame;
 +    // Use exactly the same preset and EEPROM transaction as the Aircraft tab.
-+    bool lockedAircraft = L.droneExists && ((f.flags & (FPV_DRONE_ARMED | FPV_DRONE_REPLAY)) || cheatsLocked());
++    bool lockedAircraft = L.droneExists && ((f.flags & (FPV_DRONE_ARMED | FPV_DRONE_REPLAY | FPV_DRONE_WING_AIRBORNE)) || cheatsLocked());
 +    std::vector<const char*> names;
 +    for (const auto &p : L.presets) names.push_back(p.name.c_str());
 +    int choice = L.presetIndex;
@@ -270,7 +413,7 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      if (!L.droneExists) {
          ImGui::TextWrapped("No drone is spawned. The game spawns it; settings below still apply.");
      } else {
-@@ -484,7 +502,7 @@
+@@ -484,7 +553,7 @@
                  const char *h = armingHelp(tok);
                  bulletText("%s%s%s", tok, h[0] ? ": " : "", h);
              }
@@ -279,7 +422,7 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
              ImGui::TextWrapped("Ready: throttle down, flip the arm switch.");
          }
          if (f.flags & FPV_DRONE_FAILSAFE) ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "FAILSAFE");
-@@ -493,10 +511,10 @@
+@@ -493,10 +562,10 @@
  #endif
          if (f.flags & FPV_DRONE_CRASHED)
              ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "Crashed (broken props or burned motor): press Repair.");
@@ -292,16 +435,16 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
              ImGui::Text("Motor %d: %5.0f rpm  %4.1f A  %3.0f C  prop %3.0f%%", i + 1, f.motors[i].rpm,
                          f.motors[i].current_amp, f.motors[i].temperature_c, (1 - f.motors[i].prop_damage) * 100);
          }
-@@ -1280,7 +1298,7 @@
+@@ -1280,7 +1349,7 @@
      Lib &L = lib();
      bool armed = L.droneExists && (L.lastFrame.flags & FPV_DRONE_ARMED);
      // a new quad is a new battery and props: a repair, with cheats off only between flights
 -    bool quadLocked = cheatsLocked() && L.droneExists;
-+    bool quadLocked = L.droneExists && (cheatsLocked() || (L.lastFrame.flags & FPV_DRONE_REPLAY));
++    bool quadLocked = L.droneExists && (cheatsLocked() || (L.lastFrame.flags & (FPV_DRONE_REPLAY | FPV_DRONE_WING_AIRBORNE)));
      ImGui::BeginDisabled(quadLocked);
      for (size_t i = 0; i < L.presets.size(); i++) {
          const DronePreset &p = L.presets[i];
-@@ -1297,11 +1315,17 @@
+@@ -1297,11 +1366,17 @@
          ImGui::PopID();
      }
      ImGui::EndDisabled();
@@ -320,9 +463,9 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      const PhysicsParams &s = p.physics;
      float arm = std::sqrt(s.quadMotorPos[0].x * s.quadMotorPos[0].x + s.quadMotorPos[0].z * s.quadMotorPos[0].z);
      ImGui::Text("All-up weight   %.0f g", s.quadMass * 1000);
-@@ -1439,6 +1463,10 @@
+@@ -1439,6 +1514,10 @@
  }
- 
+
  void Overlay::tabRates() {
 +    if (currentPreset().chupito) {
 +        wingRates(lib().settings.wing);
@@ -331,9 +474,9 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      Lib &L = lib();
      m_bf.refresh(wallSeconds());
      static const char *types[] = {"BETAFLIGHT", "RACEFLIGHT", "KISS", "ACTUAL", "QUICK"};
-@@ -1511,6 +1539,11 @@
+@@ -1511,6 +1590,11 @@
  }
- 
+
  void Overlay::tabTuning() {
 +    if (currentPreset().chupito) {
 +        sectionTitle("TBS Chupito");
@@ -343,21 +486,70 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      m_bf.refresh(wallSeconds());
      ImGui::TextWrapped("Betaflight's simplified tuning. Sliders apply instantly; 100 is the default.");
      struct S {
-@@ -1562,6 +1595,11 @@
- }
- 
+@@ -1564,5 +1648,9 @@
  void Overlay::tabOsd() {
+     Lib &L = lib();
 +    if (currentPreset().chupito) {
-+        sectionTitle("TBS Chupito");
-+        ImGui::TextWrapped("Use Fly for wing modes and Rates for Acro and Manual tuning. Select a quad to edit its Betaflight settings.");
++        wingOsd(L.settings.wing, m_wingOsdSelected);
 +        return;
 +    }
-     Lib &L = lib();
      m_bf.refresh(wallSeconds());
      int style = L.settings.osdStyle;
-@@ -1732,6 +1770,11 @@
+     if (ui::radioButton("Analog look", style == FPV_OSD_STYLE_ANALOG)) style = FPV_OSD_STYLE_ANALOG;
+@@ -1683,46 +1771,11 @@
+     // preview grid drawn with the OSD font texture
+     // NTSC cameras show 13 rows: Betaflight keeps elements within them
+     const int rows = osdVisibleRows();
+-    float cw = std::min(ImGui::GetFontSize() * 0.9f, ImGui::GetContentRegionAvail().x / FPV_OSD_COLS), chh = cw * 1.5f;
+-    ImVec2 p0 = ImGui::GetCursorScreenPos();
+-    ImVec2 size(cw * FPV_OSD_COLS, chh * rows);
+-    ImDrawList *dl = ImGui::GetWindowDrawList();
+-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(60, 70, 60, 255));
+-    const float aw = (float)OsdRenderer::kAtlasW, ah = (float)OsdRenderer::kAtlasH;
+-    int fontOff = style == FPV_OSD_STYLE_HD ? OsdRenderer::kGlyphW * 16 : 0;
+-    for (int r = 0; r < rows; r++) {
+-        for (int c = 0; c < FPV_OSD_COLS; c++) {
+-            uint8_t g = L.lastFrame.osd[r * FPV_OSD_COLS + c];
+-            if (g == 0 || g == ' ') continue;
+-            ImVec2 a(p0.x + c * cw, p0.y + r * chh), b(a.x + cw, a.y + chh);
+-            ImVec2 uv0(((g % 16) * OsdRenderer::kGlyphW + fontOff) / aw, (g / 16) * OsdRenderer::kGlyphH / ah);
+-            ImVec2 uv1(uv0.x + OsdRenderer::kGlyphW / aw, uv0.y + OsdRenderer::kGlyphH / ah);
+-            dl->AddImage(ImTextureRef((ImTextureID)FPV_TEXTURE_OSD_FONT), a, b, uv0, uv1);
+-        }
+-    }
+     const bool haveSel = m_bf.has(m_osdSelected);
+-    if (haveSel) {
+-        // outline the selected element's cell
+-        int sp = m_bf.num(m_osdSelected, 0), sc = osdPosColumn(sp), sr = osdPosRow(sp);
+-        if ((sp & profileFlag) && sc < FPV_OSD_COLS && sr < rows) {
+-            ImVec2 a(p0.x + sc * cw, p0.y + sr * chh);
+-            dl->AddRect(a, ImVec2(a.x + cw, a.y + chh), IM_COL32(255, 220, 60, 255));
+-        }
+-    }
+-#if defined(__vita__)
+-    // on release, as a button: a finger that scrolls the page from here
+-    // places nothing (touchScroll drops the press)
+-    bool place = ImGui::InvisibleButton("osdgrid", size);
+-#else
+-    ImGui::InvisibleButton("osdgrid", size);
+-    bool place = ImGui::IsItemClicked();
+-#endif
+-    if (place && haveSel) {
+-        ImVec2 m = ImGui::GetIO().MousePos;
+-        int c = std::clamp((int)((m.x - p0.x) / cw), 0, FPV_OSD_COLS - 1);
+-        int r = std::clamp((int)((m.y - p0.y) / chh), 0, rows - 1);
+-        m_bf.set(m_osdSelected, osdPosMoved(m_bf.num(m_osdSelected, 0), c, r, profileFlag), true);
+-    }
++    const int sp = haveSel ? m_bf.num(m_osdSelected, 0) : 0;
++    int col = osdPosColumn(sp), row = osdPosRow(sp);
++    if (osdGrid(L.lastFrame.osd, rows, style, col, row, (sp & profileFlag) ? 1 : 0, false) && haveSel)
++        m_bf.set(m_osdSelected, osdPosMoved(sp, col, row, profileFlag), true);
+     if (haveSel) {
+         int pos = m_bf.num(m_osdSelected, 0);
+         ImGui::Text("%s: column %d, row %d%s", osdElementLabel(m_osdSelected).c_str(), osdPosColumn(pos),
+@@ -1732,6 +1785,11 @@
  }
- 
+
  void Overlay::tabImport() {
 +    if (currentPreset().chupito) {
 +        sectionTitle("TBS Chupito");
@@ -367,7 +559,7 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      ImGui::TextWrapped(
          "Paste the output of `diff all` from your real quad's Betaflight CLI. Hardware lines (resources, serial, "
          "motor protocol, VTX...) are skipped, ARM moves to AUX1 and other switches to AUX2-4. The rest of your "
-@@ -1784,14 +1827,15 @@
+@@ -1784,14 +1842,15 @@
  void Overlay::tabCamera() {
      Lib &L = lib();
      const DronePreset &p = currentPreset();
@@ -386,7 +578,7 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
          L.settings.cameraFov = fov;
      }
      if (L.config.flags & FPV_INIT_NO_LENS_DISTORTION) {
-@@ -1802,14 +1846,15 @@
+@@ -1802,14 +1861,15 @@
      }
      if (done) saveSettings();
      if (ImGui::Button("Use the drone's defaults")) {
@@ -404,9 +596,9 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      bool armed = false;
      if (m_cameraAnglePending && L.droneExists) {
          FlightSnapshot prev, cur;
-@@ -2236,6 +2281,11 @@
+@@ -2236,6 +2296,11 @@
  }
- 
+
  void Overlay::tabConfigurator() {
 +    if (currentPreset().chupito) {
 +        sectionTitle("TBS Chupito");
@@ -416,7 +608,7 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
      configuratorConnection();
      // libfpv's own, for every quad (settings.json): off by default
      sectionTitle("Power-up");
-@@ -2798,7 +2848,7 @@
+@@ -2798,7 +2863,7 @@
          if (cheatsLocked()) break;
          if (drone && ImGui::SmallButton("Repair")) fpv_drone_repair(&L.drone);
          if (drone) ImGui::SameLine();
@@ -425,7 +617,7 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
          break;
      case kHintArming:
          if (ImGui::SmallButton("Fly")) m_requestTab = &Overlay::tabFly;
-@@ -2817,7 +2867,7 @@
+@@ -2817,7 +2882,7 @@
          break;
      case kHintSignalLost:
          if (cheatsLocked()) break;
@@ -434,7 +626,17 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
          ImGui::SameLine();
          if (ImGui::SmallButton("Camera & sound")) m_requestTab = &Overlay::tabCamera;
          break;
-@@ -3163,7 +3213,7 @@
+@@ -3149,7 +3214,8 @@
+         ImGui::SetNextWindowPos(ImVec2(m_w * 0.5f, m_h * 0.5f), cond, ImVec2(0.5f, 0.5f));
+         ImGui::SetNextWindowSize(size, cond);
+     }
+-    if (ImGui::Begin("libfpv - FPV drone", m_embedded ? nullptr : &open, flags)) {
++    const char *title = L.hostTitle.empty() ? "libfpv - FPV drone" : L.hostTitle.c_str();
++    if (ImGui::Begin(title, m_embedded ? nullptr : &open, flags)) {
+         beginWrap();
+         for (int i = 0; i < kHintCount; i++)
+             if (m_hint[i]) hintSection(i);
+@@ -3163,7 +3229,7 @@
  #if defined(LIBFPV_KAMIKAZE) || defined(LIBFPV_KAMIKAZE_PROMOTE)
                                       {"Kamikaze", &Overlay::tabKamikaze},
  #endif
@@ -443,11 +645,21 @@ diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
                                       {"Rates", &Overlay::tabRates},
                                       {"Tuning", &Overlay::tabTuning},
                                       {"OSD", &Overlay::tabOsd},
+diff --git a/src/client/overlay/overlay.h b/src/client/overlay/overlay.h
+--- a/src/client/overlay/overlay.h
++++ b/src/client/overlay/overlay.h
+@@ -147,5 +147,6 @@
+     std::string m_importText, m_importReport;
+     std::string m_cliInput, m_cliOutput;
++    int m_wingOsdSelected = 0;
+     std::string m_osdSelected = "osd_vbat_pos";  // the OSD element setting being placed
+     std::string m_osdFilter;
+     bool m_cameraAnglePending = false;  // the uptilt changed in flight
 diff --git a/src/client/overlay/wing.inc b/src/client/overlay/wing.inc
 new file mode 100644
 --- /dev/null
 +++ b/src/client/overlay/wing.inc
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,190 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Included by overlay.cpp in namespace fpv. Only shown on the Chupito.
 +static std::string wingSwitchName(int id) {
@@ -479,7 +691,7 @@ new file mode 100644
 +    } else if (flying && mode==int(WingMode::Loiter)) {
 +        ImGui::Text("Loiter   /   %d m radius around the point where you switched",w.radius);
 +    } else if (!flying) {
-+        ImGui::TextWrapped("Arm at idle. Advance past 30%% to launch. Start near 50%%. Loiter and RTH become available in flight.");
++        ImGui::TextWrapped("Arm at idle and advance past 30%% to launch. Start near 50%%. In flight you can re-arm at any throttle or use Loiter and RTH.");
 +    } else {
 +        ImGui::TextUnformatted(mode==1 ? "Manual   /   Direct elevons, no gyro stabilization" :
 +                                          "Acro   /   INAV rate control");
@@ -555,6 +767,122 @@ new file mode 100644
 +    }
 +    if (changed) { wingPanel.publish(w); saveSettings(); }
 +}
++
++// Use sample readings so that even a parked aircraft can be laid out.
++static void wingOsd(WingSettings &w, int &selected) {
++    static_assert(wingCols == FPV_OSD_COLS && wingRows == FPV_OSD_ROWS);
++    auto &layout = w.osd;
++    bool changed = false;
++    sectionTitle("INAV wing OSD");
++    ImGui::TextWrapped("Check a box to show an element. Select its name, then click the grid to place it. Changes save automatically.");
++    const auto &st = ImGui::GetStyle();
++    const float em = ImGui::GetFontSize();
++    const float space = ImGui::GetContentRegionAvail().x;
++    const bool stacked = space < (18.f + .6f * wingCols) * em + st.ItemSpacing.x;
++    const float listW = stacked ? space : 18.f * em;
++    const float listH = (ImGui::GetFrameHeight() + st.ItemSpacing.y) * (stacked ? 7 : wingFieldCount)
++                        + 2 * (st.WindowPadding.y + st.ChildBorderSize);
++    ImGui::BeginGroup();
++    ImGui::BeginChild("wing-elements", ImVec2(listW, listH), ImGuiChildFlags_Borders);
++    beginWrap();
++    for (int i = 0; i < wingFieldCount; ++i) {
++        const auto &item = wingElements[i];
++        ImGui::PushID(item.key);
++        if (ui::checkbox("##visible", &layout.slots[i].visible)) {
++            selected = i;
++            changed = true;
++        }
++        ImGui::SameLine();
++        if (ui::selectable(item.label, selected == i)) selected = i;
++        ImGui::PopID();
++    }
++    ImGui::PopTextWrapPos();
++    ImGui::EndChild();
++    ImGui::BeginDisabled(!layout.slots[int(WingField::Home)].visible);
++    changed |= ui::checkbox("Home distance in all modes", &layout.homeAlways);
++    ImGui::EndDisabled();
++    if (ImGui::Button("Reset wing layout")) {
++        layout = WingOsd{};
++        selected = 0;
++        changed = true;
++    }
++    ImGui::EndGroup();
++
++    if (!stacked) ImGui::SameLine();
++    ImGui::BeginGroup();
++    WingGrid preview;
++    preview.fill(' ');
++    auto sample = [&](int index) {
++        const auto field = WingField(index);
++        layout.write(preview, field, field == WingField::Pilot ? w.pilot.data() : wingElements[index].sample);
++    };
++    int overlap = -1;
++    const auto &item = wingElements[selected];
++    auto &pos = layout.slots[selected];
++    for (int i = 0; i < wingFieldCount; ++i) {
++        if (i == selected) continue;
++        sample(i);
++        const auto &other = layout.slots[i];
++        if (pos.visible && other.visible && pos.row == other.row &&
++            pos.col < other.col + wingElements[i].width && other.col < pos.col + item.width)
++            overlap = i;
++    }
++    sample(selected);
++    ImGui::Text("%s   /   %s", item.label, pos.visible ? "Visible" : "Hidden");
++    int col = pos.col, row = pos.row;
++    if (osdGrid(preview.data(), wingRows, FPV_OSD_STYLE_ANALOG, col, row, pos.visible ? item.width : 0, true)) {
++        layout.place(selected, col, row);
++        pos.visible = true;
++        changed = true;
++    }
++    ImGui::Text("Column %d   Row %d   /   Sample readings", pos.col + 1, pos.row + 1);
++    if (overlap >= 0) ImGui::TextColored(ImVec4(1.f, .76f, .36f, 1.f), "Overlaps %s", wingElements[overlap].label);
++    if (selected == int(WingField::Prompts))
++        ImGui::TextWrapped("RXLOSS and respawn alerts stay visible at this position.");
++    if (selected == int(WingField::Home) && !layout.homeAlways)
++        ImGui::TextWrapped("Home distance appears in Loiter and RTH.");
++    if (selected == int(WingField::Direction))
++        ImGui::TextWrapped("The arrow points home relative to the nose. Up means straight ahead.");
++    ImGui::TextDisabled("Set OSD to Wing on the Fly tab to use this layout.");
++    ImGui::EndGroup();
++    if (changed) {
++        wingPanel.publish(w);
++        saveSettings();
++    }
++}
+diff --git a/src/client/replay/recorder.cpp b/src/client/replay/recorder.cpp
+--- a/src/client/replay/recorder.cpp
++++ b/src/client/replay/recorder.cpp
+@@ -167,7 +167,11 @@
+     m_lastPortal = f.portalPasses;
+     m_wasCrashed = f.crashed;
+
+-    if (f.armed && !m_wasArmed) {
++    // Preserve real arm markers above. A motor cut on a gliding wing
++    // must not start the recording tail or let the Replay tab settle it.
++    const bool flying = f.armed || (f.frame && (f.frame->flags & FPV_DRONE_WING_AIRBORNE));
++    const bool recordingFlight = m_flightStart >= 0 && m_saveAt < 0;
++    if (flying && !recordingFlight) {
+         if (m_saveAt >= 0) {
+             m_saveAt = -1;  // armed again before the save: one flight
+         } else {
+@@ -185,7 +189,7 @@
+         }
+         m_armedAt = t;
+     }
+-    if (!f.armed && m_wasArmed && m_flightStart >= 0) {
++    if (!flying && recordingFlight) {
+         m_armedFor += t - m_armedAt;
+         m_disarmedAt = t;
+         m_saveAt = t + kRearmWindow;
+@@ -303,6 +307,6 @@
+ void Recorder::endFlight() {
+     if (m_flightStart < 0) return;
+-    if (m_wasArmed) m_armedFor += m_last - m_armedAt;
++    if (m_saveAt < 0) m_armedFor += m_last - m_armedAt;
+     if (m_armedFor >= kMinArmed || m_flightKept) saveRange(m_flightStart, flightEnd(), m_flightKept, m_flightPath);
+     m_flightStart = m_saveAt = -1;
+     m_wasArmed = false;
 diff --git a/src/client/util/platform.cpp b/src/client/util/platform.cpp
 --- a/src/client/util/platform.cpp
 +++ b/src/client/util/platform.cpp
@@ -563,12 +891,12 @@ diff --git a/src/client/util/platform.cpp b/src/client/util/platform.cpp
  // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
  #include "util/platform.h"
 +#include "chupito.h"
- 
+
  #include <atomic>
  #include <cstdlib>
 @@ -22,6 +23,32 @@
  #endif
- 
+
  namespace fpv {
 +
 +// Initialise once, before the simulator thread starts. A missing optional
@@ -596,14 +924,14 @@ diff --git a/src/client/util/platform.cpp b/src/client/util/platform.cpp
 +#endif
 +}
 +
- 
+
  #if defined(_WIN32)
  static std::string utf8(const wchar_t *w) {
 diff --git a/src/server/sim/chupito.inc b/src/server/sim/chupito.inc
 new file mode 100644
 --- /dev/null
 +++ b/src/server/sim/chupito.inc
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,209 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Included in flight.cpp, in namespace fpv. Clock, input, wind, world and
 +// video belong to Flight. The optional backend owns the FC and aerodynamics.
@@ -619,22 +947,28 @@ new file mode 100644
 +            w.lastReceived = m_simTime;
 +        }
 +    }
-+    lost = lost || w.lastReceived < 0 || m_simTime - w.lastReceived > .25;
++    // After a disconnect, wait for a fresh packet before checking the switch.
++    if (lost) w.lastReceived = -1;
++    lost = w.lastReceived < 0 || m_simTime - w.lastReceived > .25;
 +    bool arm = !lost && w.rc[kAux1] > .4f;
 +    float throttle = lost ? 0.f : (w.rc[kThrottle]+1.f)*.5f;
-+    // An old high switch (including after a repair, swap or disconnect)
-+    // cannot launch a new airframe. A motor cut in the air leaves a glide.
++    // An arm request requires a valid switch-off first, including after
++    // signal loss, an impact, a reset or a change of aircraft.
 +    if (!arm) {
 +        w.armed = false;
-+        w.safe = !lost && !w.flying;
++        w.safe = !lost;
 +        if (w.held) {
 +            movePos(up()*-1.5f);
 +            w.held = false;
 +            ++m_teleports;
 +        }
-+    } else if (w.safe && !w.flying && !w.failed) {
++    } else if (w.safe && !w.failed) {
 +        w.safe = false;
-+        if (throttle <= .08f) {
++        if (w.flying) {
++            // Resume the ongoing glide with live inputs. Only a ground arm
++            // may lift the wing and start a new hand launch.
++            w.armed = true;
++        } else if (throttle <= .08f) {
 +            w.armed = w.held = true;
 +            Vec3 forward = rotate(m_rot, {0,0,1});
 +            m_rot = axisAngle({0,1,0}, std::atan2(forward.x,forward.z));
@@ -733,6 +1067,8 @@ new file mode 100644
 +    m_snap.wind = wind;
 +    m_snap.teleports = m_teleports;
 +    m_snap.motors = {};
++    for (int i = 0; i < 2; ++i)
++        m_snap.elevons[i] = w.flying ? w.sensor.elevons[i] : 0.f;
 +    auto &motor = m_snap.motors[0];
 +    motor.command = w.power;
 +    motor.rpm = w.rpm;
@@ -743,6 +1079,7 @@ new file mode 100644
 +    m_snap.batCurrent = motor.current;
 +    m_snap.mahDrawn = 0;
 +    m_snap.armed = w.armed;
++    m_snap.wingAirborne = w.flying;
 +    m_snap.failsafe = lost;
 +    m_snap.beeper = m_snap.beeperSwitch = m_snap.modeAngle = m_snap.modeHorizon = false;
 +    m_snap.crashed = m_snap.turtle = m_snap.osdDisabled = false;
@@ -759,33 +1096,48 @@ new file mode 100644
 +    updateVideo(dt);
 +    if (m_simTime >= w.nextOsd) {
 +        w.nextOsd = m_simTime + .05;
-+        auto osd = m_snap.osd;
++        WingGrid osd;
 +        osd.fill(' ');
-+        auto line = [&](int row,int col,const char *text) {
-+            std::memcpy(osd.data()+row*30+col, text, std::min<size_t>(30-col,std::strlen(text)));
++        const auto &layout = prefs.osd;
++        using Field = WingField;
++        auto put = [&](Field field, const char *fmt, auto... args) {
++            char text[32];
++            std::snprintf(text, sizeof text, fmt, args...);
++            layout.write(osd, field, text);
 +        };
-+        char text[30];
-+        const bool orbit = w.sensor.circling != 0;
-+        line(0,0, mode==WingMode::Return ? (orbit ? "RTH ORBIT" : "RTH") :
-+                  mode==WingMode::Loiter ? "LOITER" : mode==WingMode::Manual ? "INAV MANUAL" : "INAV ACRO");
-+        line(0,23,"CHUPITO");
-+        if (w.armed && w.flying && (mode==WingMode::Return || mode==WingMode::Loiter)) {
-+            std::snprintf(text,sizeof text,"HOME %.0f M",std::hypot(m_pos.z-w.home.z,m_pos.x-w.home.x));
-+            line(1,0,text);
-+        }
-+        std::snprintf(text,sizeof text,"%3.0f KM/H",w.flying ? w.sensor.airspeed*3.6f : 0.f);
-+        line(12,0,text);
-+        std::snprintf(text,sizeof text,"%3.0f%%",w.power*100.f);
-+        line(12,13,text);
++        layout.write(osd, Field::Mode, mode == WingMode::Return ? (w.sensor.circling ? "RTH ORBIT" : "RTH") :
++                    mode == WingMode::Loiter ? "LOITER" : mode == WingMode::Manual ? "INAV MANUAL" : "INAV ACRO");
++        layout.write(osd, Field::Pilot, prefs.pilot.data());
++        layout.write(osd, Field::Name, "CHUPITO");
++        put(Field::Airspeed, "%3.0f KM/H", w.flying ? w.sensor.airspeed * 3.6f : 0.f);
++        put(Field::Power, "%3.0f%%", w.power * 100.f);
++        put(Field::GroundSpeed, "GS %3.0f KM/H", std::hypot(m_vel.x, m_vel.z) * 3.6f);
++        layout.write(osd, Field::Crosshair, "+");
 +        if (w.flying) {
-+            std::snprintf(text,sizeof text,"%+.0f M",m_pos.y-w.launchHeight);
-+            line(12,21,text);
++            const int seconds = static_cast<int>(m_simTime - w.launchTime);
++            put(Field::Timer, "%02d:%02d", seconds / 60, seconds % 60);
++            put(Field::Height, "%+.0f M", m_pos.y - w.launchHeight);
++            put(Field::Climb, "%+.1f M/S", m_vel.y);
++            constexpr float degrees = 57.2957795f;
++            const int heading = int(std::lround(w.sensor.yaw * degrees));
++            put(Field::Heading, "HDG %03d", (heading % 360 + 360) % 360);
++
++            const Vec3 home = w.home - m_pos;
++            const float distance = std::hypot(home.x, home.z);
++            if (layout.homeAlways || (w.armed && (mode == WingMode::Return || mode == WingMode::Loiter)))
++                put(Field::Home, "HOME %.0f M", distance);
++            if (distance >= 1.f) {
++                const char arrow = char(wingHomeArrow(std::atan2(home.x, home.z) - w.sensor.yaw));
++                layout.write(osd, Field::Direction, std::string_view(&arrow, 1));
++            }
 +        }
-+        if (w.failed) line(6,4,"HOLD F2 TO RESPAWN");
-+        else if (lost) line(6,11,"RXLOSS");
-+        else if (w.held) line(6,4,"30% THROTTLE TO LAUNCH");
-+        else if (!w.armed && !w.flying) line(6,3,arm ? "LOWER THROTTLE  RE-ARM" : "ARM AT LOW THROTTLE");
-+        else if (!w.armed) line(6,10,"GLIDING");
++        // Alerts win over overlapping fields, even with ordinary prompts hidden.
++        if (w.failed) layout.write(osd, Field::Prompts, "HOLD F2 TO RESPAWN", 1, true);
++        else if (lost) layout.write(osd, Field::Prompts, "RXLOSS", 8, true);
++        else if (w.held) layout.write(osd, Field::Prompts, "30% THROTTLE TO LAUNCH", 1);
++        else if (!w.armed && !w.flying)
++            layout.write(osd, Field::Prompts, arm ? "LOWER THROTTLE  RE-ARM" : "ARM AT LOW THROTTLE");
++        else if (!w.armed) layout.write(osd, Field::Prompts, "GLIDING", 7);
 +        if(osd != m_snap.osd) { m_snap.osd = osd; ++m_snap.osdRevision; }
 +    }
 +}
@@ -797,7 +1149,7 @@ diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
  // SPDX-License-Identifier: GPL-3.0-or-later
  #include "sim/flight.h"
 +#include <cstdio>
- 
+
  #include <algorithm>
  #include <chrono>
 @@ -197,6 +198,18 @@
@@ -839,7 +1191,7 @@ diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
 @@ -1067,6 +1083,8 @@
      return com;
  }
- 
+
 +#include "chupito.inc"
 +
  void Flight::step(float dt, const float channels[kChannelCount], bool radioLost, bool controllerWarmup) {
@@ -861,7 +1213,7 @@ diff --git a/src/server/sim/flight.h b/src/server/sim/flight.h
 +++ b/src/server/sim/flight.h
 @@ -12,6 +12,7 @@
  #include <vector>
- 
+
  #include "config/preset.h"
 +#include "wing_controls.h"
  #include "fpv_math.h"
@@ -890,14 +1242,15 @@ diff --git a/src/shared/chupito.h b/src/shared/chupito.h
 new file mode 100644
 --- /dev/null
 +++ b/src/shared/chupito.h
-@@ -0,0 +1,25 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 +#pragma once
 +// Plain layout. No C++ ownership crosses into the optional Windows module.
 +enum class WingMode : int { Acro, Manual, Loiter, Return };
 +struct ChupitoSample {
 +    float vn, ve, vd, roll, pitch, yaw, p, q, r, airspeed, power;
 +    int circling;
++    float elevons[2];  // left and right after servo lag and slew limiting
 +};
 +struct ChupitoInput {
 +    float roll = 0, pitch = 0, power = 0;
@@ -915,26 +1268,39 @@ new file mode 100644
 +    void (*close)();
 +};
 +using GetChupitoApi = const ChupitoApi *(*)(unsigned abi);
-+constexpr unsigned kChupitoAbi = 2;
++constexpr unsigned kChupitoAbi = 3;
 diff --git a/src/shared/config/preset.h b/src/shared/config/preset.h
 --- a/src/shared/config/preset.h
 +++ b/src/shared/config/preset.h
 @@ -81,6 +81,7 @@
  };
- 
+
  struct DronePreset {
 +    bool chupito = false; // internal, never accepted from a user quad JSON
      std::string name;       // display name
      std::string fileName;   // without extension
      std::string description;
+diff --git a/src/shared/simapi/state.h b/src/shared/simapi/state.h
+--- a/src/shared/simapi/state.h
++++ b/src/shared/simapi/state.h
+@@ -37,6 +37,8 @@
+     Vec3 pos, vel, angVel;
+     Quat rot;
+     std::array<MotorSnapshot, 4> motors{};
++    bool wingAirborne = false;
++    float elevons[2]{};  // fixed-wing servo positions, left/right, up positive
+     float batVoltage = 0, batVoltageSag = 0, batCurrent = 0, mahDrawn = 0;
+     bool armed = false, failsafe = false, beeper = false, onGround = false, crashed = false;
+     bool beeperSwitch = false;  // the beeper sounds for the pilot's switch (through the motors)
 diff --git a/src/shared/wing_controls.h b/src/shared/wing_controls.h
 new file mode 100644
 --- /dev/null
 +++ b/src/shared/wing_controls.h
-@@ -0,0 +1,92 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: GPL-3.0-or-later OR MIT
 +#pragma once
 +#include "chupito.h"
++#include "wing_osd.h"
 +#include <atomic>
 +#include <cstdint>
 +#include <mutex>
@@ -946,6 +1312,8 @@ new file mode 100644
 +    int manualRoll=100, manualPitch=100, manualExpo=30;
 +    int radius=55, returnHeight=40;
 +    int manualAux=0, loiterAux=0, returnAux=0; // 0 off, 1..5 AUX2..6, then spare axes/buttons
++    WingOsd osd;
++    WingPilot pilot{};
 +    int pad=1; // 0 off, 1..4 SDL D-pad up, down, left, right
 +};
 +constexpr int firstAxis=6, firstButton=22, lastSwitch=37;
@@ -1021,6 +1389,101 @@ new file mode 100644
 +        ui.overrideAux=active;
 +        ui.actual=int(out);
 +        return out;
++    }
++};
++} // namespace fpv
+diff --git a/src/shared/wing_osd.h b/src/shared/wing_osd.h
+new file mode 100644
+--- /dev/null
++++ b/src/shared/wing_osd.h
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-3.0-or-later OR MIT
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <string_view>
++
++namespace fpv {
++// Keep saved keys independent of menu order. The preview and simulator share
++// the same fixed-width slots so changing a reading can't move the next one.
++constexpr int wingCols = 30, wingRows = 16;
++using WingGrid = std::array<uint8_t, wingRows * wingCols>;
++enum class WingField {
++    Mode, Pilot, Name, Airspeed, Power, Height, Home, Prompts,
++    GroundSpeed, Timer, Heading, Climb, Direction, Crosshair, Count
++};
++struct WingPosition {
++    int col, row;
++    bool visible;
++};
++struct WingElement {
++    const char *key, *label, *sample;
++    int width;
++    WingPosition initial;
++};
++inline constexpr WingElement wingElements[] = {
++    {"mode", "Flight mode", "INAV ACRO", 11, {0, 0, true}},
++    {"pilot", "Pilot name", "", 7, {23, 0, true}},
++    {"name", "Aircraft name", "CHUPITO", 7, {23, 1, true}},
++    {"airspeed", "Airspeed", " 78 KM/H", 8, {0, 12, true}},
++    {"power", "Motor output", " 45%", 4, {13, 12, true}},
++    {"height", "Height above launch", "+42 M", 9, {21, 12, true}},
++    {"home", "Home distance", "HOME 315 M", 13, {0, 1, true}},
++    {"prompts", "Pilot prompts", " 30% THROTTLE TO LAUNCH", 24, {3, 6, true}},
++    {"groundSpeed", "Ground speed", "GS  72 KM/H", 11, {0, 13, false}},
++    {"timer", "Flight time", "02:17", 7, {12, 0, false}},
++    {"heading", "Heading", "HDG 087", 7, {11, 2, false}},
++    {"climb", "Vertical speed", "+1.2 M/S", 9, {21, 13, false}},
++    {"direction", "Home direction", "\x6a", 1, {14, 1, false}},
++    {"crosshair", "Crosshair", "+", 1, {14, 8, false}},
++};
++constexpr int wingFieldCount = static_cast<int>(WingField::Count);
++static_assert(sizeof(wingElements) / sizeof(wingElements[0]) == wingFieldCount);
++
++// MAX7456 arrows run counterclockwise from down (0x60). Relative
++// bearings increase clockwise, with straight ahead at 0x68.
++inline uint8_t wingHomeArrow(float bearing) {
++    constexpr float sector = 6.28318530718f / 16.f;
++    const int turn = int(std::lround(bearing / sector));
++    return uint8_t(0x60 + ((8u - unsigned(turn)) & 15u));
++}
++
++// The host title fits a seven-cell label. Use uppercase because the
++// font assigns lowercase ASCII codes to arrows and units.
++using WingPilot = std::array<char, 8>;
++inline WingPilot wingPilotName(std::string_view title) {
++    WingPilot result{};
++    if (title.empty()) title = "PILOT";
++    for (size_t i = 0; i < std::min(title.size(), result.size() - 1); ++i) {
++        char c = title[i];
++        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
++        result[i] = c >= ' ' && c <= '_' ? c : ' ';
++    }
++    return result;
++}
++
++struct WingOsd {
++    std::array<WingPosition, wingFieldCount> slots;
++    bool homeAlways = false;
++
++    WingOsd() {
++        for (int i = 0; i < wingFieldCount; ++i) slots[i] = wingElements[i].initial;
++    }
++    void place(int i, int col, int row) {
++        slots[i].col = std::clamp(col, 0, wingCols - wingElements[i].width);
++        slots[i].row = std::clamp(row, 0, wingRows - 1);
++    }
++    void write(WingGrid &grid, WingField field, std::string_view text, int inset = 0, bool alert = false) const {
++        const int i = static_cast<int>(field);
++        const auto &pos = slots[i];
++        if (!pos.visible && !alert) return;
++        const int width = wingElements[i].width;
++        inset = std::clamp(inset, 0, width);
++        const auto len = std::min(text.size(), size_t(width - inset));
++        std::copy_n(text.begin(), len, grid.begin() + pos.row * wingCols + pos.col + inset);
 +    }
 +};
 +} // namespace fpv

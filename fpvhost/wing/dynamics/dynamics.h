@@ -15,6 +15,7 @@ typedef struct WingState {
     float roll, pitch, yaw;         /* 3-2-1 Euler angles */
     float p, q, r;                  /* body angular velocity */
     float airspeed;                 /* true airspeed in m/s */
+    float elevons[2];               /* actual servo positions, left/right, up positive */
 } WingState;
 
 /* Nonzero on success. Load chupito.xml from asset_dir (UTF-8) once.

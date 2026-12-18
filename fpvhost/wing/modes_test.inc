@@ -48,13 +48,29 @@ static int modesTest(void) {
     sticks[7]=1;RUN(300);CHECK(!memcmp(sample.osd,"RTH",3));
     sticks[4]=-1;RUN(500);
     CHECK(!(sample.flags&FPV_DRONE_ARMED) && sample.motors[0].command==0 && memcmp(sample.osd,"RTH",3));
-    sticks[2]=sticks[7]=-1;
+    // A fresh arm switch resumes navigation using the original launch.
+    sticks[4]=1;RUN(250);
+    CHECK((sample.flags&FPV_DRONE_ARMED) && !memcmp(sample.osd,"RTH",3));
+    CHECK(homeDistance()>35);
+    sticks[7]=-1;
+    // Simulate a dropped link, then restore it with the switch still high.
+    const float remote[3]={17,-60000,2};
+    CHECK(fpv_drone_set_pilot_position(g_drone,remote)==FPV_OK);RUN(800);
+    CHECK((sample.flags&FPV_DRONE_FAILSAFE) && !(sample.flags&FPV_DRONE_ARMED));
+    CHECK(fpv_drone_set_pilot_position(g_drone,spawn)==FPV_OK);RUN(600);
+    CHECK(!(sample.flags&(FPV_DRONE_FAILSAFE|FPV_DRONE_ARMED)) && sample.motors[0].command==0);
+    sticks[4]=-1;RUN(100);
+    sticks[4]=1;RUN(150);
+    CHECK((sample.flags&FPV_DRONE_ARMED) && sample.motors[0].command>.50f);
+    // A reset must not treat a high switch as permission to launch.
+    sticks[2]=-1;
     CHECK(fpv_drone_reset(g_drone,spawn,north)==FPV_OK);RUN(400);
-    CHECK(!memcmp(sample.osd,"INAV ACRO",9));
+    CHECK(!(sample.flags&FPV_DRONE_ARMED) && !memcmp(sample.osd,"INAV ACRO",9));
+    sticks[4]=-1;RUN(100);
     CHECK(fpv_drone_set_preset(g_drone,"freestyler-5")==FPV_OK);RUN(500);
     CHECK(!(sample.flags&FPV_DRONE_CHUPITO) && g_bridge.prop_count==4);
     CHECK(fpv_drone_delete(g_drone)==FPV_OK);
     fpv_global_terminate();
-    puts("PASS: live wing wind control, AUX priority, Loiter, RTH, motor cut and recovery.");
+    puts("PASS: live wing wind control, AUX priority, Loiter, RTH, airborne re-arm, signal loss and reset.");
     return 0;
 }

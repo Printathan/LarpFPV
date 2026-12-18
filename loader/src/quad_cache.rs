@@ -12,7 +12,7 @@ mod manifest;
 use manifest::FILES;
 
 // Verify complete resources before the game sees them, including on warm starts.
-const DIGESTS: [&str; 18] = [
+const DIGESTS: [&str; 24] = [
     "3d6aebde6e9e17f1113dba2e956c1ca7712060ebdb3db31fbea305bad74bcade",
     "ddff6ad9c9779f737479dfa042b87a0595629b022df516b832b73261501fed06",
     "9963efa21aab2ac65c6cfcfdd2f8b7358f650bba934df8257a7ac08feb45e9df",
@@ -27,15 +27,21 @@ const DIGESTS: [&str; 18] = [
     "baa2fe6f0e9e29f376e9b41ee10577658c85e5d174ba868f0c86240dd22f62a0",
     "74d914bac54ef1aee0f9f16dcbef7365f6008be2746bfe638a3a69f90146aa7b",
     "c52b7c203ac7a44eaa77a2855a5db76f06edc66f5320cecfd80d9cb5b8896373",
-    "dbe0c60a1264fc165ab717cdea41b4c0f5fb62681feba5f282d446f3d402439d",
-    "ca11cb0036a968a3bb9283136706e7570fe1befa7ae3033533f580439a3add3f",
-    "0ace4eea71f90bf6c93e74066a2562b6a84233f6047156dbb785f16fd9173cdd",
-    "89a6b0b55f1bcda1c686bb3959a06f8d588361a54ed043eb41d966a40f7e559b",
+    "67b356704c0cde9418ac25233f6036e4c4cd7121d3174d293bafdad38d7b3f16",
+    "8df5368c6b1af547c00b8499de6737aed497b1bc8fc245506469566042b5ccf3",
+    "8705f198736d398de35ce0525beff5423bb56d5201d4408083d97035ced3160f",
+    "2fdb4baaed95b22cbc6a54b69c921a5d3fd7171aa291b951f3c9ed8795e3993a",
+    "f7704f8d751e04e6d315277807a0710d25377906bf5824eb39a53ad3e9978c5e",
+    "fe21b8212b1ae71732d18b91a41b8f82ca4f42eff636b963716f56f85f93cfe4",
+    "a995dac179d6b8eb4ed472a3ad125d7101a8a12a0ca3f92ecfa4368834165512",
+    "fea4ea41dd7e87a1e7b6557fc743de3869ed31551e94576ee199bac9a39a7a23",
+    "dd4a31a7154e4915bf595a86d4e53839ce366691ed6913dea0046074b37a329f",
+    "8d0bbf93d2f888f5bb97df2a7d10c43c44a6c8f7b8a064e2b89bf15190ea7f90",
 ];
 fn verified(i: usize, data: &[u8]) -> bool {
     format!("{:x}", Sha256::digest(data)) == DIGESTS[i]
 }
-const MESHES: [(&[u8], u64); 17] = [
+const MESHES: [(&[u8], u64); 23] = [
     (
         include_bytes!("../quad/lfpv5_frame.mesh"),
         0x0a925b05dfdc4900,
@@ -94,15 +100,39 @@ const MESHES: [(&[u8], u64); 17] = [
     ),
     (
         include_bytes!("../quad/lfpv_chupito.mesh"),
-        0xaa5320adb08eb400,
+        0xff370f990cc7b100,
     ),
     (
         include_bytes!("../quad/lfpv_pusher.mesh"),
-        0x50f38960d4519100,
+        0x35dddf54a1cffb00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_chupito_l.mesh"),
+        0x1f446b763b82ee00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_chupito_r.mesh"),
+        0x2f15fa126293f100,
+    ),
+    (
+        include_bytes!("../quad/lfpv_chupito_arm_l.mesh"),
+        0xd231e3061bed2200,
+    ),
+    (
+        include_bytes!("../quad/lfpv_chupito_arm_r.mesh"),
+        0x0e585e93ae295200,
+    ),
+    (
+        include_bytes!("../quad/lfpv_chupito_rod_l.mesh"),
+        0xe16aced8274abf00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_chupito_rod_r.mesh"),
+        0xd66f5668ba221e00,
     ),
     (
         include_bytes!("../quad/lfpv_chupito_static.mesh"),
-        0x444fc77831205100,
+        0x2950d4fcfd94b800,
     ),
 ];
 
@@ -213,7 +243,7 @@ fn types(mut b: Vec<u8>) -> Vec<u8> {
     // The checked source already has pointers to these consecutive records.
     // Expose only the private definitions, not the remaining unused records.
     const N: usize = MESHES.len();
-    const _: () = assert!(N < 178 && N + 1 == FILES.len() && manifest::BOXER_INDEX.is_multiple_of(4) && N == manifest::CHUPITO_INDEX + 3);
+    const _: () = assert!(N < 178 && N + 1 == FILES.len() && manifest::BOXER_INDEX.is_multiple_of(4) && N == manifest::CHUPITO_INDEX + 9);
     short(&mut b, 0x9a180, N as u16);
     short(&mut b, 0x9a182, N as u16);
     w(&mut b, 0x99830 + 2 * 16 + 4, (N * 8) as u32);

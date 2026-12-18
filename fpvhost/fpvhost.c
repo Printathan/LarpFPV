@@ -30,7 +30,7 @@
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 16u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.13.0"
+#define FPVHOST_VERSION "0.14.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -2113,6 +2113,10 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
     /* Bridge v16. Bit 31 marks a single pusher. Bits 0..3 remain damage. */
     if (f->flags & FPV_DRONE_CHUPITO) {
         memset(out->prop_hubs + 4, 0, 12 * sizeof(float));
+        /* One pusher leaves the next two floats free for the left and right
+         * servo positions in both the live and recorded bridge packets. */
+        if (f->struct_size >= offsetof(fpv_frame, elevons) + sizeof f->elevons)
+            memcpy(out->prop_hubs + 4, f->elevons, sizeof f->elevons);
         broken |= 0x80000000u;
     }
     out->prop_broken = broken;

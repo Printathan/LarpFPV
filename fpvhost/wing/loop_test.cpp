@@ -10,13 +10,13 @@ int main(){
     auto m=LoadLibraryW(L".\\wing\\chupito.dll");
     auto fn=m ? reinterpret_cast<GetChupitoApi>(GetProcAddress(m,"chupito_access")) : nullptr;
     auto a=fn ? fn(kChupitoAbi) : nullptr;
-    if(!a || !a->init("wing")) return 1;
+    if(!a || fn(kChupitoAbi-1) || !a->init("wing")) return 1;
     std::vector<double> us;
     LARGE_INTEGER fq,t,u; QueryPerformanceFrequency(&fq);
     int failures=0;
     for(int kind=0;kind<6;++kind){
         ChupitoSample s{};
-        if(!a->launch(0,&s)) return 2;
+        if(!a->launch(0,&s) || s.elevons[0]!=0 || s.elevons[1]!=0) return 2;
         double h=1.55; float fastest=0, slowest=100;
         for(int i=0;i<5000;++i){
             float x=(kind==1 && i>=500 && i<630)?0.55f:0;
@@ -24,7 +24,15 @@ int main(){
             float throttle=kind==3?1.f:kind==4?0:kind==5?.443f:.55f;
             QueryPerformanceCounter(&t);
             ChupitoInput input{x, y, throttle};
+            const auto before=s;
             if(!a->step(&input,&s)) return 3;
+            for(int j=0;j<2;++j) {
+                // The output must follow actual servo travel (400 deg/s
+                // over a 30-degree throw), even on an abrupt stick change.
+                if(!std::isfinite(s.elevons[j]) || std::abs(s.elevons[j])>1.f ||
+                   std::abs(s.elevons[j]-before.elevons[j])>.002f*400.f/30.f+1.e-6f)
+                    return 5;
+            }
             QueryPerformanceCounter(&u);
             us.push_back((u.QuadPart-t.QuadPart)*1.e6/fq.QuadPart);
             fastest=std::max(fastest,s.airspeed);slowest=std::min(slowest,s.airspeed);
