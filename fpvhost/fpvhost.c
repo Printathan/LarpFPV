@@ -30,7 +30,7 @@
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 16u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.13.0"
+#define FPVHOST_VERSION "0.14.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -910,6 +910,10 @@ static wchar_t g_custom_rates[MAX_PATH * 2];
 static int g_overlay_key;       /* optional larpfpv.ini overlay_key (fpv_key, 0 = unset) */
 static char g_active_preset[128];
 static int g_active_preset_known;
+
+static int on_chupito(void) {
+    return g_active_preset_known && !strcmp(g_active_preset, "tbs-chupito");
+}
 static AnalogPublish analog_publish;
 
 /* The shared libfpv setting used to default to on even when the host supplied
@@ -1311,6 +1315,10 @@ static void keep_quad_rates(void) {
 }
 
 static void rates_on_switch(void) {
+    if (on_chupito()) {
+        g_pending &= ~(1u << O_RATES);
+        return;
+    }
     /* Don't write a delayed selection to the wrong quad. A click made on
      * the new preset before the poll caught up still belongs to it. */
     if (g_pending & (1u << O_RATES)) {
@@ -2102,13 +2110,22 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
     out->prop_radius = f->prop_radius;
     out->prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
     out->prop_ducted = f->prop_ducted;
+    /* Bridge v16. Bit 31 marks a single pusher. Bits 0..3 remain damage. */
+    if (f->flags & FPV_DRONE_CHUPITO) {
+        memset(out->prop_hubs + 4, 0, 12 * sizeof(float));
+        /* One pusher leaves the next two floats free for the left and right
+         * servo positions in both the live and recorded bridge packets. */
+        if (f->struct_size >= offsetof(fpv_frame, elevons) + sizeof f->elevons)
+            memcpy(out->prop_hubs + 4, f->elevons, sizeof f->elevons);
+        broken |= 0x80000000u;
+    }
     out->prop_broken = broken;
 }
 
 static void publish_props(const fpv_frame *f, const fpv_camera *c) {
     /* FPV reflections need the frame dimensions even with the overlay props disabled.
      * The Rust overlay still honors O_PROPS independently. */
-    int on = (g_opt[O_PROPS] == 0 || g_bridge.drone_model) && f->struct_size >= offsetof(fpv_frame, prop_ducted) + sizeof f->prop_ducted &&
+    int on = ((f->flags & FPV_DRONE_CHUPITO) || g_opt[O_PROPS] == 0 || g_bridge.drone_model) && f->struct_size >= offsetof(fpv_frame, prop_ducted) + sizeof f->prop_ducted &&
              f->prop_radius > 0.0f && finite3(c->forward);
     if (!on && g_bridge.prop_count == 0) return;
     InterlockedIncrement(&g_bridge.props_seq);
@@ -2118,7 +2135,7 @@ static void publish_props(const fpv_frame *f, const fpv_camera *c) {
         project_props(f, c, &props);
         memcpy((unsigned char *)&g_bridge + offsetof(FpvBridge, prop_tan), &props, sizeof props);
     }
-    g_bridge.prop_count = on ? 4 : 0;
+    g_bridge.prop_count = on ? ((f->flags & FPV_DRONE_CHUPITO) ? 1 : 4) : 0;
     MemoryBarrier();
     InterlockedIncrement(&g_bridge.props_seq);
 }
@@ -2413,13 +2430,26 @@ static void war_previous(char *out, size_t n) {
     if (!out[0] || strcmp(out, WAR_PRESET) == 0) snprintf(out, n, "freestyler-5");
 }
 
-/* The preset a new drone is created with: the war drone in war mode, the player's quad from before
- * once war mode is off, else NULL (libfpv's last choice). Keeps the player's quad when war mode
- * takes over. */
+static void sync_wing_controls(void) {
+    if (on_chupito()) {
+        /* The explicit aircraft choice wins over the quad-only override. */
+        g_pending &= ~((1u << O_WAR_MODE) | (1u << O_PHYSICS) | (1u << O_RATES));
+        if (g_opt[O_WAR_MODE]) {
+            g_opt[O_WAR_MODE] = 0;
+            WritePrivateProfileStringW(L"settings", L"war_mode", L"0", g_ini);
+            publish_menu();
+        }
+        logf_("Chupito: INAV fixed-wing Acro, arm at idle then 30%% throttle to launch");
+    }
+    ui_publish_actions();
+}
+
+/* Prefer the selected wing. For a quad, preserve the previous war-mode override and restore behaviour. */
 static const char *war_spawn_preset(void) {
     static char name[128];
     char now[128] = "";
     int known = current_preset(now, sizeof now);
+    if (known && !strcmp(now, "tbs-chupito")) return NULL;
     if (g_opt[O_WAR_MODE]) {
         if (known && strcmp(now, WAR_PRESET) != 0) {
             wchar_t wide[128];
@@ -2453,6 +2483,7 @@ static void sync_preset_rates(void) {
     int had_prev = g_active_preset_known;
     snprintf(g_active_preset, sizeof g_active_preset, "%s", now);
     g_active_preset_known = 1;
+    sync_wing_controls();
     if (had_prev) rates_on_switch();
 }
 
@@ -2527,6 +2558,7 @@ static int init_libfpv(void) {
     if (LIBFPV_MENU) seed_new_quads();
     else seed_osd();
     g_active_preset_known = current_preset(g_active_preset, sizeof g_active_preset);
+    sync_wing_controls();
     refresh_configurator();
     /* libfpv's websocket now sends each reply whole (patches/betaflightext-0001), so the
      * Configurator connects straight to the address libfpv's window shows; the recording relay
@@ -2845,7 +2877,8 @@ static DWORD WINAPI host_thread(void *arg) {
                 memcpy(g_bridge.velocity, frame.velocity, sizeof g_bridge.velocity);
                 memcpy(g_bridge.rotation, frame.rotation, sizeof g_bridge.rotation);
                 g_bridge.cell_voltage = frame.battery.cell_voltage;
-                g_bridge.throttle = 0.25f * (frame.motors[0].command + frame.motors[1].command +
+                g_bridge.throttle = (frame.flags & FPV_DRONE_CHUPITO) ? frame.motors[0].command :
+                                    0.25f * (frame.motors[0].command + frame.motors[1].command +
                                              frame.motors[2].command + frame.motors[3].command);
                 for (uint32_t i = 0; i < frame.impact_count && i < FPV_MAX_IMPACTS; i++)
                     if (frame.impacts[i].speed > 3.0f)

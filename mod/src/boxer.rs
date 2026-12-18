@@ -197,7 +197,7 @@ impl Stream {
             zrox::log!("Boxer: stale parked object, requesting another");
         }
         if self.prop.is_none() {
-            if !native_quad::gear_ready(key) {
+            if !native_quad::model_ready(key) {
                 return Ok(false);
             }
             if self.request == 0 {

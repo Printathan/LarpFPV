@@ -402,10 +402,17 @@ static void ui_set_interactive(int on) {
 static void ui_publish_actions(void) {
     static const int rows[] = {O_RATES, O_VIDEO, O_ASPECT, O_OSD, O_PROPS, O_SIGNAL_LOSS, O_TONE, O_PHYSICS,
                                O_PILOT_GEAR, O_NPC_REACTIONS, O_WAR_MODE};
+    const int wing = on_chupito();
     for (size_t k = 0; k < sizeof rows / sizeof rows[0]; k++) {
         int i = rows[k];
+        if (wing && (i == O_RATES || i == O_PROPS || i == O_PHYSICS || i == O_WAR_MODE)) {
+            fpv_overlay_set_action(UI_ACTION_BASE + (uint32_t)i, NULL);
+            if (i == O_RATES) fpv_overlay_set_action(UI_ACTION_PASTE_RATES, NULL);
+            continue;
+        }
         char text[64], label[112];
         opt_text(i, text, sizeof text);
+        if (wing && i == O_OSD && g_opt[O_OSD] == 0) snprintf(text, sizeof text, "Wing");
         snprintf(label, sizeof label, "%s: %s", OPTS[i].label, text);
         fpv_overlay_set_action(UI_ACTION_BASE + (uint32_t)i, label);
         if (i == O_RATES) {

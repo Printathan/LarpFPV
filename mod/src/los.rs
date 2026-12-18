@@ -51,7 +51,15 @@ fn pose(player: Vec3, drone: Vec3) -> Option<(Vec3, Vec3)> {
 #[derive(Clone, Copy)]
 pub struct Tracking {
     cam: Camera,
-    pub(super) inspect: bool,
+    pub(super) view: View,
+    pub(super) chase: crate::chase::Chase,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    Pilot,
+    Inspection,
+    Chase,
 }
 
 // Look past one side of the actual drone at the pane. Keep the horizon level so the
@@ -87,21 +95,23 @@ fn inspection(game: &Game<'_>, drone: Vec3, rotation: [f32; 4], kind: Airframe) 
     Ok((eye, dir))
 }
 
-pub fn enter(game: &Game<'_>, f: &mut Flight, inspect: bool) -> Result<()> {
-    if f.los.is_some() {
+pub fn enter(game: &Game<'_>, f: &mut Flight, view: View) -> Result<()> {
+    if f.los.is_some_and(|old| old.view == view) {
         return Ok(());
     }
     let b = bridge::get()?;
-    let (at, dir) = if inspect {
-        inspection(game, b.position(), b.rotation(), f.kind)?
-    } else {
-        pose(game.player()?.position()?, b.position()).ok_or(Error::Refused("no LOS target"))?
+    let mut chase = crate::chase::Chase::default();
+    let (at, dir) = match view {
+        // The first follow call checks clearance after the wing moves this tick.
+        View::Chase => chase.pose(b.position(), super::model::rows(b.rotation()), &[], game.now_ms())
+            .ok_or(Error::Refused("invalid wing pose"))?,
+        View::Inspection => inspection(game, b.position(), b.rotation(), f.kind)?,
+        View::Pilot => pose(game.player()?.position()?, b.position()).ok_or(Error::Refused("no LOS target"))?,
     };
-    // Keep the host camera writes on the original FPV camera only.
     let cam = game.create_camera(at, zrox::camera::look_at(Vec3::ZERO, dir), 55.0)?;
     let far = f.camera.far_clip().unwrap_or(1000.0).max(500.0);
     if let Err(e) = cam
-        .set_clip(if inspect { 0.02 } else { 0.35 }, far)
+        .set_clip(if view == View::Pilot { 0.35 } else { 0.02 }, far)
         .and_then(|_| game.render_cameras(&cam, 0))
     {
         cam.destroy();
@@ -110,38 +120,41 @@ pub fn enter(game: &Game<'_>, f: &mut Flight, inspect: bool) -> Result<()> {
         }
         return Err(e);
     }
-    f.los = Some(Tracking { cam, inspect });
+    destroy(f.los.replace(Tracking { cam, view, chase }));
     f.outside = true;
     f.next_model_check = game.now_ms();
     b.set_view(true);
     camera_guard::renew(game.now_ms() + HOLD_MS);
-    if inspect {
-        zrox::log!("glass: inspection camera {} on, native outside pose, kind={:?}", cam.id(), f.kind);
-    } else {
-        zrox::log!("larp-fpv: LOS tracking on, camera {}, pilot eye +0.70m, 55 deg vertical, kind={:?}", cam.id(), f.kind);
-    }
+    zrox::log!("larp-fpv: {:?} camera {} on, kind={:?}", view, cam.id(), f.kind);
     Ok(())
 }
 
-pub fn follow(game: &Game<'_>, view: Tracking, drone: Vec3, rotation: [f32; 4], kind: Airframe, now: u64) -> Result<Option<Vec3>> {
-    let cam = view.cam;
+pub fn follow(
+    game: &Game<'_>, tracking: &mut Tracking, drone: Vec3, rotation: [f32; 4],
+    kind: Airframe, now: u64, surfaces: &[bridge::Plane],
+) -> Result<Option<Vec3>> {
+    let cam = tracking.cam;
     if !cam.exists() {
-        return Err(Error::Refused("LOS camera gone"));
+        return Err(Error::Refused("outside camera gone"));
     }
     camera_guard::renew(now + HOLD_MS);
-    let (at, dir) = if view.inspect {
-        inspection(game, drone, rotation, kind)?
-    } else if let Some(p) = pose(game.player()?.position()?, drone) {
-        p
-    } else {
-        return Ok(None);
+    let (at, dir) = match tracking.view {
+        View::Inspection => inspection(game, drone, rotation, kind)?,
+        View::Chase if kind == Airframe::Chupito => tracking.chase
+            .pose(drone, super::model::rows(rotation), surfaces, now)
+            .ok_or(Error::Refused("no room for chase camera"))?,
+        View::Chase => return Err(Error::Refused("switched away from wing")),
+        View::Pilot => match pose(game.player()?.position()?, drone) {
+            Some(p) => p,
+            None => return Ok(None),
+        },
     };
     cam.set_position(at)?;
     cam.set_look_direction(dir)?;
     if !game.cameras_rendering() || !cam.is_rendering() {
         game.render_cameras(&cam, 0)?;
     }
-    Ok((!view.inspect).then_some(dir))
+    Ok((tracking.view == View::Pilot).then_some(dir))
 }
 
 pub fn destroy(camera: Option<Tracking>) {

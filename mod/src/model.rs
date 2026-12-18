@@ -30,7 +30,7 @@ use zrox_rt::layout::game as g;
 pub const HASH: u64 = 0x755e_adb3_8914_2843;
 
 fn complete_hash(kind: Airframe) -> u64 {
-    kind.base().map_or(HASH, |base| crate::spin_files::FILES[base + 3].1)
+    kind.meshes().map_or(HASH, |files| crate::spin_files::FILES[files.end - 1].1)
 }
 
 include!("spin.rs");
@@ -73,6 +73,8 @@ impl Model {
         let hash = complete_hash(kind);
         let origin = at - rows[2] * drop_m;
         if !origin.is_finite() || !rows.iter().all(|v| v.is_finite()) { return None; }
+        // The single complete wing must work independently of the animated parts.
+        if kind == Airframe::Chupito && !crate::native_quad::model_ready(hash) { return None; }
         let known = engine::lookup_model(hash).is_some();
         let obj = engine::create_object(hash, origin, 0.0);
         let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
@@ -95,7 +97,7 @@ impl Model {
 
     // Reuse the straight-down contact. Do not follow changing terrain in flight.
     pub fn calibrate(&mut self, at: Vec3, up: Vec3, still: bool, planes: &[crate::bridge::Plane]) {
-        if self.samples == 6 || self.kind == Airframe::Stock { return; }
+        if self.samples == 6 || matches!(self.kind, Airframe::Stock | Airframe::Chupito) { return; }
         let gap = planes.iter().find_map(|p| {
             let [x,y,z] = p.point;
             let h = at.z - z;
@@ -130,7 +132,7 @@ impl Model {
     /// Leave the real drone parked at the live pose while the pilot watches
     /// another flight. Keep its objects so Stop can resume without streaming.
     pub fn suspend(&mut self, game: &Game<'_>) {
-        if self.spin.parts[0].is_some() && !self.spin.park(game) { self.stop_spin(); }
+        if self.spin.parts[0].is_some() && !self.spin.park(game, self.kind) { self.stop_spin(); }
         self.set_hidden(game, true);
     }
 
@@ -141,7 +143,7 @@ impl Model {
         track: &crate::bridge::Track, paused: bool, draw: bool,
     ) -> bool {
         if !self.alive() { return false; }
-        PARTS[10].store(self.obj, Ordering::Relaxed);
+        PARTS[RECORDED_MODEL].store(self.obj, Ordering::Relaxed);
         self.spin.replay_rate = Some(track.rate);
         let shown = if let Some(props) = track.props().filter(|_| self.kind != Airframe::Stock) {
             let origin = at - rows[2] * self.drop_m;
@@ -160,7 +162,7 @@ impl Model {
     }
 
     pub fn park(&mut self, game: &Game<'_>) {
-        if self.reflective_whoop() && self.alive() && self.spin.park(game) {
+        if self.reflective_whoop() && self.alive() && self.spin.park(game, self.kind) {
             zrox::log!("native spin: {:?} parked frame and rotors", self.kind);
         } else {
             self.stop_spin();
@@ -186,7 +188,10 @@ impl Model {
         b: &crate::bridge::Bridge, outside: bool, paused: bool,
     ) -> bool {
         if !self.alive() { return false; }
-        let glass = self.kind.base().is_some() && REFLECTIONS.load(Ordering::Relaxed);
+        // A wing spans both sides of the lens. Always hide the native objects
+        // in the goggles and keep the real CG for outside and parked poses.
+        let glass = !matches!(self.kind, Airframe::Stock | Airframe::Chupito)
+            && REFLECTIONS.load(Ordering::Relaxed);
         if self.kind != Airframe::Stock && (outside || glass) {
             let now = game.now_ms();
             if let Some(p) = self.spin.sample(self.kind, b.props(), now) {
@@ -202,7 +207,7 @@ impl Model {
                     })
                 };
                 // Keep the parts together even when lens clearance requires temporarily
-                // hiding them. A quick reversal must not delete and recreate five objects.
+                // hiding them. A quick reversal must not delete and recreate the assembly.
                 let draw = setback.is_some();
                 let pos = at - rows[1] * setback.unwrap_or(0.0);
                 let origin = pos - rows[2] * self.drop_m;
@@ -243,7 +248,7 @@ impl Model {
             let handle = ScriptHandle(unsafe { engine::script_handle(obj) });
             game.entity_from_handle(handle).ok().and_then(|e| e.alpha().ok())
         };
-        let mut parts = [None; 5];
+        let mut parts = [None; MAX_PARTS];
         for (v, part) in parts.iter_mut().zip(self.spin.parts.iter()) {
             if let Some(part) = part.as_ref().filter(|part| part.valid()) {
                 *v = alpha(part.obj);
@@ -295,7 +300,7 @@ impl Model {
     }
 
     pub fn remove(self) {
-        let _ = PARTS[10].compare_exchange(self.obj, 0, Ordering::Relaxed, Ordering::Relaxed);
+        let _ = PARTS[RECORDED_MODEL].compare_exchange(self.obj, 0, Ordering::Relaxed, Ordering::Relaxed);
         if self.alive() {
             // SAFETY: still our live object.
             unsafe { engine::delete_object(self.obj) };

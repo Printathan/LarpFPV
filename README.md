@@ -1,25 +1,30 @@
 # LarpFPV
 
-Fly an FPV drone through the game's city with your own radio or a gamepad.
+Fly an FPV quad or a TBS Chupito wing through the city with your radio or a gamepad.
 
-LarpFPV is a mod that runs through CNF/Larp and its forks, such as [Larp](https://github.com/larpcity/larp)
-and [Vodka](https://github.com/skuza-oss/vodka). Under the hood it
-is a real FPV sim: a real Betaflight flight controller (through
-[libfpv](https://github.com/hammerill/libfpv)), Betaflight's OSD, analog or digital video, prop and
-motor sound, and the drone's props in view like on a real quad. People on the street notice the drone,
-step out of its way, and get hurt if you hit them. Cars and buses knock it around, and you can land on
-one and ride along.
+LarpFPV runs in the `mods` folder on [Vodka](https://github.com/skuza-oss/vodka) and
+[Larp](https://github.com/larpcity/larp). Choose your aircraft in **F4 → Fly → Aircraft**.
+Quads use Betaflight through [libfpv](https://github.com/hammerill/libfpv).
+The Chupito uses the INAV fixed-wing controller and JSBSim. Both share your
+input setup, analog and digital video, and local flight recordings.
 
-**Tested with Vodka 0.7.6.** LarpFPV also supports Larp. Most flight testing is on Vodka.
+## What's new in v0.14.0
 
-## What's new in v0.13.0
+- **TBS Chupito** adds an 800 mm flying wing. Its pusher, elevons, horns and pushrods move in the game and in new replays.
+- **Acro, Manual, Loiter and Return Home** are available in Fly. The wing has its own rates, optional radio switches and a configurable gamepad shortcut for Return Home.
+- **Ctrl+F1** toggles a chase camera behind the wing. **F4 → OSD** lets you arrange the wing instruments, including a home arrow.
+- **Glide and restart** by disarming and rearming after launch. Gliding stays in the same recording. Land or reset before changing aircraft.
 
-- **Flight replay** lets you fly a line once and watch it from the goggles or a free camera. Change the time of day and replay it again to see the same flight in different light.
-- **Smoother vehicle chases** reduce the judder you could see when matching a car's speed.
-- **5″ FPV visibility** has extra clearance checks to keep the quad out of view during hard turns and rebounds. Its reflection may briefly disappear during those moves.
-- **libfpv 1.8.0** is included. Recordings and Betaflight Blackbox logs are saved locally by default.
+### First wing flight
 
-Download the complete ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
+1. Pick **TBS Chupito (INAV)** in Fly while disarmed. Use the same unmixed input profile as your quads.
+2. Face open space, press **F2**, arm at idle and advance through **30% throttle** to launch. Start around half throttle.
+3. Pull back to climb. Acro is the default. Use **D-pad Up** on a gamepad to return home, then press it again to resume pilot control.
+4. Return Home circles over launch until you switch modes. Loiter circles where you engaged it. Allow room for the turn. Neither mode avoids obstacles or lands for you.
+
+See the [wing guide](fpvhost/wing/README.md) for radio assignments, OSD settings, tuning, wind and how the simulation works.
+
+Download the **LarpFPV-v0.14.0.zip** player build from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
 
 ## Install
 
@@ -32,9 +37,11 @@ Download the complete ZIP from [Releases](https://github.com/Printathan/LarpFPV/
      `series-x.cmd` in it) and say yes to merging the folders.
 4. Start the game the way you normally do.
 
+When upgrading, merge the folders and replace all files included in the ZIP. Keep your `data` folder and `larpfpv.ini`. Back up any edits to `larp_fpv.toml` before replacing it.
+
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v3`. Older builds use separate folders.
+To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-chupito-v5`. Older builds use separate folders.
 
 ## Native quads and outside views
 
@@ -60,8 +67,9 @@ For graphics issues, close the game, set `analog_gpu=0` under `[settings]` in `m
 | **F2 (hold)** | A fresh drone on the ground in front of you |
 | **F3** | Flip the drone upright |
 | **F3 (hold, not flying)** | Save an FPV spot on the map where you stand (on the pause map: at your waypoint). Hold near a spot to remove it. Spots show once your save has discovered a Top Fun Drones location. Tip: pick Drone Races in the map legend to see them easily. They're kept in `mods\LarpFPV\spots.txt`. |
-| **Tap F1** | Switch between FPV and the standard game camera on any quad |
-| **Hold F1 for 0.6 s** | Track a 5″ quad, Air65 II Freestyle or Meteor75 Pro from the pilot’s eye level. Release to stay in LOS and tap F1 to return to FPV. |
+| **Tap F1** | Switch between FPV and the standard game camera on any quad or the wing |
+| **Ctrl+F1** | Toggle the Chupito chase camera in flight |
+| **Hold F1 for 0.6 s** | Track the Chupito, a 5″ quad, Air65 II Freestyle or Meteor75 Pro from the pilot’s eye level. Release to stay in LOS and tap F1 to return to FPV. |
 | **F4** | Settings (radio setup, rates, tuning, OSD, quad choice, camera, sound) |
 
 ### Fly with a radio
@@ -93,7 +101,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v3`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-chupito-v5`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -135,11 +143,11 @@ them to an [issue](https://github.com/Printathan/LarpFPV/issues).
 ## Record and replay a flight
 
 1. **F4 → Replay → Record flights** is on by default. Arm, fly a line, then land and disarm.
-2. With a quad active, select a recent or kept flight in **F4 → Replay** and press **Play**. Press **F2** first if you need to start or resume your quad.
+2. With an aircraft active and on the ground, select a recent or kept flight in **F4 → Replay** and press **Play**. Press **F2** first if you need to start or resume your aircraft.
 3. Choose **Goggles (DVR)** for the pilot's view or **Free camera** to watch from outside. Close the menu to move the free camera. You can pause, seek or change speed in the Replay tab.
-4. Press **Stop** to return to the live quad. Parking or starting a fresh quad with **F2** also ends playback.
+4. Press **Stop** to return to the live aircraft. Parking or starting a fresh aircraft with **F2** also ends playback.
 
-The live quad stays paused while the world keeps moving. Traffic, pedestrians and lighting can change. The recorded path stays the same, so the quad may pass through a vehicle that's moved into its path.
+The live aircraft stays paused while the world keeps moving. Traffic, pedestrians and lighting can change. The recorded path stays the same, so the quad may pass through a vehicle that's moved into its path.
 
 Recordings live in `recordings\larp-fpv` under the active libfpv profile. Recent flights share a 200 MB limit by default. Use **Keep** to save a flight outside that limit. Each `.fpvrec` file stores flight data. Open the accompanying `.bbl` log in Betaflight Blackbox Explorer to inspect gyro response, setpoints and motors.
 
@@ -154,6 +162,9 @@ mods\LarpFPV.dll                     loader, picked up by Larp or Vodka
 mods\LarpFPV\analog.dll              analog video receiver
 mods\LarpFPV\fpvhost.dll             runs libfpv, camera, sound, the F4 window
 mods\LarpFPV\libfpv.dll              the simulator and Betaflight SITL
+mods\LarpFPV\wing\chupito.dll        INAV controller and JSBSim
+mods\LarpFPV\wing\chupito.xml        Chupito airframe and aerodynamics
+mods\LarpFPV\wing\licenses\          component notices
 mods\LarpFPV\mods\larp_fpv.dll       the in-game mod
 mods\LarpFPV\mods\larp_fpv.toml      pilot gear, reflections, spots and pedestrian settings
 mods\LarpFPV\larpfpv.ini             LarpFPV's own settings (written by the mod)
@@ -258,6 +269,7 @@ only. [tools/zdr/README.md](tools/zdr/README.md) has the whole route.
 | `fpvhost.dll` | `fpvhost/` | C: runs libfpv on its own thread (1 kHz while flying), writes the game camera, plays sound, draws the F4 window (`ui.c`), owns `larpfpv.ini` |
 | `analog.dll` | `fpvhost/` | D3D12 analog video receiver and signal effects |
 | `libfpv.dll` | `patches/` | Built from libfpv with LarpFPV's patches |
+| `wing/chupito.dll` | `fpvhost/wing/` | Fixed-wing controller, guidance and flight dynamics |
 
 `zrox/` is the Z-ROX SDK (GPL-3.0-or-later) the mod is built on.
 
@@ -268,7 +280,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 comment in `env.ps1`).
 
 1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0017` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+   numerical order through `0018` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure
@@ -280,10 +292,10 @@ comment in `env.ps1`).
    cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=OFF
    cmake --build build/libfpv --parallel
    ```
-2. **fpvhost and analog receiver** (PowerShell)
+2. **Host, wing and analog receiver** (PowerShell). Check out INAV 9.0.1 in `..\inav` and JSBSim v1.2.3 in `..\jsbsim`. The [wing build guide](fpvhost/wing/README.md#build-locally) covers the native module and tests.
    ```
    .\fpvhost\build-analog.ps1 -Test
-   gcc -O2 -Wall -Wextra -Wno-format-truncation -shared -o build\fpvhost\fpvhost.dll fpvhost\fpvhost.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc
+   .\fpvhost\wing\build.ps1 -InavRoot ..\inav -JSBSimRoot ..\jsbsim -LibfpvRoot .\refs\libfpv -LibfpvBuild .\build\libfpv -BuildDir .\build\chupito -Test
    ```
 3. **Overlay movie:** `tools\build-movie.ps1`
 4. **Mod and loader:** Before the first loader build, run `git clone https://github.com/0x000NULL/vicerpf tools/dl/vicerpf-quad` and `git -C tools/dl/vicerpf-quad checkout --detach 582b5abee574c5a748728199322627dd7914d8ef` from the project root. The loader uses its MIT-licensed core crate. Players do not need the checkout. Then run `cargo build --release` in `mod/` and in `loader/`
@@ -295,16 +307,16 @@ comment in `env.ps1`).
    These cover both directions on a steady floor, with one missed ground reading and in
    free flight. During controller calibration the flight clock and body stay at the last actual step.
 
-   **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\fpvhost\smoke.exe fpvhost\smoke.c`,
-   copy `libfpv.dll` next to `fpvhost.dll` in `build\fpvhost`, and run `smoke.exe` there. It takes off,
+   **Offline check of fpvhost** (no game needed): `gcc -O2 -o build\chupito\build\smoke.exe fpvhost\smoke.c`,
+   run `smoke.exe` beside both DLLs in `build\chupito\build`. It takes off,
    checks the camera writes and lets go; it ends with `PASS` (exit code 0) or the first `FAIL`.
-   For the rate import tests, build `gcc -O2 -o build\fpvhost\rates-test.exe fpvhost\rates_test.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc`
+   For the rate import tests, build `gcc -O2 -o build\chupito\build\rates-test.exe fpvhost\rates_test.c -Irefs\libfpv\include -Lbuild\libfpv -lfpv -lwinmm -lshell32 -lole32 -lws2_32 -lgdi32 -static-libgcc`
    and run it beside the DLLs. Both tests create private profiles in their working directory.
    Build `fpvhost/camera_step_test.c` with the same flags as the rates test to check the FPV
    camera at different frame rates, near obstacles and through interruptions.
    Build `fpvhost/replay_test.c` the same way to record a synthetic flight and check the replay
    controls, paused live pose, restart and parking. Optional `.fpvrec` paths exercise more flights.
-5. Run `tools\package.ps1 -Version 0.13.0` to build the release zip.
+5. Run `tools\package.ps1 -Version 0.14.0` to build the player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 
@@ -328,6 +340,7 @@ LarpFPV is built on:
 
 - [libfpv](https://github.com/hammerill/libfpv) by hammerill: the simulator, Betaflight and the
   settings window
+- [INAV 9.0.1](https://github.com/iNavFlight/inav/tree/9.0.1) for fixed-wing control and [JSBSim 1.2.3](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.3) for wing dynamics
 - [Betaflight](https://github.com/betaflight/betaflight): the flight controller
 - [SimITL](https://github.com/AJ92/SimITL) by AJ92: the flight physics behind libfpv
 - [Larp](https://github.com/larpcity/larp): runs the game and loads the mod
@@ -340,6 +353,6 @@ NativeDB (CC BY 4.0). Only facts were used; no code was taken.
 
 ## License
 
-GPL-3.0 (see `LICENSE`). Uses libfpv (GPL-3.0 / MIT parts), Betaflight (GPL-3.0), Z-ROX
+GPL-3.0 (see `LICENSE`). Uses libfpv (GPL-3.0 / MIT parts), Betaflight and INAV (GPL-3.0), JSBSim (LGPL-2.1), Z-ROX
 (GPL-3.0-or-later), DejaVu fonts and Betaflight's OSD font; see `mod/movie/DejaVu-LICENSE` and
 `mod/movie/BFONT-README.md`.

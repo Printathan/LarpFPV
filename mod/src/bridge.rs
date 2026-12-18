@@ -207,13 +207,25 @@ pub struct Props {
     pub axes: [f32; 9],
     pub center: [f32; 3],
     /// Per motor: hub x, y, z and rpm (+ turns from right toward forward).
+    /// On Chupito only, the pusher occupies 0..4 and elements 4 and 5 are
+    /// actual left and right servo travel, from -1 (down) to +1 (up).
     pub hubs: [f32; 16],
     pub broken: u32,
 }
 
 impl Props {
+    /// Private v16 extension. Only the single pusher uses bit 31. Bits 0..3
+    /// keep their original damaged-prop meaning. The shared layout is unchanged.
+    pub fn chupito(&self) -> bool {
+        self.broken & (1 << 31) != 0
+    }
+
+    fn matches_count(&self, count: u32) -> bool {
+        if self.chupito() { count == 1 } else { count == 4 }
+    }
+
     pub fn five_inch_or_larger(&self) -> bool {
-        !self.ducted && self.radius.is_finite() && self.radius >= 0.060
+        !self.chupito() && !self.ducted && self.radius.is_finite() && self.radius >= 0.060
     }
 
     /// Live prop radius in metres. Includes 5.1-inch racers and excludes ducted whoops.
@@ -627,7 +639,7 @@ impl Bridge {
             if self.props_seq.load(Ordering::Acquire) != s1 {
                 continue;
             }
-            return if count == 4 { Some(p) } else { None };
+            return p.matches_count(count).then_some(p);
         }
         None
     }
