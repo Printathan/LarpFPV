@@ -1,0 +1,586 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index a6851d0..d611cfb 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -558,7 +558,7 @@ enum fpv_drone_flags {
+      * See docs/INTEGRATION.md#audio. */
+     FPV_DRONE_HEARD_FROM_PILOT = 1u << 12,
+     FPV_DRONE_CHUPITO = 1u << 14, /* single pusher, INAV */
+-    FPV_DRONE_WING_AIRBORNE = 1u << 15, /* launch to touchdown, including a disarmed glide */
++    FPV_DRONE_WING_AIRBORNE = 1u << 15, /* launch until settled, including glides and skids */
+     /* The frame comes from a flight recording (a replay: F8 > Replay,
+      * fpv_replay_play, fpv_replay_sample), not from the simulation. See
+      * docs/INTEGRATION.md#replays. */
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+index 26ee6ea..8d61612 100644
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -48,7 +48,8 @@ static void addChupito(std::vector<DronePreset> &presets) {
+     p.camera.uptiltDeg = 0;
+     p.camera.fovYDeg = 90;
+     p.physics.quadMass = .650f;
+-    p.physics.quadInvInertia = {230, -45, 50};
++    // Match chupito.xml. Right/up/forward correspond to pitch/yaw/roll.
++    p.physics.quadInvInertia = {1.f/.006f, -1.f/.014f, 1.f/.009f};
+     p.physics.quadMotorPos[0] = {0, .014f, -.225f};
+     p.physics.motorKV[0] = 2000;
+     p.collision.propRadius = .0635f;
+diff --git a/src/client/api_present.cpp b/src/client/api_present.cpp
+index f48819a..c51b68b 100644
+--- a/src/client/api_present.cpp
++++ b/src/client/api_present.cpp
+@@ -193,7 +193,7 @@ Hearing hearingAt(Vec3 ear, Vec3 earForward, Vec3 earRight, Vec3 dronePos, Vec3
+ void silenceAudio() { audioSynth().silence(); }
+
+ // Called by fpv_drone_tick with the API mutex held.
+-void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
++void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, const FlightSnapshot &cur,
+                         float frameDt, AudioParams *out) {
+     Lib &L = lib();
+     const DronePreset &p = currentPreset();
+@@ -209,7 +209,7 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
+     ap.maxRpm = p.soundMaxRpm;
+     ap.blades = p.propBladeCount;
+     ap.beeper = (f.flags & FPV_DRONE_BEEPER) != 0;
+-    ap.motorBeep = ap.beeper && beeperSwitch;
++    ap.motorBeep = ap.beeper && cur.beeperSwitch;
+     ap.paused = (f.flags & FPV_DRONE_PAUSED) != 0;
+     // The wind noise follows the air over the mic: the airspeed (through
+     // the simulated wind, its gusts, rotor downwash and blasts; zero with
+@@ -221,11 +221,12 @@ void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 w
+     float wash2 = 0;
+     for (int i = 0; i < 4; i++)
+         wash2 += std::max(0.0f, f.motors[i].thrust_newton) / (2.0f * 1.225f * std::max(disc, 1e-4f)) * 0.25f;
+-    Vec3 air = droneVel - wind;
++    Vec3 air = droneVel - cur.wind;
+     ap.airflow = std::sqrt(dot(air, air) + wash2);
+     ap.windNoise = {p.windNoise.level, p.windNoise.cutoffHz, p.windNoise.buffetDb};
+     ap.hearing = hearing(dronePos, droneVel, frameDt);
+-    audioSynth().setParams(ap);
++    const bool wing = cur.active && p.chupito && cur.wingAirborne;
++    audioSynth().setParams(ap, wing ? cur.wingScrape : 0.0f, wing ? cur.wingBump : 0.0f);
+     if (out) *out = ap;  // for the recorder
+     applyVolumes(L);
+ }
+diff --git a/src/client/audio/synth.cpp b/src/client/audio/synth.cpp
+index 17eb8b3..3cded81 100644
+--- a/src/client/audio/synth.cpp
++++ b/src/client/audio/synth.cpp
+@@ -86,9 +86,12 @@ void AudioSynth::configure(uint32_t sampleRate, uint32_t channels) {
+     m_delay = -1;
+ }
+
+-void AudioSynth::setParams(const AudioParams &p) {
++void AudioSynth::setParams(const AudioParams &p, float scrape, float bump) {
+     std::lock_guard<std::mutex> lock(m_mutex);
+     m_target = p;
++    m_scrape = std::isfinite(scrape) ? std::clamp(scrape, 0.0f, 1.0f) : 0.0f;
++    m_bump = std::isfinite(bump) ? std::clamp(bump, 0.0f, 1.0f) : 0.0f;
++    m_scrapeFrames = !p.paused && m_scrape > 0 ? m_rate / 8 : 0;  // expire on a stalled host
+ }
+
+ void AudioSynth::silence() {
+@@ -96,6 +99,8 @@ void AudioSynth::silence() {
+     for (int m = 0; m < 4; m++) m_target.rpm[m] = m_target.load[m] = m_target.damage[m] = 0;
+     m_target.beeper = m_target.motorBeep = m_target.paused = false;
+     m_target.airflow = 0;
++    m_scrapeFrames = 0;
++    m_scrape = m_bump = 0;
+ }
+
+ void AudioSynth::setVolume(float motors, float beeps, float wind) {
+@@ -127,8 +132,8 @@ float AudioSynth::earTap(float delaySamples) const {
+
+ uint32_t AudioSynth::read(float *out, uint32_t frames) {
+     AudioParams target;
+-    uint32_t rate, channels;
+-    float volume, beepVolume, windVolume;
++    uint32_t rate, channels, scrapeFrames;
++    float volume, beepVolume, windVolume, scrape, bump;
+     {
+         std::lock_guard<std::mutex> lock(m_mutex);
+         target = m_target;
+@@ -137,6 +142,10 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
+         volume = m_volume;
+         beepVolume = m_beepVolume;
+         windVolume = m_windVolume;
++        scrape = m_scrape;
++        bump = m_bump;
++        scrapeFrames = std::min(frames, m_scrapeFrames);
++        m_scrapeFrames -= scrapeFrames;
+     }
+     const double dt = 1.0 / rate;
+     const float dtf = (float)dt;
+@@ -224,6 +233,21 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
+     const float buffetKick = std::sqrt(2.0f * buffetTheta) * 1.7320508f;  // uniform noise has variance 1/3
+     const float aBuffet = onePole(4.0f * kBuffetHz, rate);
+
++    // The simulation holds its peak for the renderer. Only the rising edge
++    // excites a thump, even if several frames carry the same peak.
++    if (target.paused) m_scrapeEnv = m_thudEnv = 0;
++    else if (bump > m_lastBump) {
++        if (m_thudEnv < 1e-4f) m_thudPhase = 0;
++        m_thudEnv = std::max(m_thudEnv, bump - m_lastBump);
++    }
++    m_lastBump = bump;
++    const bool contact = scrapeFrames || m_scrapeEnv > 1e-5f || m_thudEnv > 1e-5f;
++    const float gritLo = contact ? onePole(180.0f, rate) : 0;
++    const float gritHi = contact ? onePole(3000.0f, rate) : 0;
++    const float grain = contact ? onePole(42.0f, rate) : 0;
++    const float noiseScale = contact ? std::sqrt(rate / 48000.0f) : 0;
++    const float thudDecay = contact ? std::exp(-dtf / 0.022f) : 0;
++
+     for (uint32_t f = 0; f < frames; f++) {
+         float t = frames > 1 ? (float)f / (frames - 1) : 1.0f;
+         float left = 0, right = 0;
+@@ -272,6 +296,28 @@ uint32_t AudioSynth::read(float *out, uint32_t frames) {
+             left += s * (0.5f - 0.15f * pan);
+             right += s * (0.5f + 0.15f * pan);
+         }
++        // Band-limited friction with a rough, irregular envelope. A separate
++        // noise generator leaves the prop and wind sounds alone. Mix before
++        // motor volume and the pilot's delay, walls and distance attenuation.
++        if (contact) {
++            float slide = f < scrapeFrames ? scrape : 0;
++            m_scrapeEnv += (slide - m_scrapeEnv) * (slide > m_scrapeEnv ? beepRamp : windRamp);
++            m_gritSeed = m_gritSeed * 1664525u + 1013904223u;
++            float noise = (float)(int32_t)m_gritSeed / 2147483648.0f;
++            m_gritLo += (noise - m_gritLo) * gritLo;
++            m_gritHi += (noise - m_gritHi) * gritHi;
++            m_gritSeed = m_gritSeed * 1664525u + 1013904223u;
++            m_grain += ((float)(int32_t)m_gritSeed / 2147483648.0f - m_grain) * grain;
++            float texture = std::clamp(0.9f + 12 * noiseScale * m_grain, 0.2f, 1.8f);
++            float body = (m_gritHi - m_gritLo) * noiseScale * (0.5f * texture * m_scrapeEnv + 0.15f * m_thudEnv);
++            if (m_thudEnv > 1e-5f) {
++                advancePhase(m_thudPhase, (94 + 72 * m_thudEnv) * dtf);
++                body += 0.38f * std::sin(kTwoPiF * m_thudPhase) * m_thudEnv;
++                m_thudEnv *= thudDecay;
++            }
++            left += body;
++            right += body;
++        }
+         // the beeper switch: the ESCs beep through the windings, so it is
+         // part of the motor sound (and its volume)
+         m_motorBeepEnv += ((cur.motorBeep ? 1.0f : 0.0f) - m_motorBeepEnv) * beepRamp;
+diff --git a/src/client/audio/synth.h b/src/client/audio/synth.h
+index f9d8295..8ec287e 100644
+--- a/src/client/audio/synth.h
++++ b/src/client/audio/synth.h
+@@ -60,7 +60,8 @@ class AudioSynth {
+ public:
+     AudioSynth();
+     void configure(uint32_t sampleRate, uint32_t channels);
+-    void setParams(const AudioParams &p);
++    // Live wing contact stays separate from the recorded AudioParams.
++    void setParams(const AudioParams &p, float scrape = 0, float bump = 0);
+     // No drone: the motors spin down, the beeps and the wind stop (their
+     // tails and the room's ring fade out as usual), until the next setParams.
+     void silence();
+@@ -91,6 +92,13 @@ private:
+     float m_buffet1 = 0, m_buffet2 = 0;
+     float m_windAmp = 0;  // glides to the target per sample
+
++    // Surface friction and the brief vibration of a foam shell on impact.
++    float m_scrape = 0, m_bump = 0;
++    uint32_t m_scrapeFrames = 0;
++    uint32_t m_gritSeed = 0x64b1795du;
++    float m_gritLo = 0, m_gritHi = 0, m_grain = 0;
++    float m_scrapeEnv = 0, m_lastBump = 0, m_thudEnv = 0, m_thudPhase = 0;
++
+     // from the pilot: the drone's mono signal travels through a delay line
+     std::vector<float> m_line;  // power of two
+     uint32_t m_write = 0;
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+index 3622691..e146ddd 100644
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -11,7 +11,7 @@
+
+ namespace fpv {
+
+-void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, Vec3 wind, bool beeperSwitch,
++void updatePresentation(const fpv_frame &f, Vec3 dronePos, Vec3 droneVel, const FlightSnapshot &cur,
+                         float frameDt, AudioParams *out);  // api_present.cpp
+
+ static_assert(FPV_CHANNEL_COUNT == kChannelCount, "fpv_frame.channels matches the input channels");
+@@ -889,7 +889,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
+     }
+
+     AudioParams audio;
+-    updatePresentation(f, pos, vel, cur.wind, cur.beeperSwitch, frameDt, &audio);
++    updatePresentation(f, pos, vel, cur, frameDt, &audio);
+     recordLiveFrame(cur, f, audio, p.camera.offset, tilt);
+     ghostTick(frameDt, f);
+     L.lastFrame = f;
+diff --git a/src/client/util/platform.cpp b/src/client/util/platform.cpp
+index e77af15..231841f 100644
+--- a/src/client/util/platform.cpp
++++ b/src/client/util/platform.cpp
+@@ -38,7 +38,7 @@ void initChupito() {
+     HMODULE module = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+     auto fn = module ? reinterpret_cast<GetChupitoApi>(GetProcAddress(module, "chupito_access")) : nullptr;
+     auto api = fn ? fn(kChupitoAbi) : nullptr;
+-    if (!api || !api->init(pathToUtf8(dir).c_str())) {
++    if (!api || !api->contact || !api->init(pathToUtf8(dir).c_str())) {
+         FPV_LOGW("Chupito unavailable: check wing/chupito.dll and its aircraft XML");
+         if (module) FreeLibrary(module);
+         return;
+diff --git a/src/server/sim/chupito.inc b/src/server/sim/chupito.inc
+index 0473582..4a37ce8 100644
+--- a/src/server/sim/chupito.inc
++++ b/src/server/sim/chupito.inc
+@@ -2,6 +2,63 @@
+ // Included in flight.cpp, in namespace fpv. Clock, input, wind, world and
+ // video belong to Flight. The optional backend owns the FC and aerodynamics.
+ extern const ChupitoApi *chupito;
++
++// resolveContacts already integrated the impulses at their actual points of
++// application. Keep the resulting motion between the 500 Hz aerodynamic ticks.
++void Flight::wingContact(float dt) {
++    auto &w = m_wing;
++    const auto &t = w.touch;
++    w.scrape *= std::exp(-dt * 20.f);
++    w.bump *= std::exp(-dt * 16.f);
++    // A resting sphere can be just clear of the surface between solver ticks.
++    // Only count a stop on an actual contact, and forget it after takeoff.
++    if (m_simTime - w.lastTouch > .04) w.slowSince = w.pinnedSince = -1;
++    if (t.impulse < 0) return;
++    if (!w.flying) {
++        m_vel = t.surfaceVel + (m_vel - t.surfaceVel) * std::exp(-5.f * dt);
++        return;
++    }
++
++    const Vec3 relative = m_vel - t.surfaceVel;
++    const float slip = std::clamp((t.slip - .4f) / 18.f, 0.f, 1.f);
++    const float bump = std::clamp((t.approach - .15f) / 4.f, 0.f, 1.f);
++    w.scrape = std::max(w.scrape, slip);
++    w.bump = std::max(w.bump, bump);
++    if (length(relative) >= 1.f) w.slowSince = -1;
++    else if (w.slowSince < 0) w.slowSince = m_simTime;
++
++    // A wedged wing can jitter faster than 1 m/s without going anywhere.
++    // Follow the obstacle, but never treat travel along a wall as a stop.
++    if (dot(t.normal, up()) > .5f) w.pinnedSince = -1;
++    else {
++        w.pinPoint += t.surfaceVel * float(m_simTime - w.lastTouch);
++        if (w.pinnedSince < 0 || length(m_pos - w.pinPoint) > .25f) {
++            w.pinPoint = m_pos;
++            w.pinnedSince = m_simTime;
++        }
++    }
++    w.lastTouch = m_simTime;
++    if ((w.slowSince >= 0 && m_simTime - w.slowSince >= 3.) ||
++        (w.pinnedSince >= 0 && m_simTime - w.pinnedSince >= 3.)) {
++        // Finish where we settled. A held-high arm switch cannot relaunch.
++        w.flying = w.armed = w.safe = w.contactPending = false;
++        w.scrape = w.bump = 0;
++        m_angVel = {};
++        m_vel = t.surfaceVel;
++        return;
++    }
++    if (t.impulse <= 0) return;
++    // A hard off-centre strike can tumble the wing. Bound the resulting
++    // spin at the edge of the aerodynamic model's useful range.
++    float spin = length(m_angVel);
++    if (spin > 18.f) m_angVel *= 18.f / spin;
++    Vec3 body = rotate(conj(m_rot), m_angVel);
++    auto &s = w.sensor;
++    s.vn = m_vel.z; s.ve = m_vel.x; s.vd = -m_vel.y;
++    s.p = -body.z; s.q = -body.x; s.r = body.y;
++    w.contactPending = true;
++}
++
+ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique_lock<std::mutex> &lock) {
+     auto &w = m_wing;
+     updateRcLink();
+@@ -37,8 +94,9 @@ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique
+         } else if (throttle <= .08f) {
+             w.armed = w.held = true;
+             Vec3 forward = rotate(m_rot, {0,0,1});
++            float bottom = shapeBottom();
+             m_rot = axisAngle({0,1,0}, std::atan2(forward.x,forward.z));
+-            movePos(up()*1.5f);
++            movePos(up()*(1.5f + (bottom - shapeBottom())));
+             ++m_teleports;
+             m_vel = m_angVel = {};
+         }
+@@ -59,6 +117,9 @@ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique
+             w.home = m_pos;
+             w.launchHeight = m_pos.y;
+             w.remainder = 0;
++            w.contactPending = false;
++            w.lastTouch = w.slowSince = w.pinnedSince = -1;
++            w.scrape = w.bump = 0;
+         }
+         w.remainder += dt;
+         constexpr double step = .002; // INAV and the actuators always see 500 Hz
+@@ -78,10 +139,13 @@ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique
+             u.radius=prefs.radius; u.returnHeight=prefs.returnHeight;
+             u.north=m_pos.z-w.home.z; u.east=m_pos.x-w.home.x; u.height=m_pos.y-w.home.y;
+             u.wn=wind.z; u.we=wind.x; u.wd=-wind.y;
+-            if (!chupito->step(&u, &w.sensor)) {
++            // Apply all collisions since the previous aerodynamic step once,
++            // without advancing time or resetting INAV, servos or guidance.
++            if ((w.contactPending && !chupito->contact(&w.sensor)) || !chupito->step(&u, &w.sensor)) {
+                 w.failed = true;
+                 w.flying = false;
+             }
++            w.contactPending = false;
+         }
+         lock.lock();
+         if (w.failed) {
+@@ -98,12 +162,11 @@ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique
+                           axisAngle({0,0,1},-s.roll));
+         m_angVel = rotate(m_rot, {-s.q, s.r, -s.p});
+     } else if (!w.held) {
+-        // Ground handling after contact is a damped belly slide. Keep using
+-        // the live world when a moving surface leaves or a wing hits a wall.
++        // Parked or ready to arm. Keep following moving supports.
+         m_vel += m_gravity*dt;
+         m_angVel = {};
+     }
+-    w.hit = false;
++    w.touch = {};
+     if (!w.held) {
+         int sub = std::clamp(int(std::ceil(length(m_vel)*dt/.009f)), 1, 64);
+         float h = dt / sub;
+@@ -111,18 +174,8 @@ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique
+             m_contactTime = m_simTime - dt + h*(k+1);
+             movePos(m_vel*h);
+             resolveContacts(h);
+-            if (w.hit && w.flying) {
+-                w.flying = w.armed = w.safe = false;
+-                w.power = 0;
+-                m_angVel = {};
+-                Vec3 forward = rotate(m_rot, {0,0,1});
+-                m_rot = axisAngle({0,1,0}, std::atan2(forward.x, forward.z));
+-                m_vel *= .32f;
+-                ++m_teleports;
+-                break;
+-            }
+         }
+-        if (w.hit) m_vel *= std::exp(-5.f*dt);
++        wingContact(dt);
+     }
+     wingPanel.orbit = w.armed && w.flying && w.sensor.circling;
+     w.power = w.armed && w.flying ? w.sensor.power : 0;
+@@ -146,6 +199,8 @@ void Flight::stepChupito(float dt, const float *channels, bool lost, std::unique
+     m_snap.mahDrawn = 0;
+     m_snap.armed = w.armed;
+     m_snap.wingAirborne = w.flying;
++    m_snap.wingScrape = w.flying ? w.scrape : 0.f;
++    m_snap.wingBump = w.flying ? w.bump : 0.f;
+     m_snap.failsafe = lost;
+     m_snap.beeper = m_snap.beeperSwitch = m_snap.modeAngle = m_snap.modeHorizon = false;
+     m_snap.crashed = m_snap.turtle = m_snap.osdDisabled = false;
+diff --git a/src/server/sim/flight.cpp b/src/server/sim/flight.cpp
+index 25a6bd7..4bf3fd6 100644
+--- a/src/server/sim/flight.cpp
++++ b/src/server/sim/flight.cpp
+@@ -675,11 +675,20 @@ void Flight::resolveContacts(float dt) {
+             // its centre (a thin wall moving faster than the sphere is
+             // wide) and would pull the drone through.
+             if (s.fine && dot(c.normal, m_pos - c.point) <= 0) continue;
++            // The pusher's swept disc is not a tail wheel. On a belly skid
++            // the flexible blades brush past, while the hull and motor pod
++            // carry the load. Keep the full envelope for walls and ceilings.
++            if (s.pusherTip) {
++                if (dot(c.normal, up()) > .5f && dot(c.normal, rot.col(1)) > .7f) continue;
++                // Blade tips can cross a two-sided ground triangle. Right at
++                // the plane its closest-point normal is ill-conditioned, then
++                // points through the ground. Neither should snag the airframe.
++                if (c.depth > s.radius - .001f || dot(c.normal, m_pos - c.point) <= 0) continue;
++            }
+             items.push_back({c, s.motor, s.radius});
+         }
+     }
+     if (items.empty()) return;
+-    if (m_preset.chupito) m_wing.hit = true;
+ #if defined(LIBFPV_KAMIKAZE)
+     m_impactVel = m_vel;
+ #endif
+@@ -715,6 +724,8 @@ void Flight::resolveContacts(float dt) {
+             float vn = dot(v, c.normal);
+             // arms and props soak up hits on a motor: only the body bounces
+             float e = (it.approach > kRestingSpeed && it.motor < 0) ? mat.restitution : 0.0f;
++            // EPP absorbs hard nose hits. Allow a small skip on a graze.
++            if (m_preset.chupito) e = std::min(e, it.approach > 4.f ? .07f : .14f);
+             Vec3 rn = cross(r, c.normal);
+             float kN = invM + dot(c.normal, cross(invI * rn, r));
+             float target = it.approach > 0 ? e * it.approach : 0.0f;
+@@ -740,6 +751,14 @@ void Flight::resolveContacts(float dt) {
+                 Vec3 want = it.accF - t * (vtLen / kT);
+                 want -= c.normal * dot(want, c.normal);
+                 float maxF = mat.friction * it.accN, wl = length(want);
++                // Sliding on the belly sheds speed. Let a glancing tip
++                // brush past a wall without grabbing it like landing gear.
++                // Restore the surface's full grip as slip approaches zero.
++                if (m_preset.chupito && m_wing.flying) {
++                    float skid = dot(c.normal, up()) > .5f ? .47f : .07f;
++                    float mu = mat.friction - std::max(0.f, mat.friction - skid) * std::min(1.f, vtLen);
++                    maxF = mu * it.accN;
++                }
+                 if (wl > maxF) want *= maxF / wl;
+                 Vec3 jt = want - it.accF;
+                 it.accF = want;
+@@ -763,6 +782,20 @@ void Flight::resolveContacts(float dt) {
+
+     for (const Item &it : items) {
+         Material mat = m_world->material(it.c.material);
++        if (m_preset.chupito) {
++            const Contact &c = it.c;
++            auto &touch = m_wing.touch;
++            if (it.accN > touch.impulse) {
++                touch.impulse = it.accN;
++                touch.surfaceVel = c.surfaceVel;
++                touch.normal = c.normal;
++            }
++            if (it.accN > 0) {
++                Vec3 v = m_vel + cross(m_angVel, c.point - m_pos) - c.surfaceVel;
++                touch.slip = std::max(touch.slip, length(v - c.normal * dot(v, c.normal)));
++                touch.approach = std::max(touch.approach, it.approach);
++            }
++        }
+         if (it.motor >= 0 && (mat.flags & kMatKillsProps) && canDamage()) m_propDamage[it.motor] = 1.0f;
+         if (it.approach > kImpactReportSpeed) recordImpact(it.c, it.approach, it.accN, it.motor);
+ #if defined(LIBFPV_KAMIKAZE)
+diff --git a/src/server/sim/flight.h b/src/server/sim/flight.h
+index ea3560d..622dc9e 100644
+--- a/src/server/sim/flight.h
++++ b/src/server/sim/flight.h
+@@ -220,13 +220,24 @@ private:
+         WingSelector selector;
+         Vec3 home{};
+         double remainder = 0, launchTime = 0;
+-        bool safe = false, armed = false, flying = false, hit = false, failed = false;
++        bool safe = false, armed = false, flying = false, failed = false;
++        // One tick may sweep through many contacts. Retain the strongest
++        // support for relative motion and the peak scrape and impact.
++        struct Touch {
++            float impulse = -1, slip = 0, approach = 0;
++            Vec3 surfaceVel{}, normal{};
++        } touch;
++        bool contactPending = false;
++        float scrape = 0, bump = 0;
++        double lastTouch = -1, slowSince = -1, pinnedSince = -1;
++        Vec3 pinPoint{};
+         bool held = false, received = false;
+         float power = 0, rpm = 0, launchHeight = 0;
+         float rc[kChannelCount]{};
+         double nextPacket = 0, lastReceived = -1, nextOsd = 0;
+     } m_wing;
+     void stepChupito(float dt, const float *channels, bool lost, std::unique_lock<std::mutex> &lock);
++    void wingContact(float dt);
+     std::mutex m_portalMutex;
+     std::vector<PortalLink> m_portalsIn;
+     bool m_portalsChanged = false;
+diff --git a/src/shared/chupito.h b/src/shared/chupito.h
+index 905864a..54632ba 100644
+--- a/src/shared/chupito.h
++++ b/src/shared/chupito.h
+@@ -21,6 +21,8 @@ struct ChupitoApi {
+     int (*launch)(float heading, ChupitoSample *sample);
+     int (*step)(const ChupitoInput *input, ChupitoSample *sample);
+     void (*close)();
++    // Commit post-contact NED velocities and body rates without a relaunch.
++    int (*contact)(ChupitoSample *sample);
+ };
+ using GetChupitoApi = const ChupitoApi *(*)(unsigned abi);
+-constexpr unsigned kChupitoAbi = 3;
++constexpr unsigned kChupitoAbi = 4;
+diff --git a/src/shared/simapi/state.h b/src/shared/simapi/state.h
+index acd6ade..20095e7 100644
+--- a/src/shared/simapi/state.h
++++ b/src/shared/simapi/state.h
+@@ -38,6 +38,7 @@ struct FlightSnapshot {
+     Quat rot;
+     std::array<MotorSnapshot, 4> motors{};
+     bool wingAirborne = false;
++    float wingScrape = 0, wingBump = 0;  // live sound levels, 0..1
+     float elevons[2]{};  // fixed-wing servo positions, left/right, up positive
+     float batVoltage = 0, batVoltageSag = 0, batCurrent = 0, mahDrawn = 0;
+     bool armed = false, failsafe = false, beeper = false, onGround = false, crashed = false;
+diff --git a/src/shared/world/drone_shape.cpp b/src/shared/world/drone_shape.cpp
+index eee95bc..2b43bd1 100644
+--- a/src/shared/world/drone_shape.cpp
++++ b/src/shared/world/drone_shape.cpp
+@@ -37,7 +37,7 @@ void buildDroneShape(const DronePreset &p, std::vector<ShapeSphere> &out) {
+         out.push_back({{0, .014f, -.217f}, .022f, -1});
+         for (int j=0; j<8; ++j) {
+             float a = j*.78539816f;
+-            out.push_back({{.053f*std::cos(a), .014f+.053f*std::sin(a), -.225f}, .0105f, -1});
++            out.push_back({{.053f*std::cos(a), .014f+.053f*std::sin(a), -.225f}, .0105f, -1, false, true});
+         }
+         for (int j=0; j<4; ++j) out.push_back({{0, .02f+.032f*j, -.17f}, .021f, -1});
+         for (int side : {-1, 1}) {
+diff --git a/src/shared/world/drone_shape.h b/src/shared/world/drone_shape.h
+index ec7f69b..5bbbe71 100644
+--- a/src/shared/world/drone_shape.h
++++ b/src/shared/world/drone_shape.h
+@@ -16,6 +16,7 @@ struct ShapeSphere {
+     float radius;
+     int motor;  // -1 body, 0..3 motor bell (or its duct), kCargoMotorIndex the cargo
+     bool fine = false;  // detail on a larger part: not sized for substeps
++    bool pusherTip = false;  // the wing's swept blade envelope
+ };
+
+ // The prop disc's half thickness: a contact within it of a prop's plane
+diff --git a/tests/test_synth.cpp b/tests/test_synth.cpp
+index 270d3de..4bdca9b 100644
+--- a/tests/test_synth.cpp
++++ b/tests/test_synth.cpp
+@@ -219,9 +219,54 @@ static void testWindNoise() {
+     CHECK(bright > dull * 1.5, "the mic's cutoff shapes it (%.3f vs %.3f)", bright, dull);
+ }
+
++// One impact can be held across frames. Friction lasts while motion
++// continues, including a glide with the motor stopped.
++static void testWingContact() {
++    for (uint32_t rate : {8000u, 48000u, 192000u}) {
++        AudioSynth synth;
++        synth.configure(rate, 1);
++        synth.setVolume(0.4f, 0, 0);
++        AudioParams p;
++        std::vector<float> buf(rate / 20);  // 50 ms
++        auto read = [&]() {
++            synth.read(buf.data(), (uint32_t)buf.size());
++            return monoRms(buf);
++        };
++        auto hold = [&](float slide, float hit, int blocks) {
++            double rms = 0;
++            for (int i = 0; i < blocks; ++i) {
++                synth.setParams(p, slide, hit);
++                rms = read();
++            }
++            return rms;
++        };
++        CHECK(hold(0, 1, 1) > 0.01, "audible initial thump");
++        CHECK(hold(0, 1, 8) < 1e-6, "a held impact sounds only once");
++        double slow = hold(0.25f, 0, 4), fast = hold(1, 0, 4);
++        CHECK(slow > 0.001 && fast > 2 * slow, "scrape follows speed");
++        for (int i = 0; i < 10; ++i) read();
++        CHECK(read() < 1e-6, "no stuck scrape if host ticks stop");
++        p.hearing.fromPilot = 1;
++        p.hearing.gain = 0.1f;
++        double remote = hold(1, 0, 20);
++        CHECK(remote > fast * 0.02 && remote < fast * 0.25, "distance attenuates the scrape");
++        p.paused = true;
++        CHECK(hold(1, 1, 1) == 0, "paused");
++        p.paused = false;
++        synth.setVolume(0, 1, 1);
++        CHECK(hold(1, 0, 8) == 0, "muted with motor volume");
++        synth.setVolume(0.4f, 0, 0);
++        hold(1, 1, 1);
++        synth.silence();
++        for (int i = 0; i < 10; ++i) read();
++        CHECK(read() < 1e-6, "contact fades out after stop");
++    }
++}
++
+ int main() {
+     testEars();
+     testWindNoise();
++    testWingContact();
+     for (float fps : {25.0f, 30.0f, 60.0f}) {
+         double expected;
+         std::vector<double> f = pitches(20.0f, fps, expected);

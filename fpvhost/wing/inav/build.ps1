@@ -33,6 +33,10 @@ gcc @flags -c "$PSScriptRoot\inav.c" -o "$dir\inav.o"
 if ($LASTEXITCODE) { throw 'INAV controller compilation failed' }
 ar rcsD "$dir\libinav.a" "$dir\inav.o"
 if ($LASTEXITCODE) { throw 'INAV archive creation failed' }
+gcc @flags -DLARP_MOJITO_GT -c "$PSScriptRoot\inav.c" -o "$dir\mojito_inav.o"
+if ($LASTEXITCODE) { throw 'Mojito GT controller compilation failed' }
+ar rcsD "$dir\libmojito_inav.a" "$dir\mojito_inav.o"
+if ($LASTEXITCODE) { throw 'Mojito GT INAV archive creation failed' }
 Copy-Item -LiteralPath "$upstream\LICENSE" -Destination "$dir\INAV-LICENSE.txt"
 Copy-Item -LiteralPath "$upstream\AUTHORS" -Destination "$dir\INAV-AUTHORS.txt"
 

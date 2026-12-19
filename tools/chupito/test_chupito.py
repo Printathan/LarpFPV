@@ -2,12 +2,13 @@
 from collections import Counter
 import math
 from pathlib import Path
+from struct import unpack_from
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chupito import (HORN, HUB, LENS, LEVER, LINK, LIP, NAMES, PIN_RADIUS, PIVOT_X,
-                     ROOT, SLOT, build, dimensions, encode, foam_vertices, hinge,
+                     ROOT, SLOT, STRIP_UV, LIGHTS, build, dimensions, encode, foam_vertices, hinge,
                      panels, side_wall, span_end, wall_normal)
 from geometry import Mesh, Z, add, cross, local, mul, sub, unit
 from test_whoops import decode_vertices
@@ -51,6 +52,36 @@ def project(p, axes):
     return tuple(sum(a*b for a, b in zip(p, v)) for v in axes)
 
 
+def check_lights(test, data, mesh, palette):
+    """Decode both index buffers back into the original model's vertex order."""
+    n = len(mesh.positions)
+    off = 84 + 20*n
+    magic, start, count, size = unpack_from('<4sIII', data, off)
+    test.assertEqual(magic, b'LIT1')
+    lit = [i for i, c in enumerate(mesh.colors) if c in palette]
+    test.assertEqual(lit, list(range(start, start+count)))
+    test.assertEqual(data[84+12*n:84+16*n], b'\xff'*(4*n))
+    points, _ = decode_vertices(data)
+    body = list(range(start)) + list(range(start+count, n))
+    decoded = []
+    for idx, (indices, md) in enumerate(((body, off+80), (lit, off+80+size))):
+        box = unpack_from('<8f', data, off+16+32*idx)
+        for axis in range(3):
+            test.assertAlmostEqual(min(points[i][axis] for i in indices), box[axis], places=5)
+            test.assertAlmostEqual(max(points[i][axis] for i in indices), box[axis+4], places=5)
+        blocks, nt, nr = unpack_from('<III', data, md)
+        blocks &= 0xffff
+        first = md + 12 + 16*blocks
+        refs = unpack_from(f'<{nr}H', data, first+4*nt)
+        for word in unpack_from(f'<{nt}I', data, first):
+            meshlet = word >> 21
+            test.assertLess(meshlet, blocks)
+            flags, _, base = unpack_from('<3H', data, md+12+16*meshlet)
+            base |= (flags & 0x4000) << 2
+            decoded.append(tuple(indices[refs[base+((word >> bit) & 127)]] for bit in (0, 7, 14)))
+    test.assertEqual(Counter(decoded), Counter(mesh.faces))
+
+
 class Chupito(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -59,7 +90,9 @@ class Chupito(unittest.TestCase):
     def test_rest_and_sweep(self):
         frame, prop, *moving, whole = self.parts
         x, y, z = zip(*whole.positions)
-        self.assertEqual((min(x), max(x), min(z), max(z)), (-400, 400, -50, 137))
+        self.assertEqual((min(x), max(x), min(z)), (-400, 400, -50))
+        self.assertAlmostEqual(max(z), 139.15, delta=.03)
+        self.assertEqual(max(frame.positions[i][2] for i in foam_vertices(frame)), 137)
         self.assertEqual(max(y), LIP)
         self.assertTrue(any(y < -140 and z < -46 for x, y, z in frame.positions))
         self.assertEqual(whole.positions[:len(frame.positions)], frame.positions)
@@ -236,7 +269,18 @@ class Chupito(unittest.TestCase):
         for name, mesh in zip(NAMES, self.parts):
             with self.subTest(name=name):
                 data = encode(name, mesh)
-                self.assertEqual(set(mesh.colors), {'dark'})
+                strips = name in (NAMES[0], NAMES[-1])
+                self.assertEqual(set(mesh.colors), set(STRIP_UV) if strips else {'dark'})
+                if strips:
+                    check_lights(self, data, mesh, LIGHTS)
+                    lit = [p for p, tag in zip(mesh.positions, mesh.colors) if tag == 'led_green']
+                    self.assertGreater(max(p[2] for p in lit), 139)
+                    self.assertTrue(-50 < min(p[2] for p in lit) < -49)
+                    self.assertGreater(min(p[1] for p in lit), HUB[1]+20)
+                    self.assertLess(max(abs(p[0]) for p in lit), 1.41)
+                    for i, tag in enumerate(mesh.colors):
+                        self.assertEqual(unpack_from('<hh', data, 84+16*len(mesh.colors)+4*i),
+                                         STRIP_UV[tag])
                 self.assertEqual(data, (Path(__file__).resolve().parents[2] / 'loader' / 'quad'
                                         / (name + '.mesh')).read_bytes())
                 points, normals = decode_vertices(data)

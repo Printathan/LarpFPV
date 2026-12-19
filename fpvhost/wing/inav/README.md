@@ -18,11 +18,13 @@ The script verifies commit `d44f2cf6e60cc9318b10551291b596370b5c957b` and leaves
 Call `inav_reset` before flight and when restarting. While armed, call `inav_step` once for each 2 ms simulation interval on the same thread. Pause by skipping calls. Invalid timesteps and nonfinite inputs return neutral outputs without advancing the controller. Keep all three output pointers valid.
 
 * Pass centered sticks in [-1, 1] before expo, positive right and nose up. Throttle is [0, 1]. These are named axes after radio mapping. INAV's internal pitch sign is reversed relative to the wing.
-* Pass body roll and pitch rates in rad/s and airspeed in m/s. The simulated gyro uses INAV's 25 Hz PT1 filter. This profile leaves both throttle and airspeed gain attenuation disabled, so airspeed affects aerodynamics only.
+* Pass body roll and pitch rates in rad/s and airspeed in m/s. The simulated gyro uses INAV's 25 Hz PT1 filter. The Chupito leaves both throttle and airspeed gain attenuation disabled. The Mojito GT uses INAV's airspeed gain attenuation with JSBSim's true airspeed.
 * Use left and right outputs directly, positive trailing edge up. INAV combines and clips the elevons once and filters them at 20 Hz. The adapter holds each result until the next 330 Hz output deadline, quantized to the 500 Hz clock. The airframe models mechanical lag and servo speed.
 * The virtual pusher takes the normalized INAV throttle curve, with zero mapped to motor cut. The game owns arming and launch. The physical build's idle setting and servo trim offsets are omitted for the symmetric virtual wing.
 
 ## Controller and tuning provenance
+
+The build compiles a second controller archive, `libmojito_inav.a`, with `LARP_MOJITO_GT` for `mojito.dll`. Each DLL has private controller history, actuators, guidance and aerodynamic state. The [TBS Mojito GT INAV 9 profile](https://www.team-blacksheep.com/media/download/tbs-mojito-gt-kit/dl-1-Tu5Jd3HS_kAUnkKccXYF76Uxjey8jxo3.txt) specifies 180 and 90 deg/s roll and pitch rates, 30% expo and four servos. The outer pair mix 80% roll and 60% pitch. The inner pair mix 60% roll and 80% pitch. The simulated servos apply travel limits and filtering individually before the two panels on each wing are averaged for aerodynamics and animation. There is no separate crow input. Using the simulation's airspeed signal with a 28 m/s reference and exponent 1 is a simulator tuning choice.
 
 `inav.c` compiles unmodified upstream `src/main/flight/pid.c` and `servos.c`, `fc/rc_curves.c`, and the associated common math and filter sources in one translation unit. This permits a reset of file-local histories. INAV's unit-test platform supplies desktop types and `SITL_BUILD`. The adapter provides static configuration storage and simulated firmware inputs. `settings_generated.h` supplies declarations for inactive settings interfaces. GCC's `-fwhole-program` keeps firmware symbols private.
 

@@ -1,10 +1,11 @@
-LarpFPV v{VERSION} - Quads and the TBS Chupito flying wing for Vodka and Larp
+LarpFPV v{VERSION} - Quads and TBS flying wings for Vodka and Larp
 
 FIRST WING FLIGHT
-Choose TBS Chupito (INAV) under F4 > Fly > Aircraft. Use the same radio
-profile or gamepad as your quad. Leave elevon mixing to the simulator.
+Choose TBS Chupito (INAV) or TBS Mojito GT (INAV) under F4 > Fly > Aircraft.
+Use the same radio profile or gamepad as your quad. Leave elevon mixing to the simulator.
 Face open space, press F2, arm at idle and advance through 30% throttle
-to launch. Start around half throttle. Pull back to climb.
+to launch. Start around 50% on the Chupito or 55-60% on the Mojito GT.
+Pull back to climb. Each wing saves its own rates.
 
 Ctrl+F1 toggles chase view. Tap F1 for the outside camera or hold it for
 tracking. The pusher, elevons and linkages also move in new replays.
@@ -13,12 +14,16 @@ Acro is the default. Choose Manual, Loiter or Return Home in Fly.
 Loiter circles the current location. Return Home circles over launch until
 you change modes. Neither mode avoids obstacles or lands automatically.
 D-pad Up toggles Return Home on a gamepad. Set optional radio switches in
-Fly > Wing switches and navigation. Change rates in Rates. Select Wing in
+Fly > Wing switches and navigation. LED switch defaults to Always on.
+Assign a spare AUX switch for both wings. High turns the fin LEDs on and
+low turns them off. Change rates in Rates. Select Wing in
 Fly > OSD and open the OSD tab to move instruments and the home arrow.
 
 Disarm in flight to glide. Re-arm to resume at your current stick settings.
 A glide stays in the same recording. Land or hold F2 to reset before
 switching aircraft or playing a recording.
+A light scrape leaves you in control. The flight ends after three seconds
+below 1 m/s on a surface or three seconds pinned against an obstacle.
 
 RECORD AND REPLAY
 F4 > Replay > Record flights is on by default. Land and disarm after flying.
@@ -84,6 +89,8 @@ You should end up with:
   Larp\mods\LarpFPV\libfpv.dll
   Larp\mods\LarpFPV\wing\chupito.dll
   Larp\mods\LarpFPV\wing\chupito.xml
+  Larp\mods\LarpFPV\wing\mojito.dll
+  Larp\mods\LarpFPV\wing\mojito.xml
   Larp\mods\LarpFPV\wing\licenses\   (five notices)
   Larp\mods\LarpFPV\mods\larp_fpv.dll
   Larp\mods\LarpFPV\mods\larp_fpv.toml   (settings for how people react to the drone, and the game's sound)
@@ -194,7 +201,7 @@ NPC REACTIONS
   five-inch class or larger can make pedestrians run when reactions are on.
 
 OUTSIDE VIEW
-  Hold F1 for 0.6 seconds to track a Chupito, 5" quad, Air65 II Freestyle or Meteor75 Pro
+  Hold F1 for 0.6 seconds to track either wing, 5" quad, Air65 II Freestyle or Meteor75 Pro
   from the pilot's viewpoint.
   Release F1 to stay there. Tap F1 to return to FPV. Other quads keep tap F1.
   The Air65 II Freestyle and Meteor75 Pro each have a ducted model with animated props.
@@ -232,7 +239,7 @@ MOVING VEHICLES AND PEOPLE
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
-  With the game closed, you can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-chupito-v5.
+  With the game closed, you can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5.
 
 Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
 shared with other libfpv games in %APPDATA%\libfpv.
@@ -240,5 +247,5 @@ shared with other libfpv games in %APPDATA%\libfpv.
 LICENSE
   GPL-3.0. See licenses and Larp\mods\LarpFPV\wing\licenses for notices.
   The matching source bundle and instructions for rebuilding LarpFPV,
-  libfpv and the INAV and JSBSim module are available with this release.
+  libfpv and the INAV and JSBSim modules are available with this release.
   https://github.com/Printathan/LarpFPV/releases/tag/v{VERSION}

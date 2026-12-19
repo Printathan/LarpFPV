@@ -10,17 +10,25 @@ The leading edge curves around each wingtip to a sharp trailing corner.
 The top-mounted servo arms connect to the elevon horns via pushrods. The
 hatch follows the curvature of the fuselage, with a recessed perimeter
 and four shallow grip grooves. The rounded intake surrounds the camera
-and leaves room for airflow around it. All surfaces use the dark patch of
-the existing native material. Smooth normals carry the highlights across
-the foam. The game shader and scene lighting determine the final sheen.
+and leaves room for airflow around it. Green LED strips follow the exposed
+edges of the upper and lower fins. Each flying or parked model has an
+ordinary surface and a separate `standard_emissive` surface for the strips.
+The loader reads a checked two-material layout from the local installation
+and replaces both sets of geometry. The colours come from the same local
+texture as before. Switching the LEDs off loads an unlit body on demand.
+It reuses just the ordinary surface, including the continuous fin edges.
+Only one body is visible at a time. No extra point light is attached.
 
 Coordinates are in millimetres around the estimated centre of gravity,
 with X right, Y forward and Z up. The lens at (0, 190, 8) sits 8 mm
-behind the intake lip. The belly reaches Z = −50. The pusher hub is at
+behind the intake lip. The top strip reaches Z = 139.15. The lower strip
+sits just above the belly plane at Z = −50. The pusher hub is at
 (0, −225, 14). The pusher keeps its existing speed limit to reduce strobing.
 
 The v16 host publishes one motor and reserves bit 31 of the prop damage mask
-for the wing. F1 and tracking use the game's native objects. A complete wing
+for wings. Bit 30 is clear for Chupito and set for [Mojito GT](../mojito/README.md).
+Bit 29 means the LEDs are off. Older recordings leave it clear.
+F1 and tracking use the game's native objects. A complete wing
 covers streaming delays and parking. The wing is hidden in the goggles.
 Its wingtip probes operate independently of the model display setting.
 
@@ -63,7 +71,7 @@ python -B tools/chupito/test_chupito.py -v
 ./tools/chupito/test_native.ps1
 ```
 
-The tests check the encoded positions and normals, closed surfaces, rest
+The tests check both material index buffers, encoded positions and normals, closed surfaces, rest
 pose, pusher clearance and hinge alignment. They check the four rod eyes
 against the pins and test slot and pushrod clearance at one-degree intervals
 through the full throw. The native probe test checks live identification,
@@ -78,5 +86,5 @@ frame, pusher and complete fallback are `lfpv_chupito`, `lfpv_pusher` and
 suffixes `_l`, `_arm_l` and `_rod_l` on the left and `_r`, `_arm_r` and
 `_rod_r` on the right. The loader uses the player's own installation to
 build the drawables and type pack in
-`%LOCALAPPDATA%\Printathan\QuadCache\1021-chupito-v5`. Keep this generated
+`%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Keep this generated
 cache private.

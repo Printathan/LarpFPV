@@ -402,7 +402,7 @@ static void ui_set_interactive(int on) {
 static void ui_publish_actions(void) {
     static const int rows[] = {O_RATES, O_VIDEO, O_ASPECT, O_OSD, O_PROPS, O_SIGNAL_LOSS, O_TONE, O_PHYSICS,
                                O_PILOT_GEAR, O_NPC_REACTIONS, O_WAR_MODE};
-    const int wing = on_chupito();
+    const int wing = on_wing();
     for (size_t k = 0; k < sizeof rows / sizeof rows[0]; k++) {
         int i = rows[k];
         if (wing && (i == O_RATES || i == O_PROPS || i == O_PHYSICS || i == O_WAR_MODE)) {

@@ -291,7 +291,7 @@ fn register(module: &mut Mod) {
             }
             if let Some(action) = view_key.poll(view_down, allowed, game.now_ms()) {
                 if let Some(f) = flight().as_mut() {
-                    let chase = ctrl_view && f.kind == Airframe::Chupito;
+                    let chase = ctrl_view && f.kind.wing();
                     let inspect = ctrl_view && !chase && !f.outside && model::inspection_enabled();
                     let target = if chase { los::View::Chase }
                         else if inspect { los::View::Inspection } else { los::View::Pilot };
@@ -374,7 +374,7 @@ fn register(module: &mut Mod) {
                 None
             };
             // War mode: the drone explodes on a vehicle or a person.
-            let war_on = probe_kind != Airframe::Chupito && option(bridge::OPT_WAR_MODE) == 1;
+            let war_on = !probe_kind.wing() && option(bridge::OPT_WAR_MODE) == 1;
             match reacting_drone().filter(|_| war_on && !paused) {
                 Some((at, velocity)) => {
                     let (armed, rotation) = bridge::get().map_or((false, [f32::NAN; 4]), |b| (b.armed(), b.rotation()));
@@ -727,7 +727,7 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
                 // Retry the native model independently of preset revalidation.
                 // Reserve the wing even while its pack streams. A stock drone
                 // would be the wrong silhouette for a single-pusher aircraft.
-                let render = if confirmed == Airframe::Chupito || (b.drone_model() != 0
+                let render = if confirmed.wing() || (b.drone_model() != 0
                     && confirmed != Airframe::Stock
                     && now >= f.retry_native_at
                     && (confirmed == f.render_kind || native_quad::spin_ready(confirmed, false)))
@@ -738,7 +738,7 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
                     f.next_model_check = now;
                 }
             }
-            if f.los.is_some_and(|v| v.view == los::View::Chase) && !p.chupito() {
+            if f.los.is_some_and(|v| v.view == los::View::Chase) && !p.wing() {
                 toggle_view(game, f);
             } else if f.los.is_some() && !f.kind.supports_los(&p) {
                 zrox::log!("larp-fpv: leaving LOS after preset/geometry change, kind={:?}", f.kind);
@@ -748,7 +748,7 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
             // Keep a usable stock fallback until its replacement exists.
             // A different private frame, however, belongs to the old preset.
             if f.model.as_ref().is_some_and(|m| b.drone_model() == 0
-                || ((m.kind != Airframe::Stock || f.kind == Airframe::Chupito)
+                || ((m.kind != Airframe::Stock || f.kind.wing())
                     && m.kind != f.render_kind)) {
                 if let Some(old) = f.model.take() { old.remove(); }
                 f.next_model_check = now;
@@ -777,7 +777,7 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
             if let Some(old) = f.model.replace(next) { old.remove(); }
             zrox::log!("larp-fpv: drone model recovered after {} checks", f.model_attempts);
             f.model_attempts = 0;
-        } else if f.model.is_none() && !matches!(f.render_kind, Airframe::Stock | Airframe::Chupito)
+        } else if f.model.is_none() && f.render_kind != Airframe::Stock && !f.render_kind.wing()
             && f.model_attempts % 10 == 3 {
             // Prefer the correct quad on every retry. Only back off if the
             // fallback actually exists, never when both creations failed.
@@ -1030,9 +1030,9 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>, confirmed
         }
         if value(bridge::OPT_PROPS) == 0 {
             frame.props = if let Some(track) = replay {
-                track.props().filter(|p| !p.chupito()).map(|p| (p, track.kind()))
+                track.props().filter(|p| !p.wing()).map(|p| (p, track.kind()))
             } else {
-                b.props().filter(|p| !p.chupito()).map(|p| (p, confirmed))
+                b.props().filter(|p| !p.wing()).map(|p| (p, confirmed))
             };
         }
     }

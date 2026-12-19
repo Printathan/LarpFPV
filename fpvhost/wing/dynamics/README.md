@@ -1,6 +1,6 @@
-# Chupito flight dynamics
+# Chupito and Mojito GT flight dynamics
 
-This is a six-degree-of-freedom simulation for LarpFPV. JSBSim integrates the aircraft and atmosphere. The single original aircraft file, `chupito.xml`, supplies the mass, shape parameters, force and moment curves, and fixed pusher. The C++ adapter handles the servos, motor spool, unit conversions and flight lifecycle. The surrounding host supplies controller outputs, timing, game coordinates and collisions.
+This is a six-degree-of-freedom simulation for LarpFPV. JSBSim integrates the aircraft and atmosphere. Each wing has an original XML model defining its mass, shape parameters, force and moment curves, and fixed pusher. The C++ adapter handles the servos, motor spool, unit conversions and flight lifecycle. The surrounding host supplies controller outputs, timing, game coordinates and collisions.
 
 The model uses estimated parameters. There are no flight logs, measured inertia, wind-tunnel data or thrust measurements behind these coefficients. Treat the results as simulator behavior.
 
@@ -15,18 +15,24 @@ Use Git, MinGW-w64 x86-64, PowerShell, CMake and Ninja. From the LarpFPV tree wi
 
 Use `g++ -static` for the final link. After the caller objects add `build\dynamics\dynamics.o build\dynamics\jsb\src\libJSBSim.a -lwsock32 -lws2_32`. The optional test is a C11 client linked to exactly these files. The build uses GCC C++17 and CMake Release, with the shared library, Python and documentation targets off.
 
-Only the packaged `chupito.xml` is read by the model. Put it directly in the UTF-8 directory passed to `wing_init`. The XML has no output, network, engine-file or script directives. There is no dependency on stock JSBSim aircraft, a JSBSim installation or Python at runtime.
+For the GT, link `mojito_dynamics.o` instead of `dynamics.o`. The build compiles this adapter with `LARP_MOJITO_GT`. Put each model in the UTF-8 directory passed to `wing_init`, with `chupito.xml` beside `chupito.dll` and `mojito.xml` beside `mojito.dll`. Each module reads its own aircraft file. The models have no output, network, engine-file or script directives. There is no dependency on stock JSBSim aircraft, a JSBSim installation or Python at runtime.
 
 ## Host contract
 
 - Use the one instance from one thread. After `wing_init`, call `wing_launch` before stepping. Launch resets the integration history, surfaces, wind and motor without re-reading the model. Use `wing_close` on shutdown.
-- Launch at 16 m/s on a 5° rising flight path, 8.8° nose up, 50% motor spool, level wings, zero body rates. The caller supplies heading clockwise from north.
+- Launch at 16 m/s with the nose 8.8° up on the Chupito or at 22 m/s with the nose 8.1° up on the Mojito GT. Both start on a 5° rising flight path with 50% motor spool, level wings and zero body rates. The caller supplies heading clockwise from north.
 - Each `wing_step` advances 2 ms. Pause by skipping calls. All operations except close return zero on failure. Discard failed samples and relaunch or reinitialize before resuming.
 - Inputs are already mixed physical elevon demands, up positive, clipped independently to ±1. Positive pitch raises both trailing edges. A right roll lowers the left edge and raises the right. There is no rudder or thrust vectoring. Differential drag induces a small adverse yaw.
 - Wind is air mass motion towards north, east and down in m/s. Ground velocity and true airspeed are separate. Body axes are forward, right and down. Heading wraps at one turn. All angles and angular rates are radians and radians per second.
 - The internal reference is sea level at zero latitude and longitude. Displacement uses the local north/east projection and change in altitude. The host controls world placement. The model has no ground contacts, so the offline tests can descend below launch altitude.
 
-## Parameters and assumptions
+## Mojito GT parameters and checks
+
+The [TBS Mojito GT specifications](https://www.team-blacksheep.com/product/tbs-mojito-gt-kit) give a 1.30 m span, 2.2–4.9 kg all-up weight, four control surfaces and a stock 6S configuration. The model represents a 2.50 kg build. Estimated principal inertias are 0.083, 0.053 and 0.131 kg·m² for roll, pitch and yaw. The equivalent wing area is 0.317 m² and the mean aerodynamic chord is 0.255 m. The drag model combines 0.015 profile drag, induced drag proportional to the square of lift, control deflection, sideslip and flow separation. The simplified propeller model starts at 43 N static thrust at full power. Its effective thrust line includes pitch trim.
+
+`../mojito_test.cpp` checks both DLLs together. In still air a simulated pilot trims pitch to hold height through normal Acro stick inputs. The model reaches about 121 km/h at 49% power and 250 km/h at full power in that test. Neutral sticks can produce a climb. The same test also covers Manual throws, retaining control positions through a collision, returning from high speed, and crosswind orbits of 35, 55 and 120 m.
+
+## Chupito parameters and assumptions
 
 The [TBS Chupito manual, sections 3 and 6](https://www.team-blacksheep.com/media/files/tbs-chupito-manual.pdf) gives 800 mm span, nominal 650 g mass, 5×3×3 propeller, elevon directions, ±15 mm roll and ±12 mm pitch travel. The [servo specifications](https://www.team-blacksheep.com/product/tbs-chupito-ser) give 0.15 s per 60° unloaded at 6 V. These are reference data. The following are simulation choices.
 
@@ -39,7 +45,7 @@ The [TBS Chupito manual, sections 3 and 6](https://www.team-blacksheep.com/media
 | Servos | Approximate ±19 mm peak travel and ±30° servo-arm swing. Individual first-order 25 ms lags with a 400°/s slew limit follow the controller's already scheduled pulses. Linkage offsets, backlash and flex are omitted. |
 | Motor | A 65 ms spool lag drives an estimated 11 N static thrust. At full spool the thrust falls linearly to zero at 54.5 m/s axial airspeed. The force acts 170 mm aft and 2.1 mm above the CG. Battery sag, reaction torque, propeller braking and windmilling are omitted. |
 
-## Offline checks
+## Chupito offline checks
 
 The C bench checks heading, time step, three-axis wind, malformed input, relaunch repeatability, elevon signs and saturation, cruise, climb, glide, a powered dive and stall recovery. It times 60,000 steps with the Windows performance counter. Timing depends on the machine and excludes the controller, host and renderer.
 

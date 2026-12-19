@@ -54,6 +54,8 @@ if ($LASTEXITCODE) { throw 'JSBSim archive update failed' }
 
 g++ @flags -O2 -Wall -Wextra -Wpedantic -fno-fast-math -c "$PSScriptRoot\dynamics.cpp" -o "$dir\dynamics.o"
 if ($LASTEXITCODE) { throw 'Wing simulation compilation failed' }
+g++ @flags -DLARP_MOJITO_GT -O2 -Wall -Wextra -Wpedantic -fno-fast-math -c "$PSScriptRoot\dynamics.cpp" -o "$dir\mojito_dynamics.o"
+if ($LASTEXITCODE) { throw 'Mojito GT simulation compilation failed' }
 
 $licenses = (New-Item -ItemType Directory -Force -Path "$dir\licenses").FullName
 Copy-Item -LiteralPath "$jsb\COPYING" -Destination "$licenses\JSBSim-LGPL-2.1.txt"

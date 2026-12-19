@@ -38,6 +38,9 @@ include!("spin.rs");
 pub struct Model {
     pub kind: Airframe,
     spin: Spin,
+    // Parking suppresses radio input. Preserve the last live LED position.
+    leds_off: bool,
+    unlit: UnlitBody,
     obj: usize,
     slot: u32,
     /// The alpha state last set (None: set it at the next place).
@@ -74,7 +77,7 @@ impl Model {
         let origin = at - rows[2] * drop_m;
         if !origin.is_finite() || !rows.iter().all(|v| v.is_finite()) { return None; }
         // The single complete wing must work independently of the animated parts.
-        if kind == Airframe::Chupito && !crate::native_quad::model_ready(hash) { return None; }
+        if kind.wing() && !crate::native_quad::model_ready(hash) { return None; }
         let known = engine::lookup_model(hash).is_some();
         let obj = engine::create_object(hash, origin, 0.0);
         let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
@@ -92,12 +95,12 @@ impl Model {
         zrox::log!("larp-fpv: drone model created, kind={kind:?}, lookup={known}, slot={slot}");
         // Apply the full attitude immediately, including on a resumed flight.
         unsafe { set_rows(obj, rows) };
-        Some(Model { kind, spin: Spin::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, guard: Default::default(), drawn: false, glass_mode: "", glass_report: 0 })
+        Some(Model { kind, spin: Spin::default(), leds_off: false, unlit: UnlitBody::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, guard: Default::default(), drawn: false, glass_mode: "", glass_report: 0 })
     }
 
     // Reuse the straight-down contact. Do not follow changing terrain in flight.
     pub fn calibrate(&mut self, at: Vec3, up: Vec3, still: bool, planes: &[crate::bridge::Plane]) {
-        if self.samples == 6 || matches!(self.kind, Airframe::Stock | Airframe::Chupito) { return; }
+        if self.samples == 6 || self.kind == Airframe::Stock || self.kind.wing() { return; }
         let gap = planes.iter().find_map(|p| {
             let [x,y,z] = p.point;
             let h = at.z - z;
@@ -133,6 +136,7 @@ impl Model {
     /// another flight. Keep its objects so Stop can resume without streaming.
     pub fn suspend(&mut self, game: &Game<'_>) {
         if self.spin.parts[0].is_some() && !self.spin.park(game, self.kind) { self.stop_spin(); }
+        self.unlit.hide(game);
         self.set_hidden(game, true);
     }
 
@@ -147,6 +151,7 @@ impl Model {
         self.spin.replay_rate = Some(track.rate);
         let shown = if let Some(props) = track.props().filter(|_| self.kind != Airframe::Stock) {
             let origin = at - rows[2] * self.drop_m;
+            self.leds_off = props.leds_off();
             self.spin.update(game, self.kind, origin, rows, &props, paused, draw)
         } else {
             if self.spin.parts[0].is_some() { self.stop_spin(); }
@@ -190,11 +195,17 @@ impl Model {
         if !self.alive() { return false; }
         // A wing spans both sides of the lens. Always hide the native objects
         // in the goggles and keep the real CG for outside and parked poses.
-        let glass = !matches!(self.kind, Airframe::Stock | Airframe::Chupito)
+        let glass = self.kind != Airframe::Stock && !self.kind.wing()
             && REFLECTIONS.load(Ordering::Relaxed);
+        let live = if self.kind.wing() || glass || (outside && self.kind != Airframe::Stock) { b.props() } else { None };
+        if self.kind.wing() {
+            if let Some(p) = live.filter(|p| Airframe::candidate(p) == self.kind) {
+                self.leds_off = p.leds_off();
+            }
+        }
         if self.kind != Airframe::Stock && (outside || glass) {
             let now = game.now_ms();
-            if let Some(p) = self.spin.sample(self.kind, b.props(), now) {
+            if let Some(p) = self.spin.sample(self.kind, live, now) {
                 let setback = if outside {
                     self.guard = Default::default();
                     Some(0.0)
@@ -278,7 +289,12 @@ impl Model {
                 self.hidden = None;
             }
         }
-        self.set_hidden(game, hide);
+        let unlit = self.unlit.place(
+            game, self.kind, true, self.spin.replay_rate.is_some(),
+            at - rows[2] * self.drop_m, rows, !hide && self.leds_off,
+        );
+        self.set_hidden(game, hide || unlit);
+        if unlit && self.hidden != Some(true) { self.unlit.hide(game); }
         true
     }
 

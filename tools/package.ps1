@@ -35,7 +35,10 @@ New-Item -ItemType Directory -Force "$m\LarpFPV\mods", "$root\licenses", "$wing\
 Copy-Item loader\target\release\LarpFPV.dll $m\
 Copy-Item "$wingBuild\fpvhost.dll", build\fpvhost\analog.dll, "$wingBuild\libfpv.dll" "$m\LarpFPV\"
 Copy-Item mod\target\x86_64-pc-windows-msvc\release\larp_fpv.dll, mod\larp_fpv.toml "$m\LarpFPV\mods\"
-Copy-Item "$wingBuild\wing\chupito.dll", "$wingBuild\wing\chupito.xml" $wing
+$aircraft = 'chupito.dll', 'chupito.xml', 'mojito.dll', 'mojito.xml'
+foreach ($file in $aircraft) {
+    Copy-Item -LiteralPath "$wingBuild\wing\$file" -Destination $wing
+}
 $notices = 'INAV-LICENSE.txt', 'INAV-AUTHORS.txt', 'JSBSim-LGPL-2.1.txt', 'JSBSim-Expat.txt', 'JSBSim-GeographicLib.txt'
 foreach ($notice in $notices) {
     Copy-Item -LiteralPath "$wingBuild\wing\licenses\$notice" -Destination "$wing\licenses\"
@@ -46,7 +49,7 @@ Copy-Item tools\quad\NOTICE.txt "$root\licenses\quad-dependencies.txt"
 Copy-Item tools\zdr\LICENSE.third-party "$root\licenses\vise-skate-MIT.txt"
 Copy-Item tools\quad\README.md "$root\licenses\quad-CC0.md"
 $expected = @('LarpFPV.dll','LarpFPV\analog.dll','LarpFPV\fpvhost.dll','LarpFPV\libfpv.dll','LarpFPV\mods\larp_fpv.dll','LarpFPV\mods\larp_fpv.toml')
-$expected += 'LarpFPV\wing\chupito.dll', 'LarpFPV\wing\chupito.xml'
+$expected += $aircraft | ForEach-Object { "LarpFPV\wing\$_" }
 $expected += $notices | ForEach-Object { "LarpFPV\wing\licenses\$_" }
 $base = (Resolve-Path $m).Path
 $actual = Get-ChildItem $base -File -Recurse -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) }

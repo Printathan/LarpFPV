@@ -41,7 +41,7 @@ typedef struct DMA_TypeDef DMA_TypeDef; // opaque declaration for drivers/dma.h
 #include "flight/pid.c"
 #include "flight/servos.c"
 
-// TBS Chupito profile 1. Unspecified rate-loop values use INAV defaults.
+// Both TBS profiles have the same rate-loop gains.
 // In particular, fw_ff_roll is 50 in both the 8.0.1 and 9.0.1 defaults.
 enum { STEP_HZ = 500, GYRO_LPF_HZ = 25, RC_DEADBAND = 2 };
 static pidProfile_t profile = {
@@ -54,15 +54,27 @@ static pidProfile_t profile = {
     },
     .dterm_lpf_type = FILTER_PT2, .dterm_lpf_hz = 10,
     .itermWindupPointPercent = 50, .iterm_relax_cutoff = 15,
-    .pidItermLimitPercent = 33, .fixedWingReferenceAirspeed = 1500,
+    .pidItermLimitPercent = 33,
+#ifdef LARP_MOJITO_GT
+    .fixedWingReferenceAirspeed = 2800,
+#else
+    .fixedWingReferenceAirspeed = 1500,
+#endif
     .fwItermLockTimeMaxMs = 500, .fwItermLockRateLimit = 40,
     .fwItermLockEngageThreshold = 10,
     .dBoostMin = 1, .dBoostMax = 1, .dBoostMaxAtAlleceleration = 7500,
     .dBoostGyroDeltaLpfHz = 80
 };
 static controlConfig_t controls = {
+#ifdef LARP_MOJITO_GT
+    .stabilized = { .rcExpo8 = 30, .rcYawExpo8 = 30, .rates = {18, 9, 3} },
+    // JSBSim supplies true airspeed. Attenuate by airspeed so a fast
+    // power-off glide and a slow climb obtain the appropriate gains too.
+    .throttle = { .rcMid8 = 50, .rcExpo8 = 0, .dynPID = 0, .apa_pow = 100 }
+#else
     .stabilized = { .rcExpo8 = 30, .rcYawExpo8 = 30, .rates = {18, 12, 4} },
     .throttle = { .rcMid8 = 50, .rcExpo8 = 0, .dynPID = 0, .apa_pow = 0 }
+#endif
 };
 const controlConfig_t *currentControlProfile = &controls;
 systemConfig_t systemConfig_System;
@@ -72,7 +84,15 @@ mixerProfile_t mixerProfiles_SystemArray[MAX_MIXER_PROFILE_COUNT] = {
         { 1, INPUT_STABILIZED_ROLL,  -80, 0 },
         { 1, INPUT_STABILIZED_PITCH, -60, 0 },
         { 2, INPUT_STABILIZED_ROLL,  -80, 0 },
-        { 2, INPUT_STABILIZED_PITCH,  60, 0 }
+        { 2, INPUT_STABILIZED_PITCH,  60, 0 },
+#ifdef LARP_MOJITO_GT
+        // The inner panels use more pitch and less roll. Signs reflect
+        // the same left/right servo convention used on the outer pair.
+        { 3, INPUT_STABILIZED_ROLL,  -60, 0 },
+        { 3, INPUT_STABILIZED_PITCH, -80, 0 },
+        { 4, INPUT_STABILIZED_ROLL,  -60, 0 },
+        { 4, INPUT_STABILIZED_PITCH,  80, 0 },
+#endif
     }
 };
 
@@ -131,7 +151,11 @@ void inav_controls(int manual, int roll, int pitch, int expo)
 __attribute__((externally_visible)) void inav_reset(void)
 {
     flightModeFlags = 0;
+#ifdef LARP_MOJITO_GT
+    inav_controls(0, 18, 9, 30);
+#else
     inav_controls(0, 18, 12, 30);
+#endif
     clockMs = 1000; // boot complete, beyond the initial I-term lock window
     airspeedCm = 0;
     channels[ROLL] = channels[PITCH] = channels[YAW] = PWM_RANGE_MIDDLE;
@@ -215,6 +239,12 @@ void inav_step(float dt, float roll_stick, float pitch_stick, float throttle,
         servoPhase -= STEP_HZ;
         heldLeft = (servo[1] - servoParams(1)->middle) / 500.f;
         heldRight = (servoParams(2)->middle - servo[2]) / 500.f;
+#ifdef LARP_MOJITO_GT
+        // Preserve independent INAV travel limits and filtering before
+        // reducing the panels to two equivalent aerodynamic surfaces.
+        heldLeft = .5f * (heldLeft + (servo[3] - servoParams(3)->middle) / 500.f);
+        heldRight = .5f * (heldRight + (servoParams(4)->middle - servo[4]) / 500.f);
+#endif
     }
     *left = heldLeft;
     *right = heldRight;

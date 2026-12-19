@@ -30,7 +30,7 @@
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 16u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.14.0"
+#define FPVHOST_VERSION "0.15.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -911,8 +911,12 @@ static int g_overlay_key;       /* optional larpfpv.ini overlay_key (fpv_key, 0 
 static char g_active_preset[128];
 static int g_active_preset_known;
 
-static int on_chupito(void) {
-    return g_active_preset_known && !strcmp(g_active_preset, "tbs-chupito");
+static int is_wing_preset(const char *preset) {
+    return !strcmp(preset, "tbs-chupito") || !strcmp(preset, "tbs-mojito-gt");
+}
+
+static int on_wing(void) {
+    return g_active_preset_known && is_wing_preset(g_active_preset);
 }
 static AnalogPublish analog_publish;
 
@@ -1315,7 +1319,7 @@ static void keep_quad_rates(void) {
 }
 
 static void rates_on_switch(void) {
-    if (on_chupito()) {
+    if (on_wing()) {
         g_pending &= ~(1u << O_RATES);
         return;
     }
@@ -2110,7 +2114,8 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
     out->prop_radius = f->prop_radius;
     out->prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
     out->prop_ducted = f->prop_ducted;
-    /* Bridge v16. Bit 31 marks a single pusher. Bits 0..3 remain damage. */
+    /* Bridge v16. Bit 31 marks a wing, bit 30 selects the GT, bit 29 turns off the fin LEDs.
+     * Use the sampled frame for both live flight and historical replays. */
     if (f->flags & FPV_DRONE_CHUPITO) {
         memset(out->prop_hubs + 4, 0, 12 * sizeof(float));
         /* One pusher leaves the next two floats free for the left and right
@@ -2118,6 +2123,8 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
         if (f->struct_size >= offsetof(fpv_frame, elevons) + sizeof f->elevons)
             memcpy(out->prop_hubs + 4, f->elevons, sizeof f->elevons);
         broken |= 0x80000000u;
+        if (f->flags & FPV_DRONE_MOJITO_GT) broken |= 0x40000000u;
+        if (f->flags & FPV_DRONE_WING_LEDS_OFF) broken |= 0x20000000u;
     }
     out->prop_broken = broken;
 }
@@ -2417,7 +2424,7 @@ static void write_war_preset(void) {
     }
 }
 
-/* The quad libfpv flies now: "preset" (its file name) in libfpv's settings.json. */
+/* The selected aircraft ID in libfpv's settings.json. */
 static int current_preset(char *out, size_t n) {
     return read_lib_setting("\"preset\"", out, n);
 }
@@ -2431,7 +2438,7 @@ static void war_previous(char *out, size_t n) {
 }
 
 static void sync_wing_controls(void) {
-    if (on_chupito()) {
+    if (on_wing()) {
         /* The explicit aircraft choice wins over the quad-only override. */
         g_pending &= ~((1u << O_WAR_MODE) | (1u << O_PHYSICS) | (1u << O_RATES));
         if (g_opt[O_WAR_MODE]) {
@@ -2439,7 +2446,7 @@ static void sync_wing_controls(void) {
             WritePrivateProfileStringW(L"settings", L"war_mode", L"0", g_ini);
             publish_menu();
         }
-        logf_("Chupito: INAV fixed-wing Acro, arm at idle then 30%% throttle to launch");
+        logf_("%s: INAV fixed-wing, arm at idle then 30%% throttle to launch", g_active_preset);
     }
     ui_publish_actions();
 }
@@ -2449,7 +2456,7 @@ static const char *war_spawn_preset(void) {
     static char name[128];
     char now[128] = "";
     int known = current_preset(now, sizeof now);
-    if (known && !strcmp(now, "tbs-chupito")) return NULL;
+    if (known && is_wing_preset(now)) return NULL;
     if (g_opt[O_WAR_MODE]) {
         if (known && strcmp(now, WAR_PRESET) != 0) {
             wchar_t wide[128];

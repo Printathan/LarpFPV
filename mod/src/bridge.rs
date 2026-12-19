@@ -207,25 +207,33 @@ pub struct Props {
     pub axes: [f32; 9],
     pub center: [f32; 3],
     /// Per motor: hub x, y, z and rpm (+ turns from right toward forward).
-    /// On Chupito only, the pusher occupies 0..4 and elements 4 and 5 are
+    /// On wings, the pusher occupies 0..4 and elements 4 and 5 are
     /// actual left and right servo travel, from -1 (down) to +1 (up).
     pub hubs: [f32; 16],
     pub broken: u32,
 }
 
 impl Props {
-    /// Private v16 extension. Only the single pusher uses bit 31. Bits 0..3
-    /// keep their original damaged-prop meaning. The shared layout is unchanged.
-    pub fn chupito(&self) -> bool {
+    /// v16 extension. Bit 31 marks a wing, bit 30 selects the GT, bit 29 disables LEDs. Bits 0..3
+    /// keep their original damaged-prop meaning.
+    pub fn wing(&self) -> bool {
         self.broken & (1 << 31) != 0
     }
 
+    pub fn mojito(&self) -> bool {
+        self.wing() && self.broken & (1 << 30) != 0
+    }
+
+    pub fn leds_off(&self) -> bool {
+        self.wing() && self.broken & (1 << 29) != 0
+    }
+
     fn matches_count(&self, count: u32) -> bool {
-        if self.chupito() { count == 1 } else { count == 4 }
+        if self.wing() { count == 1 } else { count == 4 }
     }
 
     pub fn five_inch_or_larger(&self) -> bool {
-        !self.chupito() && !self.ducted && self.radius.is_finite() && self.radius >= 0.060
+        !self.wing() && !self.ducted && self.radius.is_finite() && self.radius >= 0.060
     }
 
     /// Live prop radius in metres. Includes 5.1-inch racers and excludes ducted whoops.

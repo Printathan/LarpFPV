@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fdm_config name="TBS Mojito GT 1300 (estimated)" version="2.0" release="ALPHA">
+  <!-- Original lumped model. Reference all aerodynamic moments to the CG.
+       Structural axes aft/right/up. The game supplies terrain and contacts. -->
+  <metrics>
+    <wingarea unit="M2">0.317</wingarea>
+    <wingspan unit="M">1.300</wingspan>
+    <chord unit="M">0.255</chord>
+    <location name="AERORP" unit="M"><x>0</x><y>0</y><z>0</z></location>
+  </metrics>
+  <mass_balance>
+    <ixx unit="KG*M2">0.083</ixx>
+    <iyy unit="KG*M2">0.053</iyy>
+    <izz unit="KG*M2">0.131</izz>
+    <emptywt unit="KG">2.500</emptywt>
+    <location name="CG" unit="M"><x>0</x><y>0</y><z>0</z></location>
+  </mass_balance>
+  <ground_reactions/>
+
+  <external_reactions>
+    <property>mojito/symmetric</property>
+    <property>mojito/differential</property>
+    <property>mojito/motor</property>
+
+    <!-- Fixed pusher. Approximate 6S thrust in pounds-force as
+         43 N * n * max(n - max(axial airspeed, 0) / 103 m/s, 0).
+         n is spool fraction. Zero reverse thrust when overrun. -->
+    <force name="pusher" frame="BODY">
+      <!-- Effective thrust line at the rear pusher, including trim. -->
+      <location unit="M"><x>0.486</x><y>0</y><z>-0.001</z></location>
+      <direction><x>1</x><y>0</y><z>0</z></direction>
+      <function>
+        <product>
+          <value>9.666785</value>
+          <property>mojito/motor</property>
+          <max>
+            <value>0</value>
+            <difference>
+              <property>mojito/motor</property>
+              <product>
+                <value>0.00295922</value>
+                <max><value>0</value><property>velocities/u-aero-fps</property></max>
+              </product>
+            </difference>
+          </max>
+        </product>
+      </function>
+    </force>
+  </external_reactions>
+
+  <aerodynamics>
+    <alphalimits unit="DEG"><min>-15</min><max>14</max></alphalimits>
+
+    <!-- Control effectiveness falls with separation and sideslip. -->
+    <function name="mojito/authority">
+      <product>
+        <cos><property>aero/beta-rad</property></cos>
+        <table>
+          <independentVar>aero/alpha-deg</independentVar>
+          <tableData>
+            -180  0.0
+             -45  0.12
+             -21  0.42
+             -15  0.90
+             -10  1.0
+              11  1.0
+              14  0.90
+              20  0.42
+              45  0.12
+             180  0.0
+          </tableData>
+        </table>
+      </product>
+    </function>
+
+    <function name="mojito/cl">
+      <sum>
+        <product>
+          <cos><property>aero/beta-rad</property></cos>
+          <table>
+            <independentVar>aero/alpha-deg</independentVar>
+            <tableData>
+              -180  0
+              -135  0.52
+               -90  0
+               -45 -0.62
+               -25 -0.51
+               -19 -0.55
+               -15 -0.88
+               -11 -0.762
+                 0  0.041
+                11  0.844
+                14  1.023
+                18  0.665
+                25  0.58
+                45  0.65
+                90  0
+               135 -0.52
+               180  0
+            </tableData>
+          </table>
+        </product>
+        <!-- Raising both trailing edges unloads the wing before it pitches up. -->
+        <product><value>-0.21</value><property>mojito/symmetric</property><property>mojito/authority</property></product>
+      </sum>
+    </function>
+
+    <axis name="LIFT">
+      <function name="mojito/lift">
+        <product><property>aero/qbar-area</property><property>mojito/cl</property></product>
+      </function>
+    </axis>
+    <axis name="DRAG">
+      <function name="mojito/drag">
+        <product>
+          <property>aero/qbar-area</property>
+          <sum>
+            <value>0.015</value>
+            <product><value>0.067</value><property>mojito/cl</property><property>mojito/cl</property></product>
+            <product><value>0.024</value><property>mojito/symmetric</property><property>mojito/symmetric</property></product>
+            <product><value>0.022</value><property>mojito/differential</property><property>mojito/differential</property></product>
+            <product><value>0.20</value><property>aero/beta-rad</property><property>aero/beta-rad</property></product>
+            <table>
+              <independentVar>aero/alpha-deg</independentVar>
+              <tableData>
+                -180  0.10
+                -135  0.62
+                 -90  1.16
+                 -45  0.63
+                 -25  0.25
+                 -19  0.14
+                 -15  0.02
+                 -10  0
+                  11  0
+                  14  0.02
+                  18  0.14
+                  25  0.25
+                  45  0.63
+                  90  1.16
+                 135  0.62
+                 180  0.10
+              </tableData>
+            </table>
+          </sum>
+        </product>
+      </function>
+    </axis>
+    <axis name="SIDE">
+      <function name="mojito/side">
+        <product><property>aero/qbar-area</property><value>-0.32</value><property>aero/beta-rad</property></product>
+      </function>
+    </axis>
+
+    <!-- Roll, pitch and yaw are body-axis moments. Normalized rate terms
+         use span/(2 V) or mean aerodynamic chord/(2 V) as appropriate. -->
+    <axis name="ROLL">
+      <function name="mojito/roll">
+        <product>
+          <property>aero/qbar-area</property><property>metrics/bw-ft</property>
+          <sum>
+            <product><value>0.078</value><property>mojito/differential</property><property>mojito/authority</property></product>
+            <product><value>-0.10</value><property>aero/beta-rad</property></product>
+            <product><value>-0.48</value><property>aero/bi2vel</property><property>velocities/p-aero-rad_sec</property></product>
+            <product><value>0.05</value><property>aero/bi2vel</property><property>velocities/r-aero-rad_sec</property></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+    <axis name="PITCH">
+      <function name="mojito/pitch">
+        <product>
+          <property>aero/qbar-area</property><property>metrics/cbarw-ft</property>
+          <sum>
+            <product><value>0.14</value><property>mojito/symmetric</property><property>mojito/authority</property></product>
+            <product><value>-4.1</value><property>aero/ci2vel</property><property>velocities/q-aero-rad_sec</property></product>
+            <table>
+              <independentVar>aero/alpha-deg</independentVar>
+              <tableData>
+                -180   0
+                 -90   0.110
+                 -30   0.135
+                 -15   0.02664
+                   0   0.00264
+                   1.65 0
+                  14  -0.01976
+                  18  -0.100
+                  30  -0.135
+                  90  -0.110
+                 180   0
+              </tableData>
+            </table>
+          </sum>
+        </product>
+      </function>
+    </axis>
+    <axis name="YAW">
+      <function name="mojito/yaw">
+        <product>
+          <property>aero/qbar-area</property><property>metrics/bw-ft</property>
+          <sum>
+            <product><value>0.03</value><property>aero/beta-rad</property></product>
+            <product><value>-0.15</value><property>aero/bi2vel</property><property>velocities/r-aero-rad_sec</property></product>
+            <!-- Small adverse yaw due to differential elevon drag. -->
+            <product><value>-0.004</value><property>mojito/differential</property><property>mojito/authority</property></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+  </aerodynamics>
+</fdm_config>

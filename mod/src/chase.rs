@@ -10,6 +10,7 @@ const WALL_PAD: f32 = 0.08;
 
 #[derive(Clone, Copy)]
 pub struct Chase {
+    ratio: f32,
     distance: f32,
     last_ms: u64,
     release_ms: u64,
@@ -19,6 +20,7 @@ pub struct Chase {
 impl Default for Chase {
     fn default() -> Self {
         Self {
+            ratio: 1.0,
             distance: RANGE,
             last_ms: 0,
             release_ms: 0,
@@ -29,8 +31,7 @@ impl Default for Chase {
 
 // The flight probes have already skipped our own body and pusher and trimmed
 // surface discs at gaps. Only a static disc across the camera path can shorten it.
-fn clearance(origin: Vec3, back: Vec3, planes: &[Plane]) -> f32 {
-    let mut limit = RANGE;
+fn clearance(origin: Vec3, back: Vec3, planes: &[Plane], mut limit: f32) -> f32 {
     for p in planes {
         if p.object != 0 || !(p.radius > 0.0) {
             continue;
@@ -55,6 +56,16 @@ fn clearance(origin: Vec3, back: Vec3, planes: &[Plane]) -> f32 {
 }
 
 impl Chase {
+    /// Preserve framing on the 1.30 m GT and 0.80 m Chupito. A preset
+    /// change also invalidates the prior aircraft's camera obstruction.
+    pub fn frame_wing(&mut self, gt: bool) {
+        let ratio = if gt { 1.625 } else { 1.0 };
+        if self.ratio != ratio {
+            let distance = RANGE * ratio;
+            *self = Self { ratio, distance, shortest: distance, ..Self::default() };
+        }
+    }
+
     pub fn pose(
         &mut self,
         origin: Vec3,
@@ -76,8 +87,8 @@ impl Chase {
             return None;
         }
         let back = offset * (1.0 / length);
-        let limit = clearance(origin, back, planes);
-        if limit < MIN_RANGE {
+        let limit = clearance(origin, back, planes, RANGE * self.ratio);
+        if limit < MIN_RANGE * self.ratio {
             return None;
         }
 
@@ -99,6 +110,6 @@ impl Chase {
     }
 
     pub fn take_min_range(&mut self) -> f32 {
-        core::mem::replace(&mut self.shortest, RANGE)
+        core::mem::replace(&mut self.shortest, RANGE * self.ratio)
     }
 }

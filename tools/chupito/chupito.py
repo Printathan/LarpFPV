@@ -9,8 +9,10 @@ from math import cos, hypot, pi, radians, sin, sqrt, tau
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'whoops'))
-from bake import encode
+from bake import encode as bake_mesh
+from fin_strips import chupito_strips
 from geometry import Mesh, X, Y, Z, add, cross, local, mul, rz, sub, unit
 
 
@@ -20,6 +22,9 @@ NAMES = ('lfpv_chupito', 'lfpv_pusher', 'lfpv_chupito_l', 'lfpv_chupito_r',
          'lfpv_chupito_arm_l', 'lfpv_chupito_arm_r', 'lfpv_chupito_rod_l',
          'lfpv_chupito_rod_r', 'lfpv_chupito_static')
 BLACK = 'dark'
+# Keep the fitted colours. Only the two green patches use the emissive shader.
+STRIP_UV = {BLACK: (5812, 2812), 'led_green': (1588, 3772), 'green_base': (1212, 5564)}
+LIGHTS = {'led_green', 'green_base'}
 LIP = 198
 LENS = (0, 190, 8)
 ROOT = 72
@@ -31,6 +36,12 @@ PIN_RADIUS = 1.05
 LINK = (0, 77, -1)
 LEVER = (0, 1.7, 19)
 EYE_OFFSET = 2.45
+
+
+def encode(name, mesh):
+    if name in (NAMES[0], NAMES[-1]):
+        return bake_mesh(name, mesh, packed_uv=STRIP_UV, emission=LIGHTS)
+    return bake_mesh(name, mesh)
 
 
 def foam_vertices(mesh):
@@ -58,7 +69,7 @@ def mirror(m, half):
     m.instance(reflected(half))
 
 
-def shell(m, rings, *, tip=None, blend=None):
+def shell(m, rings, *, tip=None, blend=None, color=BLACK):
     """Loft a closed surface. Share vertices across the whole moulding for
     smooth lighting, splitting only caps and abrupt normal discontinuities.
     The optional tip closes a tapered foil at a single trailing corner.
@@ -78,7 +89,7 @@ def shell(m, rings, *, tip=None, blend=None):
             k = min(len(a), len(b))//2
             for j in range(k, len(longer)//2):
                 cap = [points[longer[i]] for i in (j, j+1, -j-1, -j)]
-                m.plate(cap if longer is a else cap[::-1], BLACK)
+                m.plate(cap if longer is a else cap[::-1], color)
             del longer[k+1:-k]
         for j in range(len(a)):
             k = (j+1) % len(a)
@@ -101,7 +112,7 @@ def shell(m, rings, *, tip=None, blend=None):
     start = len(m.positions)
     m.positions.extend(points)
     m.normals.extend(normals)
-    m.colors.extend([BLACK]*len(points))
+    m.colors.extend([color]*len(points))
     for tri, normal in zip(faces, flat):
         indices = []
         for i in tri:
@@ -110,14 +121,14 @@ def shell(m, rings, *, tip=None, blend=None):
                 indices.append(len(m.positions))
                 m.positions.append(points[i])
                 m.normals.append(normal)
-                m.colors.append(BLACK)
+                m.colors.append(color)
             else:
                 indices.append(start+i)
         m.faces.append(tuple(indices))
     for ring in [rings[0][::-1]] + ([rings[-1]] if tip is None else []):
         center = tuple(sum(col)/n for col in zip(*ring))
         for k in range(n):
-            m.plate([center, ring[k-1], ring[k]], BLACK)
+            m.plate([center, ring[k-1], ring[k]], color)
 
 
 # Cross sections along the spine. Half width, crown and belly relative to CG.
@@ -384,6 +395,12 @@ def controls(m, leaf):
     lid = (HORN, servo[1], wing_z(HORN, q, 1)-1.1)
     fixed.box(lid, (8.6, 25, 3.5), BLACK, 1.4, axes)
     mirror(m, fixed)
+    return linkage(leaf, horn, axes, LINK)
+
+
+def linkage(leaf, horn, axes, link, wire=BLACK):
+    """Parallel cranks and pin-aligned rod shared by the two wing generators."""
+    axis, forward, _ = axes
 
     def lever(mesh, pin, outline):
         # Both upper pins have a shoulder and an outboard retaining head.
@@ -405,7 +422,7 @@ def controls(m, leaf):
     # the shaft, with its sleeve pointing clear of the swinging lever.
     rod = Mesh()
     elbows = []
-    for origin, sign in (((0, 0, 0), 1), (LINK, -1)):
+    for origin, sign in (((0, 0, 0), 1), (link, -1)):
         eye = add(origin, mul(axis, EYE_OFFSET))
         rod.lathe(eye, [(1.15, -1), (2.18, -1), (2.5, -.7), (2.5, .7),
                         (2.18, 1), (1.15, 1), (1.15, -1)], BLACK, 16, axis, caps=False)
@@ -415,7 +432,7 @@ def controls(m, leaf):
         elbows.append(end)
     # Insert the wire into both sleeves so neither mitre opens up in close views.
     overlap = mul(unit(sub(elbows[1], elbows[0])), .6)
-    rod.cable([sub(elbows[0], overlap), add(elbows[1], overlap)], .92, BLACK, 12)
+    rod.cable([sub(elbows[0], overlap), add(elbows[1], overlap)], .92, wire, 12)
     return arm, rod
 
 
@@ -460,8 +477,10 @@ def build():
     frame = Mesh()
     panels(frame)
     body(frame)
+    start = len(frame.positions)
     tail(frame)
     frame.foam_count = len(frame.positions)
+    chupito_strips(frame, frame.positions[start:])
     leaf = elevon()
     foam_count = len(leaf.positions)
     camera(frame)

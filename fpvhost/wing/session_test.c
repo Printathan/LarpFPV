@@ -27,6 +27,8 @@ static int homeDistance(void) {
     return sscanf(row,"HOME %d M",&metres)==1 ? metres : -1;
 }
 #include "modes_test.inc"
+#include "contact_test.inc"
+#include "mojito_session.inc"
 // Load a partial, deliberately out-of-range layout without touching a user profile.
 static const char osdProfile[] =
     "{\"chupito\":{\"osd\":{\"mode\":{\"column\":20,\"row\":99},"
@@ -107,11 +109,16 @@ static int elevonTest(void) {
     sticks[2]=.1f; RUN(2200);
     sticks[5]=1; RUN(150);
     CHECK(!memcmp(sample.osd,"INAV MANUAL",11));
+    CHECK((sample.flags&FPV_DRONE_WING_LEDS_OFF) && (g_bridge.prop_broken&0x20000000u));
+    sticks[8]=1; // AUX5 high, while Manual remains on AUX2
     sticks[0]=1; RUN(180);
+    CHECK(!(sample.flags&FPV_DRONE_WING_LEDS_OFF) && !(g_bridge.prop_broken&0x20000000u));
     float roll[2]={sample.elevons[0],sample.elevons[1]};
     CHECK(roll[0]<-.75f && roll[1]>.75f);
     CHECK(g_bridge.prop_count==1 && g_bridge.prop_hubs[4]==roll[0] && g_bridge.prop_hubs[5]==roll[1]);
+    sticks[8]=-1;
     sticks[0]=0; sticks[1]=-1; RUN(200);
+    CHECK((sample.flags&FPV_DRONE_WING_LEDS_OFF) && (g_bridge.prop_broken&0x20000000u));
     float pitch[2]={sample.elevons[0],sample.elevons[1]};
     CHECK(pitch[0]>.55f && pitch[1]>.55f);
     CHECK(g_bridge.prop_count==1 && g_bridge.prop_hubs[4]==pitch[0] && g_bridge.prop_hubs[5]==pitch[1]);
@@ -125,6 +132,8 @@ static int elevonTest(void) {
         fpv_frame f={.struct_size=sizeof f};
         CHECK(fpv_replay_sample(flight,i?3.17:3.37,NULL,&f)==FPV_OK);
         CHECK((f.flags&FPV_DRONE_CHUPITO) && present_recording(&f));
+        CHECK(!!(f.flags&FPV_DRONE_WING_LEDS_OFF)==!i);
+        CHECK(!!(g_bridge.track.props.prop_broken&0x20000000u)==!i);
         const float *expected=i?roll:pitch;
         for(int j=0;j<2;++j) {
             CHECK(fabsf(f.elevons[j]-expected[j])<.015f);
@@ -192,12 +201,14 @@ int main(int argc,char **argv) {
     int osd=argc>2 && !strcmp(argv[2],"osd");
     int glide=argc>2 && !strcmp(argv[2],"glide");
     int elevons=argc>2 && !strcmp(argv[2],"elevons");
-    if(modes || osd || elevons) {
+    int contact=argc>2 && !strcmp(argv[2],"contact");
+    int gt=argc>2 && !strcmp(argv[2],"mojito");
+    if(modes || osd || elevons || gt) {
         CHECK(CreateDirectoryA(data,NULL));
         char path[200];
         snprintf(path,sizeof path,"%s/settings.json",data);
         FILE *json=fopen(path,"wb");CHECK(json);
-        fputs(osd ? osdProfile : "{\"chupito\":{\"manualAux\":1,\"loiterAux\":2,\"returnAux\":3}}",json);
+        fputs(osd ? osdProfile : "{\"chupito\":{\"manualAux\":1,\"loiterAux\":2,\"returnAux\":3,\"ledAux\":4}}",json);
         fclose(json);
     }
     fpv_global_config cfg;
@@ -215,10 +226,20 @@ int main(int argc,char **argv) {
     CHECK(fpv_global_init(&cfg)==FPV_OK);
     fpv_sim_set_options(FPV_SIM_NO_DAMAGE|FPV_SIM_NO_BATTERY_DRAIN);
     uint32_t count=fpv_preset_count();
-    printf("presets %u last %s\n",count,fpv_preset_name(count-1));
-    int installed=count && strstr(fpv_preset_name(count-1),"Chupito");
-    if(argc>2 && !modes && !osd && !elevons && !glide) {CHECK(!installed);fpv_global_terminate();return 0;}
-    CHECK(installed);
+    unsigned chupito=0, mojito=0;
+    for(uint32_t i=0;i<count;i++) {
+        const char *name=fpv_preset_name(i);
+        CHECK(name);
+        chupito+=!strcmp(name,"TBS Chupito (INAV)");
+        mojito+=!strcmp(name,"TBS Mojito GT (INAV)");
+    }
+    printf("presets %u Chupito %u Mojito GT %u\n",count,chupito,mojito);
+    if(argc>2 && (!strncmp(argv[2],"only-",5) || !strcmp(argv[2],"missing"))) {
+        CHECK(count>2 && chupito==!strcmp(argv[2],"only-chupito") && mojito==!strcmp(argv[2],"only-mojito"));
+        fpv_global_terminate();
+        return 0;
+    }
+    CHECK(chupito==1 && mojito==1);
     fpv_overlay_set_display(1080,800,1.f);
     fpv_overlay_set_embedded(1);
     fpv_overlay_set_open(1);
@@ -235,7 +256,9 @@ int main(int argc,char **argv) {
     CHECK(fpv_drone_create(&desc,&g_drone)==FPV_OK);
     sticks[2]=-1; for (int i=4;i<FPV_CHANNEL_COUNT;i++)sticks[i]=-1;
     sample.struct_size=sizeof sample;
+    if(gt) return mojitoSession();
     if(glide) return glideTest();
+    if(contact) return contactTest();
     if(elevons) return elevonTest();
     if(modes) return modesTest();
     if(osd) return osdTest();
@@ -251,6 +274,7 @@ int main(int argc,char **argv) {
     fpv_overlay_set_open(0);
     CHECK(sample.flags&FPV_DRONE_CHUPITO);
     CHECK(g_bridge.prop_count==1 && (g_bridge.prop_broken>>31));
+    CHECK(!(sample.flags&FPV_DRONE_WING_LEDS_OFF) && !(g_bridge.prop_broken&0x20000000u));
     CHECK(sample.position[2]>.025f && sample.position[2]<.085f);
     sticks[4]=1;sticks[2]=.5f;RUN(100);
     CHECK(!(sample.flags&FPV_DRONE_ARMED));
@@ -267,10 +291,14 @@ int main(int argc,char **argv) {
     CHECK(sample.camera.right[2]<-.02f);
     sticks[0]=0; sticks[2]=-1;RUN(1000);trace("glide");
     CHECK(sample.motors[0].rpm<5 && sample.speed_kmh>30 && sample.position[1]>before+10);
-    sticks[4]=-1;RUN(10000);trace("landed");
+    // Allow for the unpowered glide, skid and three seconds at rest.
+    sticks[4]=-1;
+    for (int ms=0;ms<15000 && (sample.flags&FPV_DRONE_WING_AIRBORNE);ms+=100) { RUN(100); }
+    RUN(200);trace("landed");
+    CHECK(!(sample.flags&FPV_DRONE_WING_AIRBORNE));
     CHECK(sample.position[2]>.023f && sample.position[2]<.10f);
     CHECK(sample.elevons[0]==0 && sample.elevons[1]==0);
-    // Touchdown ends the in-flight exception. Lowering throttle while
+    // Coming to rest ends the in-flight exception. Lowering throttle while
     // the switch is still high must not lift the wing again.
     sticks[2]=.1f; sticks[4]=1; RUN(100);
     CHECK(!(sample.flags&FPV_DRONE_ARMED) && sample.position[2]<.10f);
