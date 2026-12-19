@@ -35,6 +35,11 @@ spots_style = "none"
 # once the map is up (zrox.log names it), a hash ("0x...") pins one, "none" leaves a plain dot.
 spots_sprite = "auto"
 
+# --- Drone shop ----------------------------------------------------------------------------
+# true: buy the drone in the phone's Drone Store before F2 flies it (see the README). false: F2 is free.
+
+shop = false
+
 # --- Pedestrians and the drone -------------------------------------------------------------
 # Initial value for F4 > Fly > NPC reactions. Once changed in Fly, the saved
 # npc_reactions choice in larpfpv.ini takes priority, including after a restart.

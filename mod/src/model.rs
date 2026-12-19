@@ -123,6 +123,27 @@ impl Model {
         else { "drawable ready" }
     }
 
+    /// Creates a prop of model `hash` (the game knows it) with its origin at `at`; None (logged) if
+    /// the game refuses. For the Drone Store's parcel: a Stock-kind model, no drop below `at`.
+    pub fn create(hash: u64, at: Vec3, rows: [Vec3; 3]) -> Option<Model> {
+        let [r, f, u] = rows;
+        #[repr(C, align(32))]
+        struct Mtx([[f32; 4]; 4]);
+        let m = Mtx([[r.x, r.y, r.z, 0.0], [f.x, f.y, f.z, 0.0], [u.x, u.y, u.z, 0.0], [at.x, at.y, at.z, 0.0]]);
+        // SAFETY: the game global and function engine::create_object uses, with a full matrix.
+        let obj = unsafe {
+            use zrox_rt::link::game_addr;
+            let owner = rd::<u32>(game_addr(g::SCRIPT_OWNER_DEFAULT));
+            let create: extern "C" fn(u64, *const Mtx, u32, u32) -> usize = core::mem::transmute(game_addr(g::OBJECT_CREATE_AT.rva));
+            create(hash, &m, 1, owner)
+        };
+        let Some(slot) = Pool::Objects.slot_of(obj).filter(|_| obj != 0) else {
+            zrox::log!("larp-fpv: drone model: the game refused to create it ({obj:#x}); flying without it");
+            return None;
+        };
+        Some(Model { kind: Airframe::Stock, spin: Spin::default(), obj, slot, drop_m: 0.0, samples: 0, last_gap: 0.0, hidden: None, guard: Default::default(), drawn: false, glass_mode: "", glass_report: 0 })
+    }
+
     pub fn alive(&self) -> bool {
         Pool::Objects.slot_of(self.obj) == Some(self.slot) && unsafe {engine::model_of(self.obj)} == complete_hash(self.kind)
     }
