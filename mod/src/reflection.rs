@@ -86,7 +86,7 @@ pub fn setback(
         Airframe::Five => five_reach(x, y, z),
         Airframe::Air65 => 0.0401 * (x.abs() + y) + 0.0381 * z.max(0.0),
         Airframe::Meteor75 => 0.0532 * (x.abs() + y) + 0.0424 * z.max(0.0),
-        Airframe::Stock | Airframe::Chupito => return None,
+        Airframe::Stock | Airframe::Chupito | Airframe::MojitoGT => return None,
     };
     // The host can push the camera back from a wall after computing the rigid
     // prop geometry. Use the closer of those two lens positions for clearance.

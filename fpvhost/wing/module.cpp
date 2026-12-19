@@ -37,11 +37,15 @@ int run(const ChupitoInput *input, ChupitoSample *s) {
         return wing_step(left, right, power, u.wn, u.we, u.wd, &state) && publish(s, power);
     } catch (...) { return 0; }
 }
+int contact(ChupitoSample *s) {
+    if (!s || !std::isfinite(s->power)) return 0;
+    return wing_contact(s->vn, s->ve, s->vd, s->p, s->q, s->r, &state) && publish(s, s->power);
+}
 int init(const char *assets) {
     try { return wing_init(assets); } catch (...) { return 0; }
 }
 }
 extern "C" __declspec(dllexport) const ChupitoApi *chupito_access(unsigned abi) {
-    static const ChupitoApi api{init, start, run, wing_close};
+    static const ChupitoApi api{init, start, run, wing_close, contact};
     return abi == kChupitoAbi ? &api : nullptr;
 }

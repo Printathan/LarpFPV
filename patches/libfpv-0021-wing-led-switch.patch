@@ -1,0 +1,218 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+index bade1bc..cbe4bc3 100644
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -560,6 +560,7 @@ enum fpv_drone_flags {
+     FPV_DRONE_CHUPITO = 1u << 14, /* legacy flag for every single-pusher INAV wing */
+     FPV_DRONE_WING_AIRBORNE = 1u << 15, /* launch until settled, including glides and skids */
+     FPV_DRONE_MOJITO_GT = 1u << 16, /* also sets FPV_DRONE_CHUPITO, including on replay */
++    FPV_DRONE_WING_LEDS_OFF = 1u << 17, /* absent on quads and older recordings */
+     /* The frame comes from a flight recording (a replay: F8 > Replay,
+      * fpv_replay_play, fpv_replay_sample), not from the simulation. See
+      * docs/INTEGRATION.md#replays. */
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+index dc8d658..498f50c 100644
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -143,6 +143,8 @@ void loadSettings() {
+             pick("manualAux", w.manualAux, 0, lastSwitch);
+             pick("loiterAux", w.loiterAux, 0, lastSwitch);
+             pick("returnAux", w.returnAux, 0, lastSwitch);
++            pick("ledAux", w.ledAux, 0, lastSwitch);
++            if (w.usedForFlight(w.ledAux)) w.ledAux=0;
+             pick("pad", w.pad, 0, 4);
+             if (prefs.contains("osd") && prefs["osd"].is_object()) {
+                 const auto &osd = prefs["osd"];
+@@ -300,7 +302,7 @@ void saveSettings() {
+     };
+     j["mojitoGT"] = saveRates(s.wing.mojitoRates);
+     j["chupito"] = {{"radius", s.wing.radius}, {"returnHeight", s.wing.returnHeight}, {"manualAux", s.wing.manualAux},
+-                   {"loiterAux", s.wing.loiterAux}, {"returnAux", s.wing.returnAux}, {"pad", s.wing.pad}};
++                   {"loiterAux", s.wing.loiterAux}, {"returnAux", s.wing.returnAux}, {"ledAux", s.wing.ledAux}, {"pad", s.wing.pad}};
+     j["chupito"].update(saveRates(s.wing.chupitoRates));
+     auto &osd = j["chupito"]["osd"];
+     osd["homeAlways"] = s.wing.osd.homeAlways;
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+index 277b45d..39c3838 100644
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -695,6 +695,7 @@ extern "C" FPV_API fpv_result fpv_drone_tick(fpv_drone *d, float frameDt, fpv_fr
+         flags |= FPV_DRONE_CHUPITO;
+         if (currentPreset().isMojito()) flags |= FPV_DRONE_MOJITO_GT;
+         if (cur.wingAirborne) flags |= FPV_DRONE_WING_AIRBORNE;
++        if (wingPanel.ledsOff(L.settings.wing.ledAux)) flags |= FPV_DRONE_WING_LEDS_OFF;
+     }
+     if (hearsFromPilot()) flags |= FPV_DRONE_HEARD_FROM_PILOT;
+ #if defined(LIBFPV_KAMIKAZE)
+diff --git a/src/client/input/input.cpp b/src/client/input/input.cpp
+index 1c316f3..72b351f 100644
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -77,6 +77,7 @@ void InputManager::stopDevices() {
+ void InputManager::setHostChannels(const float *ch, uint32_t count, double wallTime) {
+     std::lock_guard<std::mutex> lock(m_mutex);
+     for (uint32_t i = 0; i < kChannelCount; i++) m_host[i] = (i < count && std::isfinite(ch[i])) ? std::clamp(ch[i], -1.0f, 1.0f) : idleChannel((int)i);
++    m_hostCount = count;
+     m_hostTime = wallTime;
+ }
+
+@@ -659,6 +660,11 @@ void InputManager::update(double wallTime, float dt, float out[kChannelCount], b
+     // emulation use synthetic AUX values for quads, not physical switches.
+     WingSwitches switches;
+     if (controlRadio && controlMap && !m_wizardActive && !radioLost) switches.populate(*controlRadio,*controlMap,ch);
++    if (st.source==InputSource::Host && !m_wizardActive) {
++        // A partial channel packet has no switches beyond its last value.
++        for (uint32_t i=5; i<10 && i<m_hostCount; ++i) switches.offer(int(i)-4,ch[i]>.5f);
++    }
++    wingPanel.reserved=controlMap ? WingSwitches::reserved(*controlMap,wingPanel.flightChannels.load()) : 0;
+     wingPanel.available=switches.available;
+     wingPanel.high=switches.high;
+     wingPanel.radio = !m_wizardActive && (st.source==InputSource::Radio || st.source==InputSource::Host);
+diff --git a/src/client/input/input.h b/src/client/input/input.h
+index 30a1a8f..d744caa 100644
+--- a/src/client/input/input.h
++++ b/src/client/input/input.h
+@@ -314,6 +314,7 @@ private:
+     std::vector<DeviceMapping> m_mappings;
+
+     float m_host[kChannelCount];
++    uint32_t m_hostCount = 0;
+     double m_hostTime = -1e9;
+     std::array<bool, 512> m_keys{};
+     std::atomic<bool> m_keyboardEnabled{true};
+diff --git a/src/client/overlay/wing.inc b/src/client/overlay/wing.inc
+index 5c03e17..50b8253 100644
+--- a/src/client/overlay/wing.inc
++++ b/src/client/overlay/wing.inc
+@@ -38,32 +38,47 @@ static void wingFly(Lib &L) {
+     if (ui::collapsingHeader("Wing switches and navigation")) {
+         const uint64_t available=wingPanel.available.load(), high=wingPanel.high.load();
+         bool edited=false;
+-        auto bind = [&](const char *name, int &channel, int &other1, int &other2) {
++        auto bind = [&](const char *name, int &channel) {
++            const bool lights = &channel==&w.ledAux;
++            const auto blocked = wingPanel.reserved.load();
++            auto reserved = [&](int id) {
++                return lights && (w.usedForFlight(id) || (blocked & WingSwitches::bit(id)));
++            };
++            auto title = [&](int id) {
++                return lights && !id ? std::string("Always on") : wingSwitchName(id);
++            };
+             int pick=ui::comboPick(name,lastSwitch+1,channel);
+             ImGui::SetNextItemWidth(15*ImGui::GetFontSize());
+-            auto label=wingSwitchName(channel);
+-            if (channel && !(available & WingSwitches::bit(channel))) label+=" (unmapped)";
++            auto label=title(channel);
++            if (reserved(channel)) label+=" (reserved)";
++            else if (channel && !(available & WingSwitches::bit(channel))) label+=" (unmapped)";
+             if (ui::beginCombo(name,label.c_str(),ImGuiComboFlags_HeightLarge)) {
+                 for (int id=0; id<=lastSwitch; ++id) {
+                     if (id>=firstAxis && !(available & WingSwitches::bit(id))) continue;
+-                    auto item=wingSwitchName(id);
++                    if (reserved(id)) continue;
++                    auto item=title(id);
+                     if (id && !(available & WingSwitches::bit(id))) item+=" (unmapped)";
+                     if (high & WingSwitches::bit(id)) item+=" (high)";
+                     if (ui::selectable(item.c_str(),id==channel)) pick=id;
+                 }
+                 ImGui::EndCombo();
+             }
+-            if (pick>=0 && pick!=channel) {
++            if (pick>=0 && pick!=channel && pick<=lastSwitch && !reserved(pick)) {
++                if (pick && !lights) {
++                    for (auto *other : {&w.returnAux, &w.loiterAux, &w.manualAux, &w.ledAux})
++                        if (*other==pick) *other=0;
++                }
+                 channel=pick;
+-                if (channel==other1) other1=0;
+-                if (channel==other2) other2=0;
+                 edited=true;
+             }
+         };
+         ImGui::TextWrapped("Choose an AUX or an unused radio axis or button. Move a switch to see it marked high. Active switches override the menu in priority order.");
+-        bind("RTH switch",w.returnAux,w.manualAux,w.loiterAux);
+-        bind("Loiter switch",w.loiterAux,w.returnAux,w.manualAux);
+-        bind("Manual switch",w.manualAux,w.returnAux,w.loiterAux);
++        bind("RTH switch",w.returnAux);
++        bind("Loiter switch",w.loiterAux);
++        bind("Manual switch",w.manualAux);
++        bind("LED switch",w.ledAux);
++        ImGui::TextDisabled("Fin LEDs %s. High turns both strips on. Low turns them off. Flight mode switches are reserved.",
++                            wingPanel.ledsOff(w.ledAux) ? "off" : "on");
+         ImGui::SetNextItemWidth(11*ImGui::GetFontSize());
+         edited |= ui::combo("Gamepad RTH",&w.pad,pads,5);
+         ImGui::TextWrapped("Press once to return and circle, again for pilot control. Applies when flying with the gamepad.");
+diff --git a/src/shared/wing_controls.h b/src/shared/wing_controls.h
+index 28f91cd..0f72b02 100644
+--- a/src/shared/wing_controls.h
++++ b/src/shared/wing_controls.h
+@@ -17,6 +17,18 @@ struct WingSettings {
+     WingRates chupitoRates{}, mojitoRates{18,9,30};
+     int radius=55, returnHeight=40;
+     int manualAux=0, loiterAux=0, returnAux=0; // 0 off, 1..5 AUX2..6, then spare axes/buttons
++    int ledAux=0; // Unassigned keeps both fin strips lit.
++    bool usedForFlight(int id) const {
++        return id>0 && (id==manualAux || id==loiterAux || id==returnAux);
++    }
++    // Channel indices 0..4 are sticks and arm. Only mapped AUX channels
++    // need alias checking. Spare axes/buttons already exclude all mappings.
++    uint32_t flightChannels() const {
++        uint32_t mask=0x1fu;
++        for (int id : {manualAux,loiterAux,returnAux})
++            if (id>0 && id<=5) mask |= 1u<<(id+4);
++        return mask;
++    }
+     WingOsd osd;
+     WingPilot pilot{};
+     int pad=1; // 0 off, 1..4 SDL D-pad up, down, left, right
+@@ -26,6 +38,24 @@ struct WingSwitches {
+     uint64_t available=0, high=0;
+     static constexpr uint64_t bit(int id) { return uint64_t(1)<<id; }
+     void offer(int id, bool on) { available |= bit(id); if (on) high |= bit(id); }
++    // A radio profile can map the same physical switch to multiple AUX
++    // channels. Never suggest flipping a flight control to change lighting.
++    template<class Mapping>
++    static uint64_t reserved(const Mapping &map, uint32_t flight) {
++        uint64_t blocked=0;
++        for (int i=5; i<10; ++i) {
++            const auto &a=map.channels[i];
++            for (int j=0; j<10; ++j) {
++                if (!(flight & (1u<<j))) continue;
++                const auto &b=map.channels[j];
++                if ((a.axis>=0 && a.axis==b.axis) || (a.button>=0 && a.button==b.button)) {
++                    blocked |= bit(i-4);
++                    break;
++                }
++            }
++        }
++        return blocked;
++    }
+     // Spare controls are wing-only. Never offer a stick or the arm switch.
+     template<class Device, class Mapping>
+     void populate(const Device &device, const Mapping &map, const float *channels) {
+@@ -47,12 +77,24 @@ struct WingSwitches {
+ struct WingPanel {
+     std::mutex lock;
+     WingSettings saved;
+-    void publish(const WingSettings &w) { std::lock_guard<std::mutex> l(lock); saved=w; }
++    std::atomic<uint32_t> flightChannels{0x1fu};
++    std::atomic<uint64_t> reserved{0};
++    void publish(const WingSettings &w) {
++        std::lock_guard<std::mutex> l(lock);
++        saved=w;
++        flightChannels=w.flightChannels();
++    }
+     WingSettings read() { std::lock_guard<std::mutex> l(lock); return saved; }
+     std::atomic<bool> radio{false}, flying{false}, orbit{false};
+     std::atomic<uint32_t> buttons{0};
+     std::atomic<uint64_t> available{0}, high{0};
+     std::atomic<int> selected{0}, actual{0}, overrideAux{0};
++    bool ledsOff(int id) const {
++        // Missing assignments, disconnected radios and other input sources
++        // leave the LEDs on. Read the physical position without latching it.
++        if (id<=0 || id>lastSwitch || !radio.load()) return false;
++        return (available.load() & ~reserved.load() & ~high.load() & WingSwitches::bit(id))!=0;
++    }
+     void stop() {
+         flying=false; orbit=false; overrideAux=0;
+         selected=actual=0;

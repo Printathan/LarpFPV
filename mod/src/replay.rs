@@ -18,7 +18,7 @@ impl Track {
     pub fn kind(&self) -> Airframe {
         match self.props().map(|p| Airframe::candidate(&p)) {
             Some(Airframe::Five) => Airframe::Five,
-            Some(Airframe::Chupito) => Airframe::Chupito,
+            Some(kind) if kind.wing() => kind,
             Some(Airframe::Air65) if self.whoop == 1 => Airframe::Air65,
             Some(Airframe::Meteor75) if self.whoop == 2 => Airframe::Meteor75,
             _ => Airframe::Stock,
@@ -59,10 +59,14 @@ impl Scene {
         let basis = model::rows(t.rotation);
         if self.model.as_ref().is_some_and(|m| m.kind != kind || !m.alive()) { self.clear(); }
         // Avoid filling the lens when the free camera flies through the model.
-        let draw = at.distance(lens) > if kind == Airframe::Chupito { 0.43 } else { 0.16 };
+        let draw = at.distance(lens) > match kind {
+            Airframe::MojitoGT => 0.69,
+            Airframe::Chupito => 0.43,
+            _ => 0.16,
+        };
         if self.model.is_none() && now >= self.next_attempt && !paused && draw {
             self.next_attempt = now + 500;
-            if matches!(kind, Airframe::Stock | Airframe::Chupito) || native_quad::spin_ready(kind, false) {
+            if kind == Airframe::Stock || kind.wing() || native_quad::spin_ready(kind, false) {
                 self.model = Model::spawn(at, basis, kind);
             }
         }

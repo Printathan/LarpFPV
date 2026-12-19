@@ -1,4 +1,4 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-chupito-v5";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-mojito-v5";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
@@ -7,7 +7,10 @@ pub fn checksum(bytes: &[u8]) -> u32 {
 pub const BOXER_INDEX: usize = 12;
 pub const VISOR_INDEX: usize = BOXER_INDEX + 1;
 pub const CHUPITO_INDEX: usize = VISOR_INDEX + 1;
-pub const FILES: [(&str, u64, u32, usize, u32); 24] = [
+pub const MOJITO_INDEX: usize = CHUPITO_INDEX + 9;
+// Unlit frame and complete fallback for each wing, after the animated groups.
+pub const UNLIT_INDEX: usize = MOJITO_INDEX + 15;
+pub const FILES: [(&str, u64, u32, usize, u32); 43] = [
     (
         "lfpv5_frame.zdr",
         0x588dc89e607718f0,
@@ -110,8 +113,8 @@ pub const FILES: [(&str, u64, u32, usize, u32); 24] = [
         "lfpv_chupito.zdr",
         0x9a3fa0103588de43,
         0xa6491b06,
-        883296,
-        0x62ea1f3b,
+        988544,
+        0x09d6b6ff,
     ),
     (
         "lfpv_pusher.zdr",
@@ -166,14 +169,147 @@ pub const FILES: [(&str, u64, u32, usize, u32); 24] = [
         "lfpv_chupito_static.zdr",
         0xd844e4b2c46f4ee4,
         0xbb62fc7f,
+        1119616,
+        0x5a502703,
+    ),
+    (
+        "lfpv_mojito.zdr",
+        0xe2543ebd58dcf4e7,
+        0x663bf413,
+        1054080,
+        0x4d604271,
+    ),
+    (
+        "lfpv_mojito_prop.zdr",
+        0x725be5a42eda8889,
+        0x656b4b5d,
+        96864,
+        0xadefd779,
+    ),
+    (
+        "lfpv_mojito_in_l.zdr",
+        0x9657858eee9db45e,
+        0xd76b3df5,
+        96864,
+        0x41e2a6fa,
+    ),
+    (
+        "lfpv_mojito_in_r.zdr",
+        0x051cc07f012bbcbe,
+        0x42c21465,
+        96864,
+        0xf2d5b6ec,
+    ),
+    (
+        "lfpv_mojito_in_arm_l.zdr",
+        0x2cd9e1fcad60a5da,
+        0xd0b05c06,
+        96864,
+        0x3b984d17,
+    ),
+    (
+        "lfpv_mojito_in_arm_r.zdr",
+        0x19b631432fcae363,
+        0x0a74cfa2,
+        96864,
+        0x02155472,
+    ),
+    (
+        "lfpv_mojito_in_rod_l.zdr",
+        0xb20ec9e8b24cf998,
+        0x9075d042,
+        96864,
+        0xd40887e5,
+    ),
+    (
+        "lfpv_mojito_in_rod_r.zdr",
+        0xac856dda1ed67f1e,
+        0x06a4bc9a,
+        96864,
+        0xa9fa8a90,
+    ),
+    (
+        "lfpv_mojito_out_l.zdr",
+        0xb167f608ab9ede8b,
+        0xb3227642,
+        96864,
+        0x198e04e1,
+    ),
+    (
+        "lfpv_mojito_out_r.zdr",
+        0xd056c98269754ee6,
+        0x8f162e2a,
+        96864,
+        0x24de2e88,
+    ),
+    (
+        "lfpv_mojito_out_arm_l.zdr",
+        0x631f23b0ae7218db,
+        0xfd7f3063,
+        96864,
+        0x0f5d8c3d,
+    ),
+    (
+        "lfpv_mojito_out_arm_r.zdr",
+        0x0adff94255c1c130,
+        0x9a05e972,
+        96864,
+        0x8624881c,
+    ),
+    (
+        "lfpv_mojito_out_rod_l.zdr",
+        0x31df19547f197e96,
+        0x0d4d4b2b,
+        96864,
+        0xfa2236dd,
+    ),
+    (
+        "lfpv_mojito_out_rod_r.zdr",
+        0x163e449247c02766,
+        0xe38c77aa,
+        96864,
+        0x1954e96b,
+    ),
+    (
+        "lfpv_mojito_static.zdr",
+        0xfcab0f18926c3341,
+        0x40d3ed0b,
+        1250688,
+        0x8f8fab59,
+    ),
+    (
+        "lfpv_chupito_off.zdr",
+        0x49a929a268981a8d,
+        0x747d2333,
+        883296,
+        0x49275c01,
+    ),
+    (
+        "lfpv_chupito_off_static.zdr",
+        0xc0edd0017155e8de,
+        0x94e27e51,
         1014368,
-        0xc89198f5,
+        0xc04e21fa,
+    ),
+    (
+        "lfpv_mojito_off.zdr",
+        0xa4ef6bedd4656e31,
+        0x65ddfb6c,
+        883296,
+        0x4ecd5ebc,
+    ),
+    (
+        "lfpv_mojito_off_static.zdr",
+        0x36ed7b949bc39be0,
+        0xdd23dc41,
+        1079904,
+        0xf2d1ddad,
     ),
     (
         "lfpv_quads.ztyp",
         0x8160fd9bd1e3a7ef,
         0xf9e606c4,
         851984,
-        0x7121454d,
+        0xeaa93f76,
     ),
 ];

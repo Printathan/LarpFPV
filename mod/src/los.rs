@@ -101,6 +101,7 @@ pub fn enter(game: &Game<'_>, f: &mut Flight, view: View) -> Result<()> {
     }
     let b = bridge::get()?;
     let mut chase = crate::chase::Chase::default();
+    chase.frame_wing(f.kind == Airframe::MojitoGT);
     let (at, dir) = match view {
         // The first follow call checks clearance after the wing moves this tick.
         View::Chase => chase.pose(b.position(), super::model::rows(b.rotation()), &[], game.now_ms())
@@ -140,9 +141,11 @@ pub fn follow(
     camera_guard::renew(now + HOLD_MS);
     let (at, dir) = match tracking.view {
         View::Inspection => inspection(game, drone, rotation, kind)?,
-        View::Chase if kind == Airframe::Chupito => tracking.chase
-            .pose(drone, super::model::rows(rotation), surfaces, now)
-            .ok_or(Error::Refused("no room for chase camera"))?,
+        View::Chase if kind.wing() => {
+            tracking.chase.frame_wing(kind == Airframe::MojitoGT);
+            tracking.chase.pose(drone, super::model::rows(rotation), surfaces, now)
+                .ok_or(Error::Refused("no room for chase camera"))?
+        }
         View::Chase => return Err(Error::Refused("switched away from wing")),
         View::Pilot => match pose(game.player()?.position()?, drone) {
             Some(p) => p,

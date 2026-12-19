@@ -18,7 +18,7 @@ typedef struct WingState {
     float elevons[2];               /* actual servo positions, left/right, up positive */
 } WingState;
 
-/* Nonzero on success. Load chupito.xml from asset_dir (UTF-8) once.
+/* Nonzero on success. Load the selected module's XML from asset_dir (UTF-8) once.
  * Launch also resets an existing flight. Stepping requires a successful launch. */
 int wing_init(const char* asset_dir);
 int wing_launch(float heading_rad, WingState* s);
@@ -26,6 +26,9 @@ int wing_launch(float heading_rad, WingState* s);
  * Power in [0, 1]. Wind is the NED air-mass velocity in m/s. */
 int wing_step(float left, float right, float power,
               float wind_n, float wind_e, float wind_d, WingState* s);
+/* Apply the resolved ground velocity (NED m/s) and angular velocity (body
+ * rad/s) at this instant. No time, attitude or actuator change. */
+int wing_contact(float vn, float ve, float vd, float p, float q, float r, WingState* s);
 void wing_close(void);
 
 #ifdef __cplusplus

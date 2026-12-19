@@ -1,30 +1,33 @@
 # LarpFPV
 
-Fly an FPV quad or a TBS Chupito wing through the city with your radio or a gamepad.
+Fly an FPV quad, a TBS Chupito or a TBS Mojito GT through the city with your radio or a gamepad.
 
 LarpFPV runs in the `mods` folder on [Vodka](https://github.com/skuza-oss/vodka) and
 [Larp](https://github.com/larpcity/larp). Choose your aircraft in **F4 → Fly → Aircraft**.
 Quads use Betaflight through [libfpv](https://github.com/hammerill/libfpv).
-The Chupito uses the INAV fixed-wing controller and JSBSim. Both share your
+Both wings use the INAV fixed-wing controller and JSBSim. All aircraft share your
 input setup, analog and digital video, and local flight recordings.
 
-## What's new in v0.14.0
+## What's new in v0.15.0
 
-- **TBS Chupito** adds an 800 mm flying wing. Its pusher, elevons, horns and pushrods move in the game and in new replays.
-- **Acro, Manual, Loiter and Return Home** are available in Fly. The wing has its own rates, optional radio switches and a configurable gamepad shortcut for Return Home.
-- **Ctrl+F1** toggles a chase camera behind the wing. **F4 → OSD** lets you arrange the wing instruments, including a home arrow.
-- **Glide and restart** by disarming and rearming after launch. Gliding stays in the same recording. Land or reset before changing aircraft.
+- **TBS Mojito GT (INAV)** joins the Chupito under **F4 → Fly → Aircraft**. The 1.3 m GT has a two-blade pusher and its own rate settings. Press **Ctrl+F1** to see all four control surfaces and their linkages move in chase view.
+- **Skids and recoveries** let both wings scrape the ground, slide or pull away under power. You can hear the contact in live flight. Catching a wingtip can roll the aircraft. A hard hit can send it tumbling.
+- **Switchable tail lights** glow green on the Chupito and orange on the Mojito GT. They start on. New recordings capture switch changes and older wing recordings play with the lights on.
 
 ### First wing flight
 
-1. Pick **TBS Chupito (INAV)** in Fly while disarmed. Use the same unmixed input profile as your quads.
-2. Face open space, press **F2**, arm at idle and advance through **30% throttle** to launch. Start around half throttle.
+1. Pick **TBS Chupito (INAV)** or **TBS Mojito GT (INAV)** in Fly while disarmed. Use the same unmixed input profile as your quads.
+2. Face open space, press **F2**, arm at idle and advance through **30% throttle** to launch. Start around 50% on the Chupito or 55–60% on the Mojito GT.
 3. Pull back to climb. Acro is the default. Use **D-pad Up** on a gamepad to return home, then press it again to resume pilot control.
 4. Return Home circles over launch until you switch modes. Loiter circles where you engaged it. Allow room for the turn. Neither mode avoids obstacles or lands for you.
 
+A fast skid can last longer than three seconds. The flight ends in place after three seconds below 1 m/s relative to a surface while touching it, or three seconds pinned against an obstacle. Flying clear cancels the timer. Hold **F2** to reset immediately.
+
+Choose **F4 → Fly → Wing switches and navigation → LED switch** to assign a spare AUX switch. High turns the strips on and low turns them off. The assignment applies to both wings.
+
 See the [wing guide](fpvhost/wing/README.md) for radio assignments, OSD settings, tuning, wind and how the simulation works.
 
-Download the **LarpFPV-v0.14.0.zip** player build from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
+Download the **LarpFPV-v0.15.0.zip** player build from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
 
 ## Install
 
@@ -41,7 +44,7 @@ When upgrading, merge the folders and replace all files included in the ZIP. Kee
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-chupito-v5`. Older builds use separate folders.
+To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Older builds use separate folders.
 
 ## Native quads and outside views
 
@@ -67,9 +70,9 @@ For graphics issues, close the game, set `analog_gpu=0` under `[settings]` in `m
 | **F2 (hold)** | A fresh drone on the ground in front of you |
 | **F3** | Flip the drone upright |
 | **F3 (hold, not flying)** | Save an FPV spot on the map where you stand (on the pause map: at your waypoint). Hold near a spot to remove it. Spots show once your save has discovered a Top Fun Drones location. Tip: pick Drone Races in the map legend to see them easily. They're kept in `mods\LarpFPV\spots.txt`. |
-| **Tap F1** | Switch between FPV and the standard game camera on any quad or the wing |
-| **Ctrl+F1** | Toggle the Chupito chase camera in flight |
-| **Hold F1 for 0.6 s** | Track the Chupito, a 5″ quad, Air65 II Freestyle or Meteor75 Pro from the pilot’s eye level. Release to stay in LOS and tap F1 to return to FPV. |
+| **Tap F1** | Switch between FPV and the standard game camera on any aircraft |
+| **Ctrl+F1** | Toggle the chase camera in flight on either wing |
+| **Hold F1 for 0.6 s** | Track either wing, a 5″ quad, Air65 II Freestyle or Meteor75 Pro from the pilot’s eye level. Release to stay in LOS and tap F1 to return to FPV. |
 | **F4** | Settings (radio setup, rates, tuning, OSD, quad choice, camera, sound) |
 
 ### Fly with a radio
@@ -101,7 +104,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-chupito-v5`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -164,6 +167,8 @@ mods\LarpFPV\fpvhost.dll             runs libfpv, camera, sound, the F4 window
 mods\LarpFPV\libfpv.dll              the simulator and Betaflight SITL
 mods\LarpFPV\wing\chupito.dll        INAV controller and JSBSim
 mods\LarpFPV\wing\chupito.xml        Chupito airframe and aerodynamics
+mods\LarpFPV\wing\mojito.dll         Mojito GT controller and JSBSim
+mods\LarpFPV\wing\mojito.xml         Mojito GT airframe and aerodynamics
 mods\LarpFPV\wing\licenses\          component notices
 mods\LarpFPV\mods\larp_fpv.dll       the in-game mod
 mods\LarpFPV\mods\larp_fpv.toml      pilot gear, reflections, spots and pedestrian settings
@@ -269,7 +274,7 @@ only. [tools/zdr/README.md](tools/zdr/README.md) has the whole route.
 | `fpvhost.dll` | `fpvhost/` | C: runs libfpv on its own thread (1 kHz while flying), writes the game camera, plays sound, draws the F4 window (`ui.c`), owns `larpfpv.ini` |
 | `analog.dll` | `fpvhost/` | D3D12 analog video receiver and signal effects |
 | `libfpv.dll` | `patches/` | Built from libfpv with LarpFPV's patches |
-| `wing/chupito.dll` | `fpvhost/wing/` | Fixed-wing controller, guidance and flight dynamics |
+| `wing/chupito.dll` and `wing/mojito.dll` | `fpvhost/wing/` | Fixed-wing controllers, guidance and flight dynamics |
 
 `zrox/` is the Z-ROX SDK (GPL-3.0-or-later) the mod is built on.
 
@@ -280,7 +285,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 comment in `env.ps1`).
 
 1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0018` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+   numerical order through `0021` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure
@@ -289,7 +294,7 @@ comment in `env.ps1`).
    The in-process build needs no separate libfpv runtime. The prebuilt split DLL lacks the
    custom frame fields and host controls.
    ```
-   cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=OFF
+   cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=OFF -DLIBFPV_BUILD_EXAMPLES=OFF
    cmake --build build/libfpv --parallel
    ```
 2. **Host, wing and analog receiver** (PowerShell). Check out INAV 9.0.1 in `..\inav` and JSBSim v1.2.3 in `..\jsbsim`. The [wing build guide](fpvhost/wing/README.md#build-locally) covers the native module and tests.
@@ -316,7 +321,7 @@ comment in `env.ps1`).
    camera at different frame rates, near obstacles and through interruptions.
    Build `fpvhost/replay_test.c` the same way to record a synthetic flight and check the replay
    controls, paused live pose, restart and parking. Optional `.fpvrec` paths exercise more flights.
-5. Run `tools\package.ps1 -Version 0.14.0` to build the player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
+5. Run `tools\package.ps1 -Version 0.15.0` to build the player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

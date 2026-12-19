@@ -40,7 +40,33 @@ int main() {
     auto read=[&](bool flying=true){return input.select(ui,p,channels+5,flying);};
     ui.radio=true; ui.high=switches.high;
     CHECK(read()==WingMode::Acro);
+    ui.available=switches.available;
+    CHECK(!ui.ledsOff(p.ledAux) && !ui.ledsOff(2) && !ui.ledsOff(lastSwitch+1));
+    for (int id : {3,firstAxis+6,firstButton}) {
+        CHECK(!ui.ledsOff(id));
+        ui.high=switches.high & ~S::bit(id);
+        CHECK(ui.ledsOff(id) && read()==WingMode::Acro);
+        ui.radio=false;
+        CHECK(!ui.ledsOff(id));
+        ui.radio=true;
+        ui.high=switches.high;
+        CHECK(!ui.ledsOff(id));
+    }
     p.returnAux=firstButton; p.loiterAux=3; p.manualAux=firstAxis+6;
+    CHECK(p.usedForFlight(3) && p.usedForFlight(firstButton) && p.usedForFlight(firstAxis+6));
+    CHECK(!p.usedForFlight(5) && !p.usedForFlight(0));
+    auto duplicate=map;
+    duplicate.channels[5].axis=5;   // AUX2 shares the Loiter switch on AUX4.
+    duplicate.channels[6].axis=4;   // AUX3 shares the arm switch.
+    ui.publish(p);
+    ui.reserved=S::reserved(duplicate,ui.flightChannels.load());
+    CHECK(ui.reserved==(S::bit(1)|S::bit(2)|S::bit(3)));
+    ui.available=~uint64_t(0);
+    CHECK(!ui.ledsOff(1) && !ui.ledsOff(2) && ui.ledsOff(5));
+    duplicate.channels[7].axis=-1; duplicate.channels[7].button=3;
+    CHECK(S::reserved(duplicate,p.flightChannels()) & S::bit(5));
+    ui.reserved=0;
+    ui.available=switches.available;
     CHECK(read(false)==WingMode::Manual);
     CHECK(read()==WingMode::Return && ui.overrideAux==firstButton);
     ui.high=S::bit(firstAxis+6);

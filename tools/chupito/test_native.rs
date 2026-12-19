@@ -132,7 +132,145 @@ fn chase_flight() {
     println!("Chase passed 720 moving poses, wall clearance, missed hit, recovery, moving object, opening and fallback");
 }
 
+fn mojito_gt() {
+    let gt = Airframe::MojitoGT;
+    assert_eq!(mojito_travel(f32::NAN), 0.);
+    assert_eq!(mojito_travel(f32::INFINITY), 0.);
+    assert_eq!(mojito_travel(2.), 1.);
+    assert_eq!(mojito_travel(-2.), -1.);
+    let mut last = 0.;
+    for n in 1..=1000 {
+        let command = n as f32 / 1000.;
+        let travel = mojito_travel(command);
+        assert!(travel > last && travel <= 1.);
+        assert_eq!(mojito_travel(-command), -travel);
+        last = travel;
+    }
+    let mut p = Props {
+        radius: 0.1016,
+        blades: 2,
+        broken: 3 << 30,
+        axes: [1., 0., 0., 0., 0., 1., 0., 1., 0.],
+        center: [0., -0.008, -0.392],
+        ..Default::default()
+    };
+    p.hubs[..4].copy_from_slice(&[0., 0.008, -0.878, 18_000.]);
+    assert!(p.mojito() && p.matches_count(1) && !p.matches_count(4));
+    assert_eq!(Airframe::candidate(&p), gt);
+    assert!(gt.supports_los(&p) && !Airframe::Chupito.supports_los(&p));
+    assert!(!Props {
+        broken: 1 << 30,
+        ..p
+    }
+    .mojito());
+    assert_eq!(part_count(gt), 14);
+    assert_eq!(motors(&p).unwrap()[0], 0);
+    let body = p.motor_offset(0);
+    let level = math::basis(0.);
+    assert!(hub(gt, level, 0).distance(Vec3::new(body[0], body[1], body[2])) < 1e-6);
+    assert_eq!(
+        rotor_basis(gt, level, 0., 1.),
+        [level[0], level[2], -level[1]]
+    );
+    let mut camera = chase::Chase::default();
+    for (gt_view, scale) in [(true, 1.625), (false, 1.), (true, 1.625)] {
+        camera.frame_wing(gt_view);
+        let (eye, _) = camera.pose(Vec3::ZERO, level, &[], 48).unwrap();
+        assert!((eye.length() - chase::RANGE * scale).abs() < 1e-5);
+    }
+    for roll in -18..=18 {
+        let (s, c) = (roll as f32 * 5.0).to_radians().sin_cos();
+        let rotation = [0., s, 0., c];
+        let rows = model::rows(rotation);
+        // Acro spends most of a flight near centre. Cover small corrections,
+        // pitch, roll, independent inputs and the actual mechanical stops.
+        for [left, right] in [
+            [0., 0.], [0.1, 0.1], [-0.1, -0.1], [0., 0.1], [-0.1, 0.],
+            [0.24, -0.26], [-0.5, 0.5], [0.5, -0.5], [-1., 1.], [1., -1.],
+        ] {
+            p.hubs[4] = left;
+            p.hubs[5] = right;
+            let poses = part_poses(gt, rows, &p);
+            for i in 0..2 {
+                for (slot, link, length) in [(2, 0.106883116, 0.107), (8, 0.08184742, 0.082)] {
+                    let flap = poses[slot + i];
+                    let servo = poses[slot + 2 + i];
+                    let rod = poses[slot + 4 + i];
+                    let pin = |p: PartPose| p.offset + p.basis[1] * 0.0017 + p.basis[2] * 0.019;
+                    let end = rod.offset + rod.basis[1] * link + rod.basis[2] * 0.005;
+                    assert!(pin(flap).distance(rod.offset) < 1e-6);
+                    assert!(pin(servo).distance(end) < 1e-6);
+                    assert!((pin(servo).distance(pin(flap)) - length).abs() < 1e-6);
+                    assert_eq!(servo.basis, flap.basis);
+                    let input = p.hubs[4 + i];
+                    if input == 0. {
+                        assert_eq!(flap.basis, rows);
+                        continue;
+                    }
+                    // Distance behind the hinge at each horn in mojito.py.
+                    let chord_mm = if slot == 2 { 60.73 } else { 52.49 };
+                    let lift = (-flap.basis[1]).dot(rows[2]) * chord_mm * input.signum();
+                    assert!(lift > 0.);
+                    if input.abs() == 0.1 {
+                        assert!((6.5..8.).contains(&lift), "slot {slot} side {i}: {lift} mm");
+                    }
+                    if input.abs() == 1. {
+                        let limit = if slot == 2 { 19_f32 } else { 23_f32 };
+                        // Recover the rotation angle independently of hinge sweep and dihedral.
+                        let trace: f32 = (0..3).map(|j| flap.basis[j].dot(rows[j])).sum();
+                        assert!((0.5 * (trace - 1.) - limit.to_radians().cos()).abs() < 1e-5);
+                        assert!((18.0..20.0).contains(&lift));
+                    }
+                }
+            }
+        }
+        let sweep = world::sweep(Some(&p), gt, rotation);
+        assert!(sweep.is_some());
+        let mut paths = Vec::new();
+        world::tip_tracks(&p, rows, rows[1], |v| paths.push(v));
+        assert_eq!(paths.len(), 22);
+        // At 70 m/s the GT needs to see beyond the Chupito's 4 m horizon.
+        for horizontal in [true, false] {
+            for width in [1.24, 1.32] {
+                let wall = Game {
+                    width,
+                    horizontal,
+                    _m: &(),
+                };
+                let (planes, _) = world::surroundings(
+                    &wall,
+                    Vec3::new(0., -5., 10.),
+                    rows[1] * 70.,
+                    None,
+                    0,
+                    sweep,
+                );
+                // The neighbouring station sits 25 mm inboard. A clear ray
+                // there can trim the tip's 60 mm disc at the edge of the gap.
+                let project = |v: Vec3| if horizontal { v.z.abs() } else { v.x.abs() };
+                let tip = planes.iter().any(|p| {
+                    let [x, y, z] = p.point;
+                    p.radius > 0.
+                        && p.radius <= 0.060
+                        && y.abs() < 1e-5
+                        && project(Vec3::new(x, y, z - 10.)) >= width * 0.5
+                });
+                let reach = 0.650 * project(rows[0]) + 0.016 * project(rows[2]);
+                assert_eq!(
+                    tip,
+                    reach >= width * 0.5,
+                    "GT roll={roll} wall={horizontal} gap={width}"
+                );
+            }
+        }
+    }
+    println!(
+        "Mojito GT selection, framing, pusher, four moving surfaces and linkages and 148 high-speed wall scans passed"
+    );
+}
+
 fn main() {
+    mojito_gt();
     chase_flight();
     let mut p = Props {
         radius: 0.0635,
@@ -146,6 +284,14 @@ fn main() {
     let wing = Airframe::Chupito;
     assert!(p.matches_count(1) && !p.matches_count(4) && !p.matches_count(0));
     assert_eq!(Airframe::candidate(&p), wing);
+    assert!(!p.leds_off());
+    for (bit, model) in [(0, wing), (1 << 30, Airframe::MojitoGT)] {
+        let off = Props { broken: p.broken | bit | (1 << 29), ..p };
+        assert!(off.leds_off() && off.matches_count(1));
+        assert_eq!(Airframe::candidate(&off), model);
+        assert_eq!(off.broken & 15, 0);
+    }
+    assert!(!Props { broken: 1 << 29, ..p }.leds_off());
     assert!(!p.five_inch() && !p.five_inch_or_larger());
     assert!(wing.supports_los(&p) && !Airframe::Five.supports_los(&p));
     assert_eq!(wing.drop_m(), 0.0);

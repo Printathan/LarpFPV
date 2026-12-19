@@ -62,6 +62,46 @@ static void launch_and_wind(void) {
     CHECK(fabs(a.north - b.north) + fabs(a.east - b.east) + fabs(a.down - b.down) < 1e-6);
 }
 
+static void contact_feedback(void) {
+    WingState s = launch(1.1f);
+    for (int i = 0; i < 90; ++i)
+        CHECK(wing_step(-.3f, .4f, .6f, 2, 4, -1, &s));
+    WingState before = s;
+    CHECK(!wing_contact(0, 0, 0, 0, 0, 0, NULL));
+    CHECK(!wing_contact(NAN, 0, 0, 0, 0, 0, &s));
+    CHECK(!wing_contact(0, 0, 0, 0, 0, INFINITY, &s));
+    CHECK(!wing_contact(0, 500, 0, 0, 0, 0, &s));
+    CHECK(!wing_contact(0, 0, 0, 0, 500, 0, &s));
+    // Multiple solver substeps can finish before JSBSim advances again.
+    CHECK(wing_contact(8, 14, -.1f, 2, 3, -1, &s));
+    CHECK(wing_contact(7, 12, -.2f, -2, 1, .5f, &s));
+    CHECK(fabs(s.vn-7) + fabs(s.ve-12) + fabs(s.vd+.2) < 1e-5);
+    CHECK(fabs(s.p+2) + fabs(s.q-1) + fabs(s.r-.5) < 1e-5);
+    CHECK(fabs(s.airspeed-hypot(hypot(5, 8), .8)) < 1e-5);
+    CHECK(fabs(s.north-before.north) + fabs(s.east-before.east) + fabs(s.down-before.down) < 1e-7);
+    CHECK(s.roll == before.roll && s.pitch == before.pitch && s.yaw == before.yaw);
+    CHECK(s.elevons[0] == before.elevons[0] && s.elevons[1] == before.elevons[1]);
+    CHECK(wing_step(-.3f, .4f, .6f, 2, 4, -1, &s));
+    CHECK(fabs((s.north-before.north)*HZ-7) + fabs((s.east-before.east)*HZ-12) < .001);
+    CHECK(fabs((s.down-before.down)*HZ+.2) < .001 && s.roll < before.roll);
+
+    // Holding the wing against a surface for three seconds must leave no
+    // launch-speed drift or pre-impact lift in the first free step.
+    launch(0);
+    for (int i = 0; i < 3*HZ; ++i) {
+        CHECK(wing_contact(0, 0, 0, 0, 0, 0, &s));
+        CHECK(s.airspeed < 1e-5);
+        s = fly(1, 0, 0, 0);
+        CHECK(s.vd > .015 && s.vd < .022 && fabs(s.vn) < .012);
+    }
+    CHECK(fabs(s.north) + fabs(s.east) + fabs(s.down) < .001);
+    // A hard wingtip hit can still roll the body past vertical.
+    CHECK(wing_contact(0, 0, 0, 15, 0, 0, &s));
+    s = fly(70, 0, 0, 0);
+    CHECK(s.roll > 1.57 && s.vd > 1);
+    printf("Contact feedback       repeated skid, rest, release and %.1f deg tumble\n", s.roll*deg);
+}
+
 static void controls(void) {
     for (int sign = -1; sign <= 1; sign += 2) {
         launch(0);
@@ -166,7 +206,9 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(!wing_init(NULL) && !wing_launch(0, &s));
     if (!wing_init(path)) return 2;
     CHECK(!wing_step(0, 0, 1, 0, 0, 0, &s));
+    CHECK(!wing_contact(0, 0, 0, 0, 0, 0, &s));
     launch_and_wind();
+    contact_feedback();
     controls();
     envelope();
     stall();

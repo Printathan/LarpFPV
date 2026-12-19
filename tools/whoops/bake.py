@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'zdr'))
 import glb2zdr as z
 
 
-def encode(name, mesh):
+def encode(name, mesh, *, packed_uv=None, emission=None):
     nv, nt = len(mesh.positions), len(mesh.faces)
     if not (0 < nv < 65536 and 0 < nt < 65536):
         raise ValueError(f'{name} exceeds native geometry limits')
@@ -25,24 +25,61 @@ def encode(name, mesh):
     positions = pack(f'<{nv}Q', *packed)
     normals = pack(f'<{nv}I', *(z.octa_encode(n) for n in mesh.normals))
     uv_lookup = {tag: pack('<hh', *(round(v*8192) for v in uv)) for tag, (_, uv) in z.ATLAS.items()}
+    # Model-specific finishes must not affect the global GLB colour matcher.
+    if packed_uv:
+        uv_lookup.update({tag: pack('<hh', *uv) for tag, uv in packed_uv.items()})
+    if emission:
+        indices = split_lights(name, points, mesh.faces, mesh.colors, emission)
+    else:
+        indices = meshlet_data(name, points, mesh.faces)
     vertices = positions + normals + b'\xff'*4*nv + b''.join(uv_lookup[tag] for tag in mesh.colors)
+    return header + guid + vertices + indices
 
-    meshlets = z.split_meshlets(mesh.faces)
+
+def split_lights(name, points, faces, tags, emission):
+    """Keep the complete vertex order and bounds for the type and probe checks.
+    Index the body and light separately so each triangle is drawn exactly once.
+    """
+    lit = [i for i, tag in enumerate(tags) if tag in emission]
+    if not lit or len(lit) == len(points) or lit[-1] - lit[0] + 1 != len(lit):
+        raise ValueError('The light vertices must form one contiguous range')
+    start, end = lit[0], lit[-1]+1
+    body, strip = [], []
+    for face in faces:
+        which = [start <= i < end for i in face]
+        if all(which):
+            strip.append(tuple(i-start for i in face))
+        elif any(which):
+            raise ValueError('A triangle crosses the emissive material boundary')
+        else:
+            body.append(tuple(i if i < start else i-len(lit) for i in face))
+    base, leds = points[:start]+points[end:], points[start:end]
+    main, light = meshlet_data(name, base, body), meshlet_data(name, leds, strip)
+    def bounds(group):
+        lo, hi = z.box_of(group)
+        return pack('<8f', *lo, 0, *hi, 0)
+    return (pack('<4sIII', b'LIT1', start, len(lit), len(main))
+            + bounds(base) + bounds(leds) + main + light)
+
+
+def meshlet_data(name, points, faces):
+    nt = len(faces)
+    meshlets = z.split_meshlets(faces)
     refs = bytearray()
     triangles = bytearray()
     descriptors = bytearray()
-    for i, (indices, faces) in enumerate(meshlets):
+    for i, (indices, tris) in enumerate(meshlets):
         r, t = len(refs)//2, len(triangles)//4
         if i >= 2048 or max(r, t) >= (1 << 17):
             raise ValueError(f'{name} exceeds native meshlet limits')
-        flags = len(indices)-1 | (len(faces)-1) << 7 | (r >> 16) << 14 | (t >> 16) << 15
+        flags = len(indices)-1 | (len(tris)-1) << 7 | (r >> 16) << 14 | (t >> 16) << 15
         radius, sphere = z.cull_words([points[q] for q in indices])
         descriptors.extend(pack('<HHHHQ', flags, radius, r & 65535, t & 65535, sphere))
-        triangles.extend(pack(f'<{len(faces)}I', *(a | b << 7 | c << 14 | i << 21
-                                                 for a, b, c in faces)))
+        triangles.extend(pack(f'<{len(tris)}I', *(a | b << 7 | c << 14 | i << 21
+                                                for a, b, c in tris)))
         refs.extend(pack(f'<{len(indices)}H', *indices))
     data = pack('<III', len(meshlets) | 0x80000000, nt, len(refs)//2) + descriptors + triangles + refs
-    return header + guid + vertices + data + bytes(-len(data) % 16)
+    return data + bytes(-len(data) % 16)
 
 
 def generate(out):
