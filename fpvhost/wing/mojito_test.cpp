@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Closed-loop game tests with both models loaded. No input device or game.
-#include <windows.h>
+#include "test_module.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include "chupito.h"
 
 namespace {
 constexpr float dt = .002f;
@@ -17,9 +16,8 @@ void check(bool ok, const char *what) {
     }
 }
 
-const ChupitoApi *load(const wchar_t *name) {
-    auto dll = LoadLibraryW(name);
-    auto get = dll ? reinterpret_cast<GetChupitoApi>(GetProcAddress(dll, "chupito_access")) : nullptr;
+const ChupitoApi *load(const char *name) {
+    auto get = test_module(name);
     auto api = get ? get(kChupitoAbi) : nullptr;
     check(api && !get(kChupitoAbi - 1) && api->contact && api->init("wing"), "wing module");
     return api;
@@ -122,8 +120,8 @@ void surfaces(const ChupitoApi *gt) {
 } // namespace
 
 int main() {
-    const auto *ch = load(L".\\wing\\chupito.dll");
-    const auto *gt = load(L".\\wing\\mojito.dll");
+    const auto *ch = load("chupito");
+    const auto *gt = load("mojito");
     ChupitoSample initial{};
     check(ch->launch(0,&initial), "independent Chupito launch");
     surfaces(gt);

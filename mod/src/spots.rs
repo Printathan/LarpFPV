@@ -240,7 +240,7 @@ fn set_sprite(blip: Blip, hash: u32) -> bool {
         return false;
     }
     // SAFETY: the game's own function, checked by its first bytes, on a live blip it returned.
-    let f: extern "C" fn(usize, u32, u8) = unsafe { core::mem::transmute(zrox_rt::link::game_addr(SET_SPRITE_RVA)) };
+    let f: extern "win64" fn(usize, u32, u8) = unsafe { core::mem::transmute(zrox_rt::link::game_addr(SET_SPRITE_RVA)) };
     f(b, hash, 0);
     true
 }

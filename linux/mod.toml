@@ -1,0 +1,7 @@
+name = "LarpFPV"
+version = "0.15.0-pengvin.1"
+author = "Printathan"
+description = "FPV quads and INAV wings. F4 settings, F2 fly or park. Experimental Linux build."
+library = "liblarpfpv_pengvin.so"
+abi = "1.4"
+enabled = false

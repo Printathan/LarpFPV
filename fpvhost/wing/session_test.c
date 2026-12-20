@@ -195,8 +195,13 @@ static int glideTest(void) {
 }
 
 int main(int argc,char **argv) {
+#ifdef _WIN32
     char data[160];
     snprintf(data,sizeof data,"chupito-test-%lu-%llu",(unsigned long)GetCurrentProcessId(),(unsigned long long)GetTickCount64());
+#else
+    char data[] = "wing-test-XXXXXX";
+    CHECK(mkdtemp(data));
+#endif
     int modes=argc>2 && !strcmp(argv[2],"modes");
     int osd=argc>2 && !strcmp(argv[2],"osd");
     int glide=argc>2 && !strcmp(argv[2],"glide");
@@ -204,7 +209,9 @@ int main(int argc,char **argv) {
     int contact=argc>2 && !strcmp(argv[2],"contact");
     int gt=argc>2 && !strcmp(argv[2],"mojito");
     if(modes || osd || elevons || gt) {
+#ifdef _WIN32
         CHECK(CreateDirectoryA(data,NULL));
+#endif
         char path[200];
         snprintf(path,sizeof path,"%s/settings.json",data);
         FILE *json=fopen(path,"wb");CHECK(json);

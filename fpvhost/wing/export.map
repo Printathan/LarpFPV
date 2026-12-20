@@ -1,0 +1,4 @@
+{
+  global: chupito_access;
+  local: *;
+};

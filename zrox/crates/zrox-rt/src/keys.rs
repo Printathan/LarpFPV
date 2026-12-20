@@ -304,6 +304,7 @@ impl KeyState for KeyTable {
 /// (plain bytes); the copy keeps one poll consistent while the game flips buffers.
 ///
 /// Only meaningful inside a patched game.
+#[cfg(not(feature = "pengvin"))]
 pub fn read_game_keyboard() -> KeyTable {
     use crate::link::game_addr;
     use zrox_layout::game::{KEYBOARD_BUFFER, KEYBOARD_CURRENT, KEYBOARD_STATE};
@@ -327,6 +328,17 @@ pub fn read_game_keyboard() -> KeyTable {
         }
         KeyTable::from_double_buffer(&buffers, current)
     }
+}
+
+#[cfg(feature = "pengvin")]
+pub fn read_game_keyboard() -> KeyTable {
+    let mut table = KeyTable([0; 256]);
+    if crate::sys::focused() {
+        for (vk, state) in table.0.iter_mut().enumerate() {
+            if crate::sys::key_down(vk as i32) { *state = zrox_layout::game::KEY_DOWN; }
+        }
+    }
+    table
 }
 
 /// Press detection for every key (what a menu needs while it is open): [`KeyPresses::poll`] returns

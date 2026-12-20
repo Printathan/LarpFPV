@@ -8,7 +8,7 @@ use std::{
 };
 use vicerpf_core::{exe::Exe, rpf::Archive};
 #[path = "../../mod/src/spin_files.rs"]
-mod manifest;
+pub(crate) mod manifest;
 use manifest::FILES;
 #[path = "fin_lights.rs"]
 mod fin_lights;
@@ -415,9 +415,20 @@ fn read(exe: &Exe, levels: &Archive, group: u64, key: u64, hash: &str) -> Result
     Ok(data)
 }
 pub fn directory() -> Result<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("no local app data")?);
-    ensure!(path.is_absolute(), "relative local app data");
-    Ok(path.join(manifest::CACHE))
+    #[cfg(target_os = "linux")]
+    {
+        let root = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
+            .context("no per-user cache directory")?;
+        ensure!(root.is_absolute(), "relative cache directory");
+        Ok(root.join(manifest::CACHE.replace('\\', "/")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("no local app data")?);
+        ensure!(path.is_absolute(), "relative local app data");
+        Ok(path.join(manifest::CACHE))
+    }
 }
 fn resources(game: &Path) -> Result<(Sources, Vec<u8>)> {
     let exe = Exe::load(game)?;

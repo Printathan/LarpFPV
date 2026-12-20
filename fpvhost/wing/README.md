@@ -56,6 +56,10 @@ In the external and chase views the elevons and linkages follow the simulated co
 
 ## Build locally
 
+On Linux, use the [PengVIn simulator build](../../tools/linux/sim.md). It builds the same INAV controllers and JSBSim flight models, exports the same wing interface and runs the offline flight tests against the Linux host.
+
+### Windows
+
 Build libfpv through patch 0021 and the matching loader and Rust mod as in the [main build guide](../../README.md). With clean checkouts of [INAV 9.0.1](https://github.com/iNavFlight/inav/tree/9.0.1) and [JSBSim 1.2.3](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.3), run from the repository root.
 
 ```powershell

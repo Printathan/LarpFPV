@@ -439,16 +439,22 @@ mod imp {
         None
     }
 
-    pub fn env_var(_name: &str) -> Option<String> {
-        None
-    }
+    #[cfg(not(feature = "pengvin"))]
+    pub fn env_var(_name: &str) -> Option<String> { None }
+    #[cfg(feature = "pengvin")]
+    pub fn env_var(name: &str) -> Option<String> { std::env::var(name).ok() }
 
-    pub fn async_key_down(_vk: i32) -> bool {
-        false
-    }
+    #[cfg(not(feature = "pengvin"))]
+    pub fn async_key_down(_vk: i32) -> bool { false }
+    #[cfg(feature = "pengvin")]
+    pub fn async_key_down(vk: i32) -> bool { crate::sys::key_down(vk) }
 
+    #[cfg(not(feature = "pengvin"))]
+    pub fn focused_window() -> Option<Hwnd> { None }
+    #[cfg(feature = "pengvin")]
     pub fn focused_window() -> Option<Hwnd> {
-        None
+        // Used as a Boolean by the shared control code. No native HWND on Linux.
+        crate::sys::focused().then_some(core::ptr::null_mut())
     }
 
     pub unsafe fn get_window_long_ptr(_hwnd: Hwnd, _index: i32) -> isize {

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Offline game trajectories. Run next to wing/chupito.dll with no devices.
-#include <windows.h>
+// Offline game trajectories. Run next to the wing folder with no devices.
+#include "test_module.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include "chupito.h"
 
 int main(int argc,char **) {
-    auto lib=LoadLibraryW(L".\\wing\\chupito.dll");
-    auto access=lib ? reinterpret_cast<GetChupitoApi>(GetProcAddress(lib,"chupito_access")) : nullptr;
+    auto access=test_module("chupito");
     auto api=access ? access(kChupitoAbi) : nullptr;
     if (!api || !api->init("wing")) return 1;
     int fails=0;

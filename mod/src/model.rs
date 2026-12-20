@@ -337,7 +337,7 @@ unsafe fn set_position(obj: usize, at: Vec3) {
     if !engine::set_entity_position(obj, at, false) {
         #[repr(C, align(16))]
         struct F4([f32; 4]);
-        let f: extern "C" fn(usize, *const F4, u8, u8, u8) = core::mem::transmute(rd::<usize>(rd::<usize>(obj) + g::VT_SET_POSITION as usize));
+        let f: extern "win64" fn(usize, *const F4, u8, u8, u8) = core::mem::transmute(rd::<usize>(rd::<usize>(obj) + g::VT_SET_POSITION as usize));
         f(obj, &F4([at.x, at.y, at.z, 0.0]), 1, 1, 0);
     }
 }

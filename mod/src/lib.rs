@@ -6,7 +6,7 @@
 //! (libfpv, the radio, Betaflight), which writes the drone camera into the script camera made
 //! here about 500 times a second. This mod runs on the game's thread a few dozen times a second:
 //! it creates and keeps the camera, and asks fpvhost to spawn and remove the drone.
-#![no_std]
+#![cfg_attr(not(target_os = "linux"), no_std)]
 
 extern crate alloc;
 
@@ -22,9 +22,20 @@ mod los;
 mod menu;
 mod model;
 mod native_quad;
+#[cfg(not(target_os = "linux"))]
 mod spin_files;
+#[cfg(target_os = "linux")]
+use quad_cache::manifest as spin_files;
 mod overlay;
+#[cfg(not(target_os = "linux"))]
 mod pad_block;
+#[cfg(target_os = "linux")]
+mod pengvin;
+#[cfg(target_os = "linux")]
+#[path = "../../loader/src/quad_cache.rs"]
+mod quad_cache;
+#[cfg(target_os = "linux")]
+use pengvin::pad_block;
 mod peds;
 mod preset;
 mod reflection;
@@ -203,10 +214,12 @@ fn option(i: usize) -> i32 {
     menu_value(i).unwrap_or(0)
 }
 
+#[cfg(not(target_os = "linux"))]
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
     module.description("LarpFPV: fly an FPV drone with your radio (F2 flies or parks, hold F2 for a fresh drone, F3 flips it upright (hold F3 on foot to save a map spot), F1 outside view (hold for tracking LOS, Ctrl+F1 wing chase), F4 settings)");
+    #[cfg(not(target_os = "linux"))]
     match module.setting_u64("bridge") {
         Some(at) => bridge::set(at),
         None => zrox::log!("larp-fpv: no bridge in the config; is fpvhost.dll next to LarpFPV.dll's folder?"),
@@ -239,6 +252,7 @@ fn register(module: &mut Mod) {
     });
     module.on_start(|game| {
         camera_guard::install();
+        #[cfg(not(target_os = "linux"))]
         listener::install();
         overlay::load(game);
         match bridge::get() {
@@ -343,6 +357,7 @@ fn register(module: &mut Mod) {
                 zrox::log!("larp-fpv: F2: {e}");
             }
             was_down = down;
+            #[cfg(not(target_os = "linux"))]
             pad_block::install();
             // The game's pause menu (and loading screens) stop the game timer: then the drone
             // pauses and the controller goes back to the game, until the timer runs again.
@@ -585,7 +600,7 @@ fn take_off(game: &Game<'_>) -> Result<()> {
 
 /// The game's object behind a script camera handle, which fpvhost writes the view into.
 fn camera_object(camera: Camera) -> usize {
-    let lookup: extern "C" fn(i32) -> usize =
+    let lookup: extern "win64" fn(i32) -> usize =
         // SAFETY: the loader only links this mod into game build 1.0.2.1, where this is the
         // handle lookup the SET_CAM_* commands use; called under the script lock as they do.
         unsafe { core::mem::transmute(zrox::hooks::game_base() + CAM_FROM_HANDLE_RVA as usize) };

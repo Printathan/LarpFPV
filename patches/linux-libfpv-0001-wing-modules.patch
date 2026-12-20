@@ -1,0 +1,55 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -287,9 +287,7 @@
+   target_include_directories(fpv PRIVATE ${LIBFPV_GEN_DIR})
+ endif()
+ set_target_properties(fpv PROPERTIES
+-  OUTPUT_NAME fpv
+-  VERSION ${PROJECT_VERSION}
+-  SOVERSION 0)
++  OUTPUT_NAME fpv)
+ # the About tab's build type (multi-config generators decide it at build time)
+ target_compile_definitions(fpv PRIVATE LIBFPV_BUILD_CONFIG=$<CONFIG>)
+ target_include_directories(fpv
+--- /dev/null
++++ b/cmake/libfpv.map
+@@ -0,0 +1,4 @@
++{
++  global: fpv_*;
++  local: *;
++};
+--- a/src/client/util/platform.cpp
++++ b/src/client/util/platform.cpp
+@@ -49,5 +49,32 @@
+     };
+     load("chupito.dll", "TBS Chupito", chupito);
+     load("mojito.dll", "TBS Mojito GT", mojito);
++#elif defined(__linux__) && !defined(LIBFPV_SPLIT_PROCESS)
++    // Resolve from this library, independent of the game working directory.
++    const auto location = libraryDirectory();
++    if (location.empty()) return;
++    const auto dir = pathFromUtf8(location) / "wing";
++    if (!dir.is_absolute()) return;
++    auto load = [&](const char *file, const char *name, const ChupitoApi *&backend) {
++        if (backend) return;
++        void *module = dlopen((dir / file).c_str(), RTLD_NOW | RTLD_LOCAL);
++        if (!module) {
++            FPV_LOGW("%s unavailable: %s", name, dlerror());
++            return;
++        }
++        auto fn = reinterpret_cast<GetChupitoApi>(dlsym(module, "chupito_access"));
++        auto api = fn ? fn(kChupitoAbi) : nullptr;
++        if (!api || !api->init || !api->launch || !api->step || !api->contact ||
++            !api->close || !api->init(dir.c_str())) {
++            FPV_LOGW("%s unavailable: check wing/%s ABI and aircraft XML", name, file);
++            dlclose(module);
++            return;
++        }
++        // Pin successful modules for the lifetime of the in-process flight core.
++        backend = api;
++        FPV_LOGI("%s ready: INAV 9.0.1 fixed-wing Acro + JSBSim 1.2.3", name);
++    };
++    load("chupito.so", "TBS Chupito", chupito);
++    load("mojito.so", "TBS Mojito GT", mojito);
+ #endif
+ }

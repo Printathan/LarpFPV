@@ -8,6 +8,9 @@ Quads use Betaflight through [libfpv](https://github.com/hammerill/libfpv).
 Both wings use the INAV fixed-wing controller and JSBSim. All aircraft share your
 input setup, analog and digital video, and local flight recordings.
 
+For the experimental Linux build, see [LarpFPV on PengVIn](linux/README.md) for installation,
+testing and known differences from the Windows release.
+
 ## What's new in v0.15.0
 
 - **TBS Mojito GT (INAV)** joins the Chupito under **F4 → Fly → Aircraft**. The 1.3 m GT has a two-blade pusher and its own rate settings. Press **Ctrl+F1** to see all four control surfaces and their linkages move in chase view.
