@@ -68,22 +68,33 @@ pub fn resolve_pair(game: &Game<'_>, ped: ScriptHandle, l: &str, r: &str) -> Opt
     let b = crate::gear::bone_index(game, ped, tags[1])?;
     (a >= 0 && b >= 0 && a != b).then_some(tags)
 }
-/// One update only. Drive hand positions, leaving elbow and finger rotations
-/// to the animating skeleton. No persistent task or orientation override.
-pub fn wrists(game: &Game<'_>, ped: ScriptHandle, points: [Vec3; 2]) -> bool {
-    if ped.is_none() || !checked(game, IK) || points.iter().any(|p| !p.is_finite()) {
+/// Use the live radio as the target entity for one update. All offsets
+/// are local to the housing. Leave wrist rotations to the clip.
+pub fn hand_contacts(
+    game: &Game<'_>,
+    ped: ScriptHandle,
+    radio: ScriptHandle,
+    recovering: bool,
+    points: [Vec3; 2],
+) -> bool {
+    if ped.is_none()
+        || radio.is_none()
+        || !checked(game, IK)
+        || points.iter().any(|p| !p.is_finite() || p.length() > 0.16)
+    {
         return false;
     }
     for (arm, goal) in [3, 4].into_iter().zip(points) {
         let mut args = Args::new();
-        // Unattached world target, hand-bone reference, 150 ms in/out.
+        // Keep the same point helper through an interruption. Switching
+        // pivots while blending pulled both hands away from the grips.
         args.handle(ped)
             .i32(arm)
-            .handle(ScriptHandle::NONE)
+            .handle(radio)
             .i32(-1)
             .vec3(goal)
-            .i32(1)
-            .i32(150)
+            .i32(2)
+            .i32(if recovering { 50 } else { 150 })
             .i32(150);
         // SAFETY: Live player, verified 1.0.2.1 handler and eleven argument
         // slots. The two targets were range-checked before either call.

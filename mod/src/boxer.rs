@@ -18,7 +18,7 @@ use zrox_rt::{
 static CHOICE: AtomicU64 = AtomicU64::new(1);
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static WORN: AtomicUsize = AtomicUsize::new(0);
-static WRIST_FIT: AtomicU64 = AtomicU64::new(0);
+static WRIST_FIT: AtomicU64 = AtomicU64::new(1);
 static CUSTOM_VISOR: AtomicU64 = AtomicU64::new(1);
 const VISOR: u64 = spin_files::FILES[spin_files::VISOR_INDEX].1;
 fn owner(key: u64) -> &'static AtomicUsize {
@@ -40,7 +40,7 @@ pub(crate) fn native_visor(me: &Player<'_>) -> bool {
 const RADIO: u64 = spin_files::FILES[spin_files::BOXER_INDEX].1;
 pub fn configure(module: &mut zrox::Mod) {
     WRIST_FIT.store(
-        module.setting_u64("boxer_wrist_fit").unwrap_or(0),
+        module.setting_u64("boxer_wrist_fit").unwrap_or(1),
         Ordering::Relaxed,
     );
     CUSTOM_VISOR.store(
@@ -354,6 +354,9 @@ impl Session {
             zrox::log!("Boxer: requested hold after {elapsed} ms");
             return Ok(());
         }
+        if !self.stream.prop.as_ref().is_some_and(Prop::live) {
+            return Err("lost radio ownership");
+        }
         let hold_age = now.wrapping_sub(self.started.unwrap_or(now));
         let p = me.position().map_err(|_| "lost pilot position")?;
         let f = forward(me.heading().map_err(|_| "lost pilot heading")?);
@@ -404,6 +407,7 @@ impl Session {
         // SAFETY: this session still owns the live radio, with a finite measured pose.
         unsafe { model::place_prop(prop.obj, grip.at, grip.basis) }
         prop.show(game, true)?;
+        self.hands.drive(game, self.ped, prop)?;
         // Renew just before a finite hold ends, never repeatedly force a
         // task which the game or another mod has interrupted.
         if hold_age >= pose::LENGTH_MS - 350 {

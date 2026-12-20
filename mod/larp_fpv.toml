@@ -7,8 +7,8 @@
 # F4 > Fly > Pilot gear equips the radio and headset at takeoff or resume.
 # The two-handed hold fits the radio to the settled hands. 0 for goggles only.
 boxer_pose = 1
-# Leave wrist correction off for the measured grip.
-boxer_wrist_fit = 0
+# Spread the hands around the full-size grips. 0 keeps the original hand animation.
+boxer_wrist_fit = 1
 # Use the custom FPV headset. 0 selects the original clothing goggles.
 boxer_visor = 1
 

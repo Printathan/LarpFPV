@@ -1,6 +1,5 @@
 """Build the original held transmitter. Millimetres, Z out through the face.
-The neutral pose has 73-79 mm between thumb pads on the supported pilots.
-Place one uniformly sized model between them, with no runtime scaling.
+Both pilots use the full-size housing. The grip solver adjusts the hands.
 """
 import argparse
 import hashlib
@@ -399,24 +398,13 @@ def native(m):
     return Mesh(m.positions,m.normals,[FINISHES[c][3] for c in m.colors],m.faces)
 
 
-# Keep the arm solver's neutral contacts in sync with these dimensions.
-HELD_SCALE = .84
-
-def held():
-    m = native(build())
-    m.positions = [mul(p,HELD_SCALE) for p in m.positions]
-    return m
-
-
 def generate(out):
-    original=native(build())
-    assert hashlib.sha256(encode(NAME, original)).hexdigest() == 'b1fbc91264a4653e681d259de08c55cf1241ad3665873b23f22d8cb72fa9c51e'
-    m=held()
-    assert original.faces == m.faces and original.normals == m.normals
-    assert original.colors == m.colors
-    assert all(mul(p,HELD_SCALE)==q for p,q in zip(original.positions,m.positions))
-    assert all(abs(a-b)<.001 for a,b in zip(mul(TARGETS['stick.R'],HELD_SCALE),(42,10.08,37.8)))
-    data=encode(NAME,m)
+    m = native(build())
+    # The stock mesh defines the physical contacts in mod/src/boxer/grip.rs.
+    assert TARGETS["stick.R"] == (50, 12, 45)
+    assert TARGETS["palm.R"] == (89, 0, 0)
+    data = encode(NAME, m)
+    assert hashlib.sha256(data).hexdigest() == 'b1fbc91264a4653e681d259de08c55cf1241ad3665873b23f22d8cb72fa9c51e'
     out.mkdir(parents=True,exist_ok=True)
     (out/(NAME+'.mesh')).write_bytes(data)
     print(NAME,len(m.positions),'verts',len(m.faces),'tris',len(data),hashlib.sha256(data).hexdigest())
