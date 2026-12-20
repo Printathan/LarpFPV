@@ -27,7 +27,7 @@ const DIGESTS: [&str; 43] = [
     "fc21a383f9d51f00f2e4e14e1d683be532828e86a7e91d6d2ae812593f3d0d30",
     "7f4faf8e95e7a207eb36c5862076ba9e432d3e97a9e6fdd3b7f1b097ff4bbed4",
     "baa2fe6f0e9e29f376e9b41ee10577658c85e5d174ba868f0c86240dd22f62a0",
-    "74d914bac54ef1aee0f9f16dcbef7365f6008be2746bfe638a3a69f90146aa7b",
+    "01e4e3d0f524409b100c2040f938d40be708b5b41a86024dc04e25405571ecbc",
     "c52b7c203ac7a44eaa77a2855a5db76f06edc66f5320cecfd80d9cb5b8896373",
     "3730b48a44b4c74494dba6b07c9c17543dce0d0d06519990b11f76399db519fb",
     "8df5368c6b1af547c00b8499de6737aed497b1bc8fc245506469566042b5ccf3",
@@ -57,7 +57,7 @@ const DIGESTS: [&str; 43] = [
     "1f11aeddc1ea60dc9fe5cbcd6da6c3c8a0fc4c78548cfbf2ac1ecc774f99e361",
     "81081fe278af384e52877fd8c2594024acc096e45af917d8dae21296d4a281f7",
     "4fb33b88dc07764877f6149dbf270305344aec08c3f035509c6210500c35ba1b",
-    "5e15e306d9db786d68d477d1411045290ee02a90c7528df911f8f728fcf86ab8",
+    "9152b2d1abf42effa481247b6fe179d57b5caf971d7f9653366437b549ff507c",
 ];
 fn verified(i: usize, data: &[u8]) -> bool {
     format!("{:x}", Sha256::digest(data)) == DIGESTS[i]
@@ -113,7 +113,7 @@ const MESHES: [(&[u8], u64); 42] = [
     ),
     (
         include_bytes!("../quad/lfpv_boxer.mesh"),
-        0x84e81f385c02d500,
+        0xb2d770580b04c700,
     ),
     (
         include_bytes!("../quad/lfpv_visor.mesh"),

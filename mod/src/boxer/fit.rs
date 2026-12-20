@@ -1,9 +1,8 @@
 //! Place the fixed-size mesh in the character's horizontal reference frame.
 use zrox_rt::math::Vec3;
 
-/// Uniform scale baked by tools/pilot/boxer.py. Always place a rigid prop.
-pub const HELD_SCALE: f32 = 0.84;
-pub const SPAN: f32 = 0.166 * HELD_SCALE;
+/// Distance between the two attachment pivots on the full-size transmitter.
+pub const SPAN: f32 = 0.166;
 
 // Use the tight entry check only before posing. The pilot origin shifts a
 // little as the arms rise. Large displacements still cancel the hold.

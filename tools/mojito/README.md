@@ -69,4 +69,4 @@ Keep all 15 `lfpv_mojito*.mesh` files in `loader/quad`. After geometry
 changes, refresh the layout IDs and resource digests in `loader/src/quad_cache.rs`,
 and the checksums and cache version in `mod/src/spin_files.rs`. The loader
 builds native resources from the player's installation under
-`%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Keep that cache private.
+`%LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v4`. Keep that cache private.

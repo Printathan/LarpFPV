@@ -1,4 +1,4 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-mojito-v5";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-boxer-v4";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
@@ -100,7 +100,7 @@ pub const FILES: [(&str, u64, u32, usize, u32); 43] = [
         0x3b90ee2cc5f74823,
         0x6ac8895e,
         948832,
-        0x805cc3ca,
+        0xd07dcbf2,
     ),
     (
         "lfpv_visor.zdr",
@@ -310,6 +310,6 @@ pub const FILES: [(&str, u64, u32, usize, u32); 43] = [
         0x8160fd9bd1e3a7ef,
         0xf9e606c4,
         851984,
-        0xeaa93f76,
+        0x2544c0c3,
     ),
 ];
