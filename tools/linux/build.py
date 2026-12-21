@@ -89,7 +89,8 @@ def host(build, stage, lib, tests):
         return
     with tempfile.TemporaryDirectory(dir=build) as temp:
         test = Path(temp) / "check"
-        for src in ("fpvhost/camera_step_test.c", "fpvhost/linux/platform_test.c"):
+        for src in ("fpvhost/camera_step_test.c", "fpvhost/linux/platform_test.c",
+                    "fpvhost/santa_voice_test.c"):
             run(*common, "-ffunction-sections", "-fdata-sections", src,
                 "-Wl,--gc-sections", "-lm", "-ldl", "-pthread", "-o", test)
             run(test, cwd=temp)
@@ -110,6 +111,7 @@ def main():
     parser.add_argument("--prepare-only", action="store_true", help="check SDK, sources and patch series")
     parser.add_argument("--test", action="store_true", help="run CPU tests including the plugin entry smoke test")
     parser.add_argument("--test-vulkan", action="store_true", help="also run Vulkan tests (requires an ICD)")
+    parser.add_argument("--era", action="store_true", help="include the two editable itsFPV ERA tuning presets")
     parser.add_argument("-j", "--jobs", type=int, default=min(6, os.cpu_count() or 1))
     args = parser.parse_args()
     if args.jobs < 1:
@@ -129,7 +131,8 @@ def main():
     tests = args.test or args.test_vulkan
     run(sys.executable, ROOT / "tools/linux/sim.py", "--sdk", SDK, "--build", simulator,
         "--stage", stage, "--source-zip", archive.resolve(), "-j", str(args.jobs),
-        *(["--test"] if tests else []), *(["--prepare-only"] if args.prepare_only else []))
+        *(["--test"] if tests else []), *(["--prepare-only"] if args.prepare_only else []),
+        *(["--era"] if args.era else []))
     if args.prepare_only:
         return
     lib = simulator / "src/libfpv"

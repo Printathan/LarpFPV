@@ -35,9 +35,25 @@ fn complete_hash(kind: Airframe) -> u64 {
 
 include!("spin.rs");
 
+use crate::gait;
+#[path = "sleigh.rs"]
+mod sleigh;
+
+/// Use the very same position and basis as the visible assembly. The host
+/// continues to supply the FOV and relative camera axes even with props off.
+pub fn sleigh_camera(camera: zrox::Camera, at: Vec3, rotation: [f32; 4], p: &crate::bridge::Props) {
+    let cg = gait::Pose { at, rows: rows(rotation) };
+    let Some((eye, fov)) = gait::eye_pose(cg, p.axes, p.tan) else { return };
+    let r = zrox_rt::math::rotation_of(eye.rows);
+    let _ = camera.set_position(eye.at);
+    let _ = camera.set_rotation(r);
+    let _ = camera.set_fov(fov);
+}
+
 pub struct Model {
     pub kind: Airframe,
     spin: Spin,
+    team: sleigh::Team,
     // Parking suppresses radio input. Preserve the last live LED position.
     leds_off: bool,
     unlit: UnlitBody,
@@ -95,7 +111,7 @@ impl Model {
         zrox::log!("larp-fpv: drone model created, kind={kind:?}, lookup={known}, slot={slot}");
         // Apply the full attitude immediately, including on a resumed flight.
         unsafe { set_rows(obj, rows) };
-        Some(Model { kind, spin: Spin::default(), leds_off: false, unlit: UnlitBody::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, guard: Default::default(), drawn: false, glass_mode: "", glass_report: 0 })
+        Some(Model { kind, spin: Spin::default(), team: sleigh::Team::default(), leds_off: false, unlit: UnlitBody::default(), obj, slot, drop_m, samples: 0, last_gap: 0.0, hidden: None, guard: Default::default(), drawn: false, glass_mode: "", glass_report: 0 })
     }
 
     // Reuse the straight-down contact. Do not follow changing terrain in flight.
@@ -135,6 +151,7 @@ impl Model {
     /// Leave the real drone parked at the live pose while the pilot watches
     /// another flight. Keep its objects so Stop can resume without streaming.
     pub fn suspend(&mut self, game: &Game<'_>) {
+        self.team.hide(game);
         if self.spin.parts[0].is_some() && !self.spin.park(game, self.kind) { self.stop_spin(); }
         self.unlit.hide(game);
         self.set_hidden(game, true);
@@ -149,6 +166,10 @@ impl Model {
         if !self.alive() { return false; }
         PARTS[RECORDED_MODEL].store(self.obj, Ordering::Relaxed);
         self.spin.replay_rate = Some(track.rate);
+        if self.kind == Airframe::Sleigh {
+            let eyes = track.mode == crate::bridge::Track::GOGGLES;
+            return self.place_sleigh(game, at, rows, track.props(), eyes, draw);
+        }
         let shown = if let Some(props) = track.props().filter(|_| self.kind != Airframe::Stock) {
             let origin = at - rows[2] * self.drop_m;
             self.leds_off = props.leds_off();
@@ -167,6 +188,11 @@ impl Model {
     }
 
     pub fn park(&mut self, game: &Game<'_>) {
+        if self.kind == Airframe::Sleigh {
+            self.team.stride = 0.;
+            self.team.bend = Vec3::ZERO;
+            return;
+        }
         if self.reflective_whoop() && self.alive() && self.spin.park(game, self.kind) {
             zrox::log!("native spin: {:?} parked frame and rotors", self.kind);
         } else {
@@ -193,6 +219,9 @@ impl Model {
         b: &crate::bridge::Bridge, outside: bool, paused: bool,
     ) -> bool {
         if !self.alive() { return false; }
+        if self.kind == Airframe::Sleigh {
+            return self.place_sleigh(game, at, rows, b.props(), !outside, true);
+        }
         // A wing spans both sides of the lens. Always hide the native objects
         // in the goggles and keep the real CG for outside and parked poses.
         let glass = self.kind != Airframe::Stock && !self.kind.wing()
@@ -211,7 +240,7 @@ impl Model {
                     Some(0.0)
                 } else {
                     fpv.and_then(|cam| cam.view().ok()).and_then(|view| {
-                        let margin = if self.kind == Airframe::Five {
+                        let margin = if self.kind.open_five() {
                             self.guard.clearance(now, b.hazards(), rows, at, b.velocity(), &p)?
                         } else { 0.0 };
                         crate::reflection::setback(&p, rows, at, view.position, b.velocity(), self.drop_m, margin)
@@ -272,9 +301,41 @@ impl Model {
         );
     }
 
+    // The game tick owns the eye camera and the whole visible assembly.
+    // Both use the same CG pose, including during recorded playback.
+    fn place_sleigh(
+        &mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3],
+        props: Option<crate::bridge::Props>, eyes: bool, draw: bool,
+    ) -> bool {
+        if let Some(p) = props.filter(|p| p.sleigh()) {
+            self.leds_off = p.leds_off();
+            let [airborne, phase] = [p.hubs[6], p.hubs[7]];
+            if airborne.is_finite() && phase.is_finite() {
+                self.team.stride = airborne.clamp(0., 1.);
+                self.team.bend = gait::bend(&p.hubs);
+                self.team.phase = phase.clamp(0., 1.);
+            }
+        }
+        if !self.place_body(game, at, rows, !draw) { return false; }
+        if draw {
+            self.team.place(game, at - rows[2] * self.drop_m, rows,
+                self.spin.replay_rate.is_some(), eyes);
+        } else {
+            self.team.hide(game);
+        }
+        true
+    }
+
     /// Moves and turns it to the pose, optionally hidden. False once the game
     /// removed it.
     pub fn place(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], hide: bool) -> bool {
+        if self.kind == Airframe::Sleigh {
+            return self.place_sleigh(game, at, rows, None, false, !hide);
+        }
+        self.place_body(game, at, rows, hide)
+    }
+
+    fn place_body(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], hide: bool) -> bool {
         if !self.alive() {
             return false;
         }

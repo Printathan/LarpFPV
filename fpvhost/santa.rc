@@ -1,0 +1,7 @@
+// Original 24 kHz mono calls. These stay inside fpvhost.dll.
+201 RCDATA "santa/laugh.wav"
+202 RCDATA "santa/dasher.wav"
+203 RCDATA "santa/presents.wav"
+204 RCDATA "santa/stars.wav"
+// 48 kHz harness strokes, se2001 (CC0). See tools/santa/README.md.
+205 RCDATA "santa/bells.wav"

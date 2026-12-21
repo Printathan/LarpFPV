@@ -29,6 +29,7 @@ static int homeDistance(void) {
 #include "modes_test.inc"
 #include "contact_test.inc"
 #include "mojito_session.inc"
+#include "santa_session.inc"
 // Load a partial, deliberately out-of-range layout without touching a user profile.
 static const char osdProfile[] =
     "{\"chupito\":{\"osd\":{\"mode\":{\"column\":20,\"row\":99},"
@@ -208,14 +209,18 @@ int main(int argc,char **argv) {
     int elevons=argc>2 && !strcmp(argv[2],"elevons");
     int contact=argc>2 && !strcmp(argv[2],"contact");
     int gt=argc>2 && !strcmp(argv[2],"mojito");
-    if(modes || osd || elevons || gt) {
+    int quiet=argc>2 && !strcmp(argv[2],"santa-off");
+    int santa=quiet || (argc>2 && !strcmp(argv[2],"santa"));
+    if(modes || osd || elevons || gt || santa) {
 #ifdef _WIN32
         CHECK(CreateDirectoryA(data,NULL));
 #endif
         char path[200];
         snprintf(path,sizeof path,"%s/settings.json",data);
         FILE *json=fopen(path,"wb");CHECK(json);
-        fputs(osd ? osdProfile : "{\"chupito\":{\"manualAux\":1,\"loiterAux\":2,\"returnAux\":3,\"ledAux\":4}}",json);
+        fputs(osd ? osdProfile : quiet ?
+            "{\"hearFrom\":\"off\",\"chupito\":{\"manualAux\":1,\"loiterAux\":2,\"returnAux\":3,\"ledAux\":4}}" :
+            "{\"chupito\":{\"manualAux\":1,\"loiterAux\":2,\"returnAux\":3,\"ledAux\":4}}",json);
         fclose(json);
     }
     fpv_global_config cfg;
@@ -233,14 +238,16 @@ int main(int argc,char **argv) {
     CHECK(fpv_global_init(&cfg)==FPV_OK);
     fpv_sim_set_options(FPV_SIM_NO_DAMAGE|FPV_SIM_NO_BATTERY_DRAIN);
     uint32_t count=fpv_preset_count();
-    unsigned chupito=0, mojito=0;
+    unsigned chupito=0, mojito=0, sleigh=0;
     for(uint32_t i=0;i<count;i++) {
         const char *name=fpv_preset_name(i);
         CHECK(name);
         chupito+=!strcmp(name,"TBS Chupito (INAV)");
         mojito+=!strcmp(name,"TBS Mojito GT (INAV)");
+        sleigh+=!strcmp(name,"Santa's Sleigh");
     }
-    printf("presets %u Chupito %u Mojito GT %u\n",count,chupito,mojito);
+    printf("presets %u Chupito %u Mojito GT %u Santa %u\n",count,chupito,mojito,sleigh);
+    CHECK(sleigh==mojito);
     if(argc>2 && (!strncmp(argv[2],"only-",5) || !strcmp(argv[2],"missing"))) {
         CHECK(count>2 && chupito==!strcmp(argv[2],"only-chupito") && mojito==!strcmp(argv[2],"only-mojito"));
         fpv_global_terminate();
@@ -263,7 +270,24 @@ int main(int argc,char **argv) {
     CHECK(fpv_drone_create(&desc,&g_drone)==FPV_OK);
     sticks[2]=-1; for (int i=4;i<FPV_CHANNEL_COUNT;i++)sticks[i]=-1;
     sample.struct_size=sizeof sample;
+    if(argc>2 && !strcmp(argv[2],"era")) {
+        const char *presets[] = {"itsfpv-era-5","itsfpv-era-5-osmo","freestyler-5"};
+        for (int i=0;i<3;++i) {
+            CHECK(fpv_drone_set_preset(g_drone,presets[i])==FPV_OK);
+            RUN(200);
+            CHECK(g_bridge.prop_count==4 && !(sample.flags&FPV_DRONE_CHUPITO));
+            CHECK(!!(sample.flags&FPV_DRONE_ERA)==(i!=2));
+            CHECK(!!(sample.flags&FPV_DRONE_ERA_NANO)==(i==1));
+            CHECK(!!(g_bridge.prop_broken&(1u<<27))==(i!=2));
+            CHECK(!!(g_bridge.prop_broken&(1u<<26))==(i==1));
+        }
+        CHECK(fpv_drone_delete(g_drone)==FPV_OK);
+        fpv_global_terminate();
+        puts("PASS: ERA, ERA Nano and Freestyler preset selection and model flags.");
+        return 0;
+    }
     if(gt) return mojitoSession();
+    if(santa) return santaSession(quiet);
     if(glide) return glideTest();
     if(contact) return contactTest();
     if(elevons) return elevonTest();

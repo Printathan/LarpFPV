@@ -42,7 +42,7 @@ def unpack(archive, dst):
 
 def patches():
     for prefix, count, subdir in (
-        ("libfpv", 21, ""), ("sdl", 1, "third_party/SDL"),
+        ("libfpv", 23, ""), ("sdl", 1, "third_party/SDL"),
         ("betaflight", 1, "third_party/betaflight"),
         ("linux-betaflight", 1, "third_party/betaflight"), ("linux-libfpv", 3, ""),
     ):
@@ -55,13 +55,22 @@ def patches():
             yield subdir, path
 
 
-def prepare(build, archive):
+def prepare(build, archive, era=False):
     src = build / "src"
     digest = hashlib.sha256(SHA256.encode())
     series = list(patches())
     for _, path in series:
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
+    # Use libfpv's existing preset installer in experimental builds. No
+    # developer profile, external installer or edits to a live data dir.
+    tuning = {}
+    if era:
+        for name in ("motor/itsfpv-t-hobby-2306-5-1750kv.json",
+                     "quad/itsfpv-era-5.json", "quad/itsfpv-era-5-osmo.json"):
+            tuning[name] = (ROOT / "tools/era/presets" / name).read_bytes()
+            digest.update(name.encode())
+            digest.update(tuning[name])
     stamp = ".sim-source"
     if (src / stamp).is_file() and (src / stamp).read_text() == digest.hexdigest():
         return src
@@ -84,6 +93,9 @@ def prepare(build, archive):
             run("git", "config", "core.autocrlf", "false", cwd=lib / subdir)
         for subdir, path in series:
             run("git", "apply", "--whitespace=nowarn", path, cwd=lib / subdir)
+        for name, data in tuning.items():
+            with (lib / "assets/presets" / name).open("xb") as f:
+                f.write(data)
         for part in ("SimITL", "betaflight"):
             run("git", "add", "-A", cwd=lib / "third_party" / part)
         (dst / stamp).write_text(digest.hexdigest())
@@ -152,7 +164,7 @@ def build_wings(src, build, stage, jobs):
         shutil.copy2(WING / "dynamics" / (model + ".xml"), stage / "wing")
 
 
-def test_wings(src, build, stage, sdk):
+def test_wings(src, build, stage, sdk, era=False):
     # A writable registry after .text would make the ELF code segment writable.
     for library in [stage / "libfpv.so", *(stage / "wing" / (name + ".so") for name in MODELS)]:
         segments = subprocess.check_output(["readelf", "-lW", library],
@@ -179,7 +191,7 @@ def test_wings(src, build, stage, sdk):
         test = work / "session_test"
         run("gcc", "-std=gnu11", "-O2", "-I", sdk / "crates/pengvin-mod/include",
             "-I", lib / "include", WING / "session_test.c", "-L", stage, "-lfpv",
-            "-pthread", "-lm", "-ldl", "-Wl,-rpath,$ORIGIN", "-o", test)
+            "-pthread", "-lm", "-ldl", "-Wl,-rpath,$ORIGIN", "-o", test, cwd=ROOT)
         shutil.copy2(stage / "libfpv.so", work)
         profiles = work / "profiles"
         profiles.mkdir()
@@ -200,10 +212,12 @@ def test_wings(src, build, stage, sdk):
         for model in MODELS:
             for ext in (".so", ".xml"):
                 shutil.copy2(stage / "wing" / (model + ext), folder)
+        if era:
+            run(test, "1000", "era", cwd=profiles)
         for hz in ("500", "1000", "8000"):
-            for case in ("switch", "elevons", "contact", "mojito"):
+            for case in ("switch", "elevons", "contact", "mojito", "santa"):
                 run(test, hz, case, cwd=profiles)
-        for case in ("glide", "modes", "osd"):
+        for case in ("glide", "modes", "osd", "santa-off"):
             run(test, "1000", case, cwd=profiles)
 
 
@@ -214,6 +228,7 @@ def main():
     parser.add_argument("--stage", type=Path, help="scratch mods/LarpFPV destination")
     parser.add_argument("--sdk", type=Path, help="PengVIn source root, required for --test")
     parser.add_argument("--test", action="store_true")
+    parser.add_argument("--era", action="store_true", help="include the two editable ERA tuning presets")
     parser.add_argument("--prepare-only", action="store_true", help="only unpack and patch the sources")
     parser.add_argument("-j", "--jobs", type=int, default=min(6, os.cpu_count() or 1))
     args = parser.parse_args()
@@ -227,7 +242,7 @@ def main():
     build = args.build.resolve()
     stage = (args.stage or build / "mods/LarpFPV").resolve()
     build.mkdir(parents=True, exist_ok=True)
-    src = prepare(build, args.source_zip)
+    src = prepare(build, args.source_zip, args.era)
     print(f"Simulator sources prepared in {src}", flush=True)
     if args.prepare_only:
         return
@@ -235,7 +250,7 @@ def main():
     build_simulator(src, build, stage, str(args.jobs), args.test)
     build_wings(src, build, stage, str(args.jobs))
     if args.test:
-        test_wings(src, build, stage, args.sdk.resolve())
+        test_wings(src, build, stage, args.sdk.resolve(), args.era)
     print(f"Built libfpv.so and wing/ in {stage}")
 
 

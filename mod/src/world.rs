@@ -82,7 +82,12 @@ fn probe(
     let down_ray = fan;
     let mut planes = Vec::with_capacity(MAX_PLANES);
     // Free stretches include their origins: a clear tip track isn't a clear centre ray.
-    let mut free = Vec::with_capacity(rays.len() + if sweep.is_some_and(|(p, _)| p.mojito()) { 22 } else { 14 });
+    let extra = match sweep {
+        Some((p, _)) if p.sleigh() => 32,
+        Some((p, _)) if p.mojito() => 22,
+        _ => 14,
+    };
+    let mut free = Vec::with_capacity(rays.len() + extra);
     let mut down_plane = None;
     let mut down_gap = None;
     let mut spins: Vec<(u32, [f32; 4], [f32; 3])> = Vec::new();
@@ -142,12 +147,33 @@ fn probe(
         }
     }
 
+    // When almost level near the ground, sample the floor under both
+    // runners too. A single launch disc cannot span a full-size sleigh.
+    if let Some((_, [right, forward, up])) = sweep.filter(|(p, rows)|
+        p.sleigh() && rows[2].z > 0.65 && (speed < 2.0 || down_gap.is_some_and(|d| d < 2.0)))
+    {
+        for side in [-0.62_f32, 0.62] {
+            for end in [-1.25_f32, 1.] {
+                let from = at + right * side + forward * end - up * 0.42;
+                let down = Vec3::new(0., 0., -1.);
+                if let Ok(Some(hit)) = trace(game, from, down, 0.95, ignore, own) {
+                    if planes.len() < MAX_PLANES {
+                        let mut p = plane_of(&hit, down, at, now, &mut spins);
+                        p.radius = 0.22;
+                        planes.push(p);
+                    }
+                }
+            }
+        }
+    }
+
     // Look for a jamb even when every centre probe sees daylight. Don't use
     // these offset hits for centre-based triggers or take-off calibration.
     if let Some((props, rows)) = sweep.filter(|_| speed > 0.1 && speed.is_finite()) {
         let v = unit(velocity);
         // Include the full leading extent when the wing slides sideways.
-        let (extent, limit) = if props.mojito() { (0.70, 7.0) }
+        let (extent, limit) = if props.sleigh() { (0.45, 8.0) }
+            else if props.mojito() { (0.70, 7.0) }
             else if props.wing() { (0.45, 4.0) } else { (0.25, 4.0) };
         let range = (extent + speed * 0.085).min(limit);
         tip_tracks(props, rows, v, |offset| {
@@ -160,7 +186,7 @@ fn probe(
             free.push((from, v, from.distance(hit.position)));
             let mut p = plane_of(&hit, v, at, now, &mut spins);
             // Parallel rays sample a narrow strip independent of distance.
-            p.radius = 0.06;
+            p.radius = if props.sleigh() { 0.24 } else { 0.06 };
             if planes.len() < MAX_PLANES {
                 planes.push(p);
             } else {
@@ -191,6 +217,30 @@ fn probe(
 /// Keep in step with the host-ray queries in libfpv's refreshRaycastProxies.
 fn tip_tracks(p: &Props, [right, forward, up]: [Vec3; 3], v: Vec3, mut visit: impl FnMut(Vec3)) {
     if ![right, forward, up].iter().all(|a| (0.98..=1.02).contains(&a.length())) { return; }
+    if p.sleigh() {
+        // The lead pair is 12 m ahead of the CG. Start at each actual
+        // contact station to catch narrow gaps even at walking speed.
+        use crate::gait;
+        let coach = gait::Pose { at: -up * 0.90, rows: [right, forward, up] };
+        let nodes = gait::stations(coach, gait::bend(&p.hubs));
+        for sign in [-1.0_f32, 1.0] {
+            for (row, node) in nodes.iter().enumerate() {
+                let [r, f, u] = node.rows;
+                let mut hit = |x: f32, y: f32, z: f32| {
+                    visit(node.at + r * (sign * x) + f * (y - 0.28) + u * (z + 0.058));
+                };
+                hit(0.80, 1.09, 0.29);
+                hit(0.91, 0.05, -0.06);
+                hit(0.80, 0.355, -0.72);
+                if row == gait::ROWS - 1 { hit(0.80, 0.75, 0.80); }
+            }
+            let mut station = |x: f32, y: f32, z: f32| visit(right * (sign * x) + forward * y + up * z);
+            station(0.62, 1., -0.79);
+            station(0.62, -1.25, -0.79);
+            station(0.64, -1., 0.23);
+        }
+        return;
+    }
     let mut tracks = [Vec3::ZERO; 22];
     let mut n = 0;
     let mut add = |edge: Vec3| {
@@ -273,8 +323,10 @@ fn tip_tracks(p: &Props, [right, forward, up]: [Vec3; 3], v: Vec3, mut visit: im
     // This is clearance around the physical centre, never the lens setback.
     add(up * 0.0468);
     add(up * -0.0468);
-    // The external mesh is a 225 mm X even on the narrower racer.
-    let arm = |a: f32| a.abs().max(0.079549514).copysign(a);
+    // The ERA uses its preset's compressed X. Other racers still share
+    // the true-X model. Match libfpv contactHub for each layout.
+    let era = Airframe::candidate(p).era();
+    let arm = |a: f32| if era { a } else { a.abs().max(0.079549514).copysign(a) };
     for i in 0..4 {
         let [x, y, z] = p.motor_offset(i);
         if !(0.001..0.2).contains(&x.abs()) || !(0.001..0.2).contains(&y.abs()) || !(-0.1..0.1).contains(&z) {

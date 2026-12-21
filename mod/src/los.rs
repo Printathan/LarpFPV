@@ -77,6 +77,8 @@ fn inspection_pose(drone: Vec3, nose: Vec3, kind: Airframe) -> Option<(Vec3, Vec
     let (scale, height, lower) = match kind {
         Airframe::Air65 => (0.24, 0.095, 0.050),
         Airframe::Meteor75 => (0.32, 0.125, 0.060),
+        // Clear the cargo and look along the team in the inspection view.
+        Airframe::Sleigh => (7.0, 3.1, 0.0),
         _ => (1.0, 0.18, 0.0),
     };
     let eye = drone - forward * (0.74 * scale) + right * (0.55 * scale) + Vec3::UP * height;
@@ -101,7 +103,8 @@ pub fn enter(game: &Game<'_>, f: &mut Flight, view: View) -> Result<()> {
     }
     let b = bridge::get()?;
     let mut chase = crate::chase::Chase::default();
-    chase.frame_wing(f.kind == Airframe::MojitoGT);
+    if f.kind == Airframe::Sleigh { chase.frame_sleigh(); }
+    else { chase.frame_wing(f.kind == Airframe::MojitoGT); }
     let (at, dir) = match view {
         // The first follow call checks clearance after the wing moves this tick.
         View::Chase => chase.pose(b.position(), super::model::rows(b.rotation()), &[], game.now_ms())
@@ -142,7 +145,8 @@ pub fn follow(
     let (at, dir) = match tracking.view {
         View::Inspection => inspection(game, drone, rotation, kind)?,
         View::Chase if kind.wing() => {
-            tracking.chase.frame_wing(kind == Airframe::MojitoGT);
+            if kind == Airframe::Sleigh { tracking.chase.frame_sleigh(); }
+            else { tracking.chase.frame_wing(kind == Airframe::MojitoGT); }
             tracking.chase.pose(drone, super::model::rows(rotation), surfaces, now)
                 .ok_or(Error::Refused("no room for chase camera"))?
         }

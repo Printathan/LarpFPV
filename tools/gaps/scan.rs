@@ -103,6 +103,7 @@ mod model {
     include!("rows.inc");
 }
 mod airframe;
+mod gait;
 #[path = "world.rs"]
 mod world;
 #[no_mangle]

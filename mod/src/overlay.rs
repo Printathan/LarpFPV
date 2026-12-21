@@ -313,7 +313,7 @@ fn same_geometry(sent: Option<&PropGeometry>, next: Option<&PropGeometry>) -> bo
 /// right, forward and up axes, centre, hubs and an optional native guard section.
 fn props_text(geometry: &PropGeometry) -> String {
     let p = &geometry.p;
-    let mut t = format!("{:.5},{:.4},{},{},{}", p.tan, p.radius, p.blades, p.ducted as i32, p.broken);
+    let mut t = format!("{:.5},{:.4},{},{},{}", p.tan, p.radius, p.blades, p.ducted as i32, p.broken & 0xf);
     for v in p.axes {
         let _ = write!(t, ",{v:.4}");
     }

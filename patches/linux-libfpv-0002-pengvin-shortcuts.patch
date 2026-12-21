@@ -28,9 +28,9 @@
          ImGui::TextWrapped("INAV 9.0.1 Acro and Manual with in-game Loiter and Return Home. Use your existing radio mapping, without an elevon mix on the transmitter.");
 -        ImGui::TextWrapped("Spawn with F2, arm at idle and advance through 30%% throttle. Hold F2 to reset. Use F1 for the external view, hold it for tracked LOS or press Ctrl+F1 for chase.");
 +        ImGui::TextWrapped("Spawn with Ctrl+2, arm at idle and advance through 30%% throttle. Hold Ctrl+2 to reset. Use Ctrl+1 for the external view, hold it for tracked LOS or press Ctrl+F1 for chase.");
-         ImGui::TextDisabled("Experimental flight model. Voltage and RPM are estimates.");
-         return;
-     }
+         if (p.isSleigh())
+             ImGui::TextWrapped("Allow 14 m of clear space for the sleigh and team. The Mojito GT flight model uses gentler default rates here.");
+         else ImGui::TextDisabled("Experimental flight model. Voltage and RPM are estimates.");
 @@ -2017,7 +2023,7 @@
      Settings &st = L.settings;
      const bool noPlayback = (L.config.flags & FPV_INIT_NO_PLAYBACK) != 0;

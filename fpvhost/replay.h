@@ -42,7 +42,8 @@ static int present_recording(const fpv_frame *f) {
     r.altitude = f->altitude;
     if (f->prop_radius > 0) project_props(f, &f->camera, &r.props);
     publish_track(&r);
-    write_camera(&f->camera);
+    // Recorded sleigh FPV uses the same game-tick camera as live flight.
+    if (free_camera || !(f->flags & FPV_DRONE_SANTA_SLEIGH)) write_camera(&f->camera);
     publish_osd(f);
     int gpu = analog_publish && send_analog(free_camera ? NULL : f);
     publish_signal(f, gpu);

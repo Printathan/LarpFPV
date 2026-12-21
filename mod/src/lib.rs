@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod airframe;
+mod gait;
 mod boxer;
 mod bridge;
 mod camera_guard;
@@ -720,6 +721,12 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     }
     f.recorded.update(game, b.drone_model() != 0 && b.idle(), paused);
     if track.watching() {
+        if track.mode == bridge::Track::GOGGLES {
+            if let Some(p) = track.props().filter(|p| p.sleigh()) {
+                let [x, y, z] = track.at;
+                model::sleigh_camera(f.camera, Vec3::new(x, y, z), track.rotation, &p);
+            }
+        }
         if let Some(m) = &mut f.model { m.suspend(game); }
         // Only the viewing camera streams this part of the map. No world
         // publication, ground recovery, contact calibration or live steering.
@@ -739,11 +746,18 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     }
     // F4 returns to libfpv's original launch point. Hold before any model work or probes.
     let at = [drone.x, drone.y, drone.z];
+    let geometry = b.props();
+    // The sleigh rests 90 cm above its runners. Check the reset and retained
+    // floor at runner height without widening tolerances for other aircraft.
+    let mut contact = at;
+    if geometry.as_ref().is_some_and(bridge::Props::sleigh) {
+        contact[2] -= Airframe::Sleigh.drop_m();
+    }
     let mut jumped = false;
     if idle {
         if let Some((was, when)) = f.seen.replace((drone, now)) {
             let distance = was.distance(drone);
-            jumped = takeoff::returned_home(distance, now.saturating_sub(when), at, [f.home.x, f.home.y, f.home.z]);
+            jumped = takeoff::returned_home(distance, now.saturating_sub(when), contact, [f.home.x, f.home.y, f.home.z]);
             if jumped {
                 b.set_game_running(false);
                 f.settle = Settle::respawn(now);
@@ -754,7 +768,6 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
         }
     }
     // Defer selection until the host publishes this flight's geometry.
-    let geometry = b.props();
     if b.idle() && b.state()==bridge::STATE_FLYING && !paused {
         if let Some(p)=geometry {
             let candidate = Airframe::candidate(&p);
@@ -804,6 +817,11 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
         }
     }
     let rotation = b.rotation();
+    if !f.outside && idle {
+        if let Some(p) = geometry.as_ref().filter(|p| p.sleigh()) {
+            model::sleigh_camera(f.camera, drone, rotation, p);
+        }
+    }
     let chase = f.los.is_some_and(|cam| cam.view == los::View::Chase);
     let tracking_direction = if !paused && !chase {
         follow_view(game, f, drone, rotation, now, &[])
@@ -868,7 +886,7 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     if chase && !paused {
         follow_view(game, f, drone, rotation, now, &planes);
     }
-    if takeoff::support(&mut f.launch_floor, at, &mut planes) && f.probes == 0 {
+    if takeoff::support(&mut f.launch_floor, contact, &mut planes) && f.probes == 0 {
         zrox::log!("larp-fpv: retaining measured take-off surface during streaming");
     }
     // The camera visible to the script is from the preceding draw. Traffic advances

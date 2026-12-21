@@ -1,4 +1,4 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-boxer-v4";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-sleigh-era-v2";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
@@ -10,7 +10,9 @@ pub const CHUPITO_INDEX: usize = VISOR_INDEX + 1;
 pub const MOJITO_INDEX: usize = CHUPITO_INDEX + 9;
 // Unlit frame and complete fallback for each wing, after the animated groups.
 pub const UNLIT_INDEX: usize = MOJITO_INDEX + 15;
-pub const FILES: [(&str, u64, u32, usize, u32); 43] = [
+pub const SANTA_INDEX: usize = UNLIT_INDEX + 4;
+pub const ERA_INDEX: usize = SANTA_INDEX + 15;
+pub const FILES: [(&str, u64, u32, usize, u32); 64] = [
     (
         "lfpv5_frame.zdr",
         0x588dc89e607718f0,
@@ -306,10 +308,157 @@ pub const FILES: [(&str, u64, u32, usize, u32); 43] = [
         0xf2d1ddad,
     ),
     (
+        "lfpv_santa_suit.zdr",
+        0xe7eedb2b9115a51f,
+        0xb4f128ce,
+        621152,
+        0x198a8092,
+    ),
+    (
+        "lfpv_santa_head.zdr",
+        0x4c527304460d6c5f,
+        0xfd1b5d35,
+        490080,
+        0x2bc32e89,
+    ),
+    (
+        "lfpv_santa_lines.zdr",
+        0x6d24c08f51c8e61a,
+        0xa046592c,
+        96864,
+        0x82a27902,
+    ),
+    (
+        "lfpv_deer.zdr",
+        0x6b3882d4c78f9a24,
+        0x11184fe0,
+        883296,
+        0x75e74aaa,
+    ),
+    (
+        "lfpv_deer_fore_a_upper.zdr",
+        0x40c28355e32029e5,
+        0xaafcbf6b,
+        96864,
+        0xa14caa1a,
+    ),
+    (
+        "lfpv_deer_fore_a_lower.zdr",
+        0x4130989bc18e1da6,
+        0x7c4d327b,
+        96864,
+        0x5c15d943,
+    ),
+    (
+        "lfpv_deer_fore_b_upper.zdr",
+        0xf7f7bcad8c0ef2d9,
+        0x15bc589d,
+        96864,
+        0x4924f86a,
+    ),
+    (
+        "lfpv_deer_fore_b_lower.zdr",
+        0xc6687eef61a488a2,
+        0x84dda7d9,
+        96864,
+        0xb5fb3317,
+    ),
+    (
+        "lfpv_deer_hind_a_upper.zdr",
+        0x44c2e8b989202397,
+        0x7c10f366,
+        96864,
+        0x1bc90657,
+    ),
+    (
+        "lfpv_deer_hind_a_lower.zdr",
+        0x9b0ae261097247b0,
+        0x5914f126,
+        96864,
+        0xc0e40206,
+    ),
+    (
+        "lfpv_deer_hind_b_upper.zdr",
+        0x9bc9fef82b1cb782,
+        0xa39fd070,
+        96864,
+        0x1bdcc1b3,
+    ),
+    (
+        "lfpv_deer_hind_b_lower.zdr",
+        0xb87c8167cd8f4e7e,
+        0x8bb1ec3e,
+        96864,
+        0x4082ff59,
+    ),
+    (
+        "lfpv_santa_trace.zdr",
+        0xb3a987adb077ab0f,
+        0x1a81c548,
+        96864,
+        0xdf67d9ae,
+    ),
+    (
+        "lfpv_sleigh_off.zdr",
+        0xcb5bbcc993f94d9f,
+        0xcfa92c30,
+        1210976,
+        0x00fb19fa,
+    ),
+    (
+        "lfpv_sleigh.zdr",
+        0x006677085294b8ec,
+        0x34071ab4,
+        1381760,
+        0x17d980ff,
+    ),
+    (
+        "lfpv_era_frame.zdr",
+        0x236b8933f0132509,
+        0x33bdcdd4,
+        1210976,
+        0xe54278db,
+    ),
+    (
+        "lfpv_era_a.zdr",
+        0x5ca42eb9d4b892b1,
+        0xf412fd19,
+        96864,
+        0xcc510307,
+    ),
+    (
+        "lfpv_era_b.zdr",
+        0xe19daf33264db99e,
+        0xd8f0c6d5,
+        96864,
+        0x38373c65,
+    ),
+    (
+        "lfpv_era_static.zdr",
+        0xe960d6971e5159b5,
+        0xbd377993,
+        1342048,
+        0x232e7ac0,
+    ),
+    (
+        "lfpv_era_nano.zdr",
+        0xc386faa5c13b9284,
+        0xa3a9faf0,
+        1407584,
+        0x8540bc5f,
+    ),
+    (
+        "lfpv_era_n_static.zdr",
+        0x195966f3e6e7eb86,
+        0x7f3a2a7d,
+        1538656,
+        0x8f2407f0,
+    ),
+    (
         "lfpv_quads.ztyp",
         0x8160fd9bd1e3a7ef,
         0xf9e606c4,
         851984,
-        0x2544c0c3,
+        0x5e316cab,
     ),
 ];

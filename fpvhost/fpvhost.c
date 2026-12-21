@@ -34,6 +34,7 @@
 
 #include "libfpv.h"
 #include "analog.h"
+#include "santa_voice.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 16u
@@ -771,6 +772,7 @@ static void write_camera(const fpv_camera *c) {
  * buffers (about 80 ms queued, so a busy moment in the game doesn't starve the device).
  * Silence when no drone flies. */
 enum { AUDIO_RATE = 48000, AUDIO_FRAMES = 480, AUDIO_BUFFERS = 8 };
+static volatile LONG g_sleigh_audio;
 #define MOTOR_HEADROOM 0.4f
 
 /* "Sound tone: Soft" (the default): a gentle high shelf that turns down the motors' whine and
@@ -815,6 +817,8 @@ static void shape(float *s, int frames, Shaper *st, int soft) {
 #ifdef _WIN32
 static DWORD WINAPI audio_thread(void *arg) {
     (void)arg;
+    int sounds = santa_voice_load();
+    if (sounds != SANTA_CLIPS) logf_("sleigh: loaded %d of %d sounds", sounds, SANTA_CLIPS);
     if (fpv_audio_configure(AUDIO_RATE, 2) != FPV_OK) {
         logf_("audio: libfpv refused 48 kHz stereo: %s", fpv_last_error());
         return 0;
@@ -860,7 +864,12 @@ static DWORD WINAPI audio_thread(void *arg) {
             if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
             if (g_drone && !g_parked) {
                 fpv_audio_read(samples[i], AUDIO_FRAMES);
-                shape(samples[i], AUDIO_FRAMES, &shaper, g_soft_tone);
+                if (santa_read(&g_sleigh_audio)) {
+                    // Keep draining the synth through a preset change, but
+                    // exclude even a fading motor or skid from the sleigh.
+                    memset(samples[i], 0, sizeof samples[i]);
+                    santa_voice_mix(samples[i], AUDIO_FRAMES);
+                } else shape(samples[i], AUDIO_FRAMES, &shaper, g_soft_tone);
             } else memset(samples[i], 0, sizeof samples[i]);
             hdr[i].dwFlags &= ~WHDR_DONE;
             waveOutWrite(out, &hdr[i], sizeof hdr[i]);
@@ -981,7 +990,7 @@ static char g_active_preset[128];
 static int g_active_preset_known;
 
 static int is_wing_preset(const char *preset) {
-    return !strcmp(preset, "tbs-chupito") || !strcmp(preset, "tbs-mojito-gt");
+    return !strcmp(preset, "tbs-chupito") || !strcmp(preset, "tbs-mojito-gt") || !strcmp(preset, "santa-sleigh");
 }
 
 static int on_wing(void) {
@@ -2206,7 +2215,7 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
     out->prop_radius = f->prop_radius;
     out->prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
     out->prop_ducted = f->prop_ducted;
-    /* Bridge v16. Bit 31 marks a wing, bit 30 selects the GT, bit 29 turns off the fin LEDs.
+    /* Bridge v16. Bit 31 marks a wing, bit 30 selects the GT, bit 29 turns off LEDs, bit 28 selects Santa.
      * Use the sampled frame for both live flight and historical replays. */
     if (f->flags & FPV_DRONE_CHUPITO) {
         memset(out->prop_hubs + 4, 0, 12 * sizeof(float));
@@ -2217,6 +2226,29 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
         broken |= 0x80000000u;
         if (f->flags & FPV_DRONE_MOJITO_GT) broken |= 0x40000000u;
         if (f->flags & FPV_DRONE_WING_LEDS_OFF) broken |= 0x20000000u;
+        if (f->flags & FPV_DRONE_SANTA_SLEIGH) {
+            broken |= 0x10000000u;
+            // The team has no rotating propeller. Use the sample clock so
+            // all eight reindeer remain in step on pause, seek and replay.
+            out->prop_hubs[6] = (f->flags & FPV_DRONE_WING_AIRBORNE) ? 1.f : 0.f;
+            double steps = f->sim_time * 1.8;
+            out->prop_hubs[7] = (float)(steps - floor(steps));
+            // Lead the coach by approximately one team length of travel.
+            // World angular velocity is available on replay and seeks too.
+            // Keep the same smooth limit as SleighPath in drone_shape.h.
+            if (out->prop_hubs[6]) {
+                const float t = 10.11f / fmaxf(16.85f, f->speed_kmh / 3.6f);
+                const float *w = f->angular_velocity;
+                const float k = t / sqrtf(1.f + t*t*dot3(w, w)/(.62f*.62f));
+                for (int j=0; j<3; ++j) out->prop_hubs[8+j] = k * dot3(w, axis[j]);
+            }
+        }
+    }
+    // Use spare high bits for the two compressed-X models. Keeping the
+    // selection on the frame also handles replay over another live craft.
+    if (!(f->flags & FPV_DRONE_CHUPITO) && (f->flags & FPV_DRONE_ERA)) {
+        broken |= 1u << 27;
+        if (f->flags & FPV_DRONE_ERA_NANO) broken |= 1u << 26;
     }
     out->prop_broken = broken;
 }
@@ -2976,6 +3008,11 @@ static void *host_thread(void *arg) {
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
             int have_frame = fpv_drone_tick(g_drone, dt, &frame) == FPV_OK;
+            int sleigh = have_frame && (frame.flags & FPV_DRONE_SANTA_SLEIGH);
+            int audible = sleigh && !g_parked && !(frame.flags & (FPV_DRONE_SANTA_MUTED | FPV_DRONE_PAUSED)) &&
+                           (!(frame.flags & FPV_DRONE_REPLAY) || frame.recorded_speed > 0.f);
+            santa_voice_update(audible, !!(frame.flags & FPV_DRONE_WING_AIRBORNE), dt);
+            InterlockedExchange(&g_sleigh_audio, sleigh);
             if (have_frame && watching && !(frame.flags & FPV_DRONE_REPLAY)) {
                 /* Stop can jump back to a live spot streamed out by playback.
                  * Hold until the script has submitted fresh live probes. */
@@ -3007,9 +3044,14 @@ static void *host_thread(void *arg) {
                 /* Only the displayed lens moves. The rigid prop projection, OSD,
                  * radio, collision and vehicle probes keep the live pose. */
                 fpv_camera display = on_frame;
-                adjust_display_lens(&display, &frame, tick_us);
-                clear_camera(display.position);
-                write_camera(&display);
+                // The sleigh's eye camera is placed by the game thread with
+                // the harness. Advancing it here between visual updates would
+                // move the lens through the reins at flight speed.
+                if (!sleigh) {
+                    adjust_display_lens(&display, &frame, tick_us);
+                    clear_camera(display.position);
+                    write_camera(&display);
+                }
                 publish_osd(&frame);
                 int gpu_signal = analog_publish && send_analog(&frame);
                 publish_signal(&frame, gpu_signal);
@@ -3047,6 +3089,9 @@ static void *host_thread(void *arg) {
                           frame.arming_disable_text);
                 }
             }
+        } else {
+            santa_voice_update(0, 0, dt);
+            InterlockedExchange(&g_sleigh_audio, 0);
         }
 
         if (analog_publish && !g_drone) send_analog(NULL);

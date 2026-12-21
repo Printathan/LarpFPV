@@ -1,6 +1,6 @@
 # LarpFPV
 
-Fly an FPV quad, a TBS Chupito or a TBS Mojito GT through the city with your radio or a gamepad.
+Fly an FPV quad, a TBS Chupito, a TBS Mojito GT or Santa’s Sleigh through the city with your radio or a gamepad.
 
 LarpFPV runs in the `mods` folder on [Vodka](https://github.com/skuza-oss/vodka) and
 [Larp](https://github.com/larpcity/larp). Choose your aircraft in **F4 → Fly → Aircraft**.
@@ -9,7 +9,13 @@ Both wings use the INAV fixed-wing controller and JSBSim. All aircraft share you
 input setup, analog and digital video, and local flight recordings.
 
 For the experimental Linux build, see [LarpFPV on PengVIn](linux/README.md) for installation,
-testing and known differences from the Windows release.
+testing and the **Ctrl+1** through **Ctrl+4** shortcuts. The function keys below describe Windows.
+
+## Santa’s Sleigh
+
+Choose **Santa's Sleigh** under **F4 → Fly → Aircraft** while disarmed. Leave at least 15 m of open ground ahead of the pilot for the sleigh and eight reindeer. Use the Mojito GT launch steps below. The sleigh has its own gentler rates and a separate **Santa's view (deg)** setting that starts at −9°.
+
+In FPV you look over Santa’s gloves and reins. Use yaw in Acro or Manual to steer left and right without banking. Press **Ctrl+F1** to watch the lead pair pull the team into each turn. The wing LED switch controls the Christmas lights. Bells jingle while airborne and soften when Santa speaks. Set **Motor sound volume** to zero or **Hear the drone from** to **Nowhere** to silence both.
 
 ## What's new in v0.15.0
 
@@ -47,7 +53,7 @@ When upgrading, merge the folders and replace all files included in the ZIP. Kee
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Older builds use separate folders.
+To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Older builds use separate folders.
 
 ## Native quads and outside views
 
@@ -107,7 +113,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two optional [ERA tuning profiles](tools/era/), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/), [Santa's Sleigh](tools/santa/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -288,7 +294,7 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 comment in `env.ps1`).
 
 1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0021` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+   numerical order through `0023` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure

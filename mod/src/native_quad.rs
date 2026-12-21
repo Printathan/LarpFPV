@@ -224,14 +224,17 @@ impl Airframe {
     // Frame, moving parts, then complete static fallback. Quad groups have two
     // blade hands. Wings have a pusher and one or two sets of paired linkages.
     pub fn meshes(self) -> Option<core::ops::Range<usize>> {
-        use crate::spin_files::{CHUPITO_INDEX, MOJITO_INDEX};
+        use crate::spin_files::{CHUPITO_INDEX, MOJITO_INDEX, SANTA_INDEX, ERA_INDEX};
         Some(match self {
             Self::Stock => return None,
             Self::Five => 0..4,
+            Self::Era => ERA_INDEX..ERA_INDEX + 4,
+            Self::EraNano => ERA_INDEX..ERA_INDEX + 6,
             Self::Air65 => 4..8,
             Self::Meteor75 => 8..12,
             Self::Chupito => CHUPITO_INDEX..MOJITO_INDEX,
             Self::MojitoGT => MOJITO_INDEX..MOJITO_INDEX + 15,
+            Self::Sleigh => SANTA_INDEX..ERA_INDEX,
         })
     }
 }

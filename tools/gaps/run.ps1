@@ -11,7 +11,7 @@ try {
     if (!$math) { throw "Build mod/ in release mode first." }
     $out = New-Item -ItemType Directory -Force build/gap-check
     Set-Location $out
-    Copy-Item "$lib/libfpv.dll","$PSScriptRoot/scan.rs","$root/mod/src/world.rs","$root/mod/src/airframe.rs" .
+    Copy-Item "$lib/libfpv.dll","$PSScriptRoot/scan.rs","$root/mod/src/world.rs","$root/mod/src/airframe.rs","$root/mod/src/gait.rs" .
     # Compile the real data layout, pose conversion, ray callback and game probe code.
     function Get-GapSection([string]$Source, [string]$Pattern) {
         $match = [regex]::Match($Source, $Pattern, 'Multiline')

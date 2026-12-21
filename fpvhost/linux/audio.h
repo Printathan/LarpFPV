@@ -3,6 +3,8 @@
  * private to the mod. No system device, master gain or title PCM is changed. */
 static void *audio_thread(void *arg) {
     const pengvin_audio_api_t *a = arg;
+    int sounds = santa_voice_load();
+    if (sounds != SANTA_CLIPS) logf_("sleigh: loaded %d of %d sounds", sounds, SANTA_CLIPS);
     if (fpv_audio_configure(AUDIO_RATE, 2) != FPV_OK) {
         logf_("audio: libfpv refused 48 kHz stereo: %s", fpv_last_error());
         return NULL;
@@ -27,7 +29,13 @@ static void *audio_thread(void *arg) {
             while (queued + AUDIO_FRAMES <= AUDIO_FRAMES * AUDIO_BUFFERS) {
                 if (sent == AUDIO_FRAMES * 2) {
                     fpv_audio_read(samples, AUDIO_FRAMES);
-                    shape(samples, AUDIO_FRAMES, &shaper, __atomic_load_n(&g_soft_tone, __ATOMIC_RELAXED));
+                    if (santa_read(&g_sleigh_audio)) {
+                        // Drain libfpv on every aircraft, including the silent sleigh.
+                        memset(samples, 0, sizeof samples);
+                        santa_voice_mix(samples, AUDIO_FRAMES);
+                    } else {
+                        shape(samples, AUDIO_FRAMES, &shaper, __atomic_load_n(&g_soft_tone, __ATOMIC_RELAXED));
+                    }
                     sent = 0;
                 }
                 size_t n = a->stream_write(a->ctx, stream, samples + sent, AUDIO_FRAMES * 2 - sent);

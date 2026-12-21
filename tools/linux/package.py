@@ -15,6 +15,7 @@ BINARIES = ("liblarpfpv_pengvin.so", "libfpvhost.so", "libanalog.so", "libfpv.so
 WING_LICENSES = ("INAV-AUTHORS", "INAV-LICENSE", "JSBSim-LGPL-2.1", "JSBSim-Expat",
                  "JSBSim-GeographicLib")
 NOTICES = {
+    "Santa-audio.txt": "tools/santa/SOUND-NOTICES.txt",
     "GPL-3.0.txt": "LICENSE",
     "vicerpf-MIT.txt": "tools/zdr/LICENSE.vicerpf",
     "quad-dependencies.txt": "tools/quad/NOTICE.txt",

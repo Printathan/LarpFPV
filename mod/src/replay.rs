@@ -17,7 +17,7 @@ impl Drop for Scene {
 impl Track {
     pub fn kind(&self) -> Airframe {
         match self.props().map(|p| Airframe::candidate(&p)) {
-            Some(Airframe::Five) => Airframe::Five,
+            Some(kind) if kind.open_five() => kind,
             Some(kind) if kind.wing() => kind,
             Some(Airframe::Air65) if self.whoop == 1 => Airframe::Air65,
             Some(Airframe::Meteor75) if self.whoop == 2 => Airframe::Meteor75,
@@ -40,8 +40,9 @@ impl Scene {
 
     pub fn update(&mut self, game: &Game<'_>, enabled: bool, paused: bool) {
         let t = self.track;
-        // The recorded goggles already draw their own projected props.
-        if !enabled || t.mode != Track::FREE {
+        // The sleigh needs the reins, hands and team even in recorded FPV.
+        let onboard = t.mode == Track::GOGGLES && t.kind() == Airframe::Sleigh;
+        if !enabled || !(t.mode == Track::FREE || onboard) {
             self.clear();
             return;
         }
@@ -59,7 +60,8 @@ impl Scene {
         let basis = model::rows(t.rotation);
         if self.model.as_ref().is_some_and(|m| m.kind != kind || !m.alive()) { self.clear(); }
         // Avoid filling the lens when the free camera flies through the model.
-        let draw = at.distance(lens) > match kind {
+        let draw = onboard || at.distance(lens) > match kind {
+            Airframe::Sleigh => 1.1,
             Airframe::MojitoGT => 0.69,
             Airframe::Chupito => 0.43,
             _ => 0.16,

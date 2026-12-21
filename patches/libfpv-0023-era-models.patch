@@ -1,0 +1,49 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -563,6 +563,8 @@
+     FPV_DRONE_WING_LEDS_OFF = 1u << 17, /* absent on quads and older recordings */
+     FPV_DRONE_SANTA_SLEIGH = 1u << 18, /* also sets FPV_DRONE_CHUPITO, including on replay */
+     FPV_DRONE_SANTA_MUTED = 1u << 19, /* host voice follows the current audio settings */
++    FPV_DRONE_ERA = 1u << 20, /* itsFPV ERA 5-inch frame, also stored on replay */
++    FPV_DRONE_ERA_NANO = 1u << 21, /* ERA equipped with the Osmo Nano */
+     /* The frame comes from a flight recording (a replay: F8 > Replay,
+      * fpv_replay_play, fpv_replay_sample), not from the simulation. See
+      * docs/INTEGRATION.md#replays. */
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -713,6 +713,9 @@
+         }
+         if (cur.wingAirborne) flags |= FPV_DRONE_WING_AIRBORNE;
+         if (wingPanel.ledsOff(L.settings.wing.ledAux)) flags |= FPV_DRONE_WING_LEDS_OFF;
++    } else if (currentPreset().isEra()) {
++        flags |= FPV_DRONE_ERA;
++        if (currentPreset().isEraNano()) flags |= FPV_DRONE_ERA_NANO;
+     }
+     if (hearsFromPilot()) flags |= FPV_DRONE_HEARD_FROM_PILOT;
+ #if defined(LIBFPV_KAMIKAZE)
+diff --git a/src/shared/config/preset.h b/src/shared/config/preset.h
+--- a/src/shared/config/preset.h
++++ b/src/shared/config/preset.h
+@@ -87,6 +87,8 @@
+     bool isWing() const { return wing != WingModel::None; }
+     bool isMojito() const { return wing == WingModel::MojitoGT; }
+     bool isSleigh() const { return wing == WingModel::SantaSleigh; }
++    bool isEraNano() const { return fileName == "itsfpv-era-5-osmo"; }
++    bool isEra() const { return fileName == "itsfpv-era-5" || isEraNano(); }
+     std::string name;       // display name
+     std::string fileName;   // without extension
+     std::string description;
+diff --git a/src/shared/world/drone_shape.cpp b/src/shared/world/drone_shape.cpp
+--- a/src/shared/world/drone_shape.cpp
++++ b/src/shared/world/drone_shape.cpp
+@@ -9,7 +9,7 @@
+
+ Vec3 contactHub(const DronePreset &p, int motor) {
+     Vec3 h = p.physics.quadMotorPos[motor];
+-    if (fiveInchRim(p)) {
++    if (fiveInchRim(p) && !p.isEra()) {
+         // A narrower racing preset still displays the same external frame.
+         constexpr float arm = 0.079549514f;
+         h.x = std::copysign(std::max(std::fabs(h.x), arm), h.x);
