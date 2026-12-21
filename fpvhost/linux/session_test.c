@@ -41,7 +41,7 @@ int main(void) {
     CHECK(f && fputs("[settings]\nlocal_profile=1\nanalog_gpu=0\noverlay_key=F4\n", f) >= 0 && !fclose(f));
     const pengvin_host_api_t sdk = {
         .size = sizeof sdk, .abi_version = PENGVIN_MOD_ABI_VERSION,
-        .input = {.focus = focus, .window_focused = focused, .pointer_pos = pointer},
+        .input = {.focus = focus, .window_focused = focused, .pointer_pos = pointer, .set_cursor_visible = cursor},
         .input_ext = {.set_want_text = text, .drain_typed = typed},
         .audio = {.stream_open = stream, .stream_write = write_samples, .stream_queued = queued,
                   .stream_flush = flush, .stream_close = close_stream}};
@@ -57,12 +57,13 @@ int main(void) {
     fpv_configurator_info cfg = {.struct_size = sizeof cfg};
     CHECK(fpv_configurator_get_info(&cfg) == FPV_OK && !cfg.enabled && !b->configurator[0]);
     fpvhost_overlay(&s);
-    if (!captured) CHECK(fpvhost_key(PENGVIN_VK_F4, true, 0, 0));
-    CHECK(fpvhost_key(PENGVIN_VK_F4, false, 0, 0));
+    if (!captured) CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL));
+    CHECK(fpvhost_key(PENGVIN_VK_4, false, 0, 0));
     for (int i = 0; i < 4; ++i) { beat(); fpvhost_overlay(&s); }
-    CHECK(captured && (b->overlay_open & 1) && meshes && textures && !depth);
-    CHECK(fpvhost_key(PENGVIN_VK_F4, true, 0, 0));
-    CHECK(!captured && !b->overlay_open);
+    CHECK(captured && cursor_visible && (b->overlay_open & 1) && meshes && textures && !depth);
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL));
+    CHECK(fpvhost_key(PENGVIN_VK_4, false, 0, 0));
+    CHECK(!captured && !cursor_visible && !b->overlay_open);
 
     _Alignas(16) float cam[48] = {0};
     b->spawn[0] = 100;
@@ -88,7 +89,7 @@ int main(void) {
     fpvhost_stop();
     fpvhost_stop();
     CHECK(!b->magic && !atomic_load(&g_ui_ready));
-    printf("PASS: real libfpv, %u F4 meshes, %u samples, %d camera writes, park/return/flip, detach and shutdown\n",
+    printf("PASS: real libfpv, %u Ctrl+4 meshes, %u samples, %d camera writes, park/return/flip, detach and shutdown\n",
            meshes, atomic_load(&samples), (int)writes);
     return 0;
 }

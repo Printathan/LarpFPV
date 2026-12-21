@@ -44,7 +44,7 @@ def patches():
     for prefix, count, subdir in (
         ("libfpv", 21, ""), ("sdl", 1, "third_party/SDL"),
         ("betaflight", 1, "third_party/betaflight"),
-        ("linux-betaflight", 1, "third_party/betaflight"), ("linux-libfpv", 1, ""),
+        ("linux-betaflight", 1, "third_party/betaflight"), ("linux-libfpv", 3, ""),
     ):
         files = sorted((ROOT / "patches").glob(prefix + "-*.patch"))
         if len(files) != count:

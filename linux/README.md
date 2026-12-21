@@ -2,24 +2,46 @@
 
 Experimental x86-64 Linux build from LarpFPV main at `ee3a94d` (v0.15.0 plus the Boxer grip update). It uses the native [PengVIn mod interface](https://git.gtahub.st/joshdude/PengVIn/src/branch/main/mods/mods.md), ABI 1.4. It expects the same stock 1.0.2.1 game build as the Windows mod. No changes to the launcher, translator, game executable or archives are needed.
 
+## PengVIn shortcuts
+
+Hold either Ctrl key and press a **top-row number**. Release the number to finish a tap. Keep holding it for the secondary action.
+
+| Shortcut | Tap | Hold |
+|---|---|---|
+| Ctrl+1 | Switch between FPV and external view | Track the aircraft from the pilot on supported models |
+| Ctrl+2 | Start, park or resume | Start with a fresh aircraft |
+| Ctrl+3 | Flip an overturned quad | On foot, add or remove a map spot |
+| Ctrl+4 | Open or close settings | No repeat |
+| Ctrl+F1 | Wing chase view or enabled quad inspection | |
+
+PengVIn keeps its own function keys. LarpFPV on Windows (Vodka, LarpCity and Larp) keeps F1 through F4. Existing profiles can keep the default F4 value internally. A custom menu key still takes precedence.
+
 ## First flight on Fedora
 
 1. Use a [PengVIn build](https://git.gtahub.st/joshdude/PengVIn) supporting mod ABI 1.4. First load a save with all mods disabled. For a Radeon 780M try a 720p window and low graphics settings. Check that the selected Vulkan device is the Radeon. If the unmodified game fails, resolve that before installing LarpFPV.
 2. Close the game. Unpack the test ZIP to a writable Linux folder. It contains `mods/LarpFPV/mod.toml`, six shared libraries, two aircraft definitions and the notices. Keep the folder together. In **PengVIn Launcher → Mods**, choose that `mods` folder and **enable LarpFPV**. The package starts disabled. If using an existing Mods folder, copy just `LarpFPV` into it after backing up any earlier build.
-3. Connect the radio in joystick mode or connect a gamepad. Confirm your Fedora user can see the input device. Launch normally, load a save, then press **F4** to set up inputs. Check the channel bars, calibrate and choose **Fly → Aircraft**. Use **Digital** first. A cold start may take longer while building native models.
-4. Close the menu and tap **F2** in an open area. Tap again to park, again to resume, or hold for a fresh aircraft. **F3** flips a quad. Tap **F1** for the external view. Hold **F1** on a 5-inch quad, Air65 or Meteor75 Pro for tracked line of sight. Tap F1 to return to FPV. **Ctrl+F1** selects chase view on a wing.
-5. After the baseline flight, choose an external upscaler such as FSR in PengVIn, restart if required and try **F4 → Video → Analog**. Check signal loss near the pilot and at distance, then switch back to Digital. Re-enable other mods one at a time. If another menu uses F4, give it a separate key.
+3. Connect the radio in joystick mode or connect a gamepad. Confirm your Fedora user can see the input device. Launch normally, load a save, then press **Ctrl+4** to set up inputs. Check the channel bars, calibrate and choose **Fly → Aircraft**. Use **Digital** first. A cold start may take longer while building native models.
+4. Close the menu and tap **Ctrl+2** in an open area. Tap again to park, again to resume, or hold for a fresh aircraft. **Ctrl+3** flips a quad. Tap **Ctrl+1** for the external view. Hold **Ctrl+1** on a 5-inch quad, Air65 or Meteor75 Pro for tracked line of sight. Tap Ctrl+1 to return to FPV. **Ctrl+F1** selects chase view on a wing.
+5. After the baseline flight, choose an external upscaler such as FSR in PengVIn, restart if required and try **Ctrl+4 → Video → Analog**. Check signal loss near the pilot and at distance, then switch back to Digital. Re-enable other mods one at a time. If another menu uses Ctrl+4, give it a separate key.
 
 The Windows SSD can stay read-only for access to the original game data. The mod, profiles, recordings and cache need writable Linux storage. Use a fresh Linux profile for the first test. Do not copy Windows DLLs or generated model caches into the package.
+
+## Radios and gamepads
+
+This build keeps recognized transmitters and calibrated radio devices out of the game's controller input, including on foot and while parked. Connect the transmitter in USB joystick mode and check the channel bars in **Ctrl+4**. No PengVIn device exclusion is required. Keep the bundled `libfpv.so` and `liblarpfpv_pengvin.so` together when updating.
+
+PengVIn ABI 1.4 supplies controller slots without device names. LarpFPV fills those slots from ordinary SDL gamepads, leaving all other slots neutral. A controller that SDL cannot identify as a gamepad will stay neutral. PengVIn-specific button remaps and controller slot order may differ. A transmitter that presents itself as a standard gamepad under an unfamiliar name needs a saved radio calibration for LarpFPV to recognize it.
+
+The filter covers controller input delivered to the game while the mod has input access. PengVIn can still list the radio and handle its own shortcuts. Keyboard and mouse controls are independent.
 
 ## What to verify
 
 | Area | Check in a real save |
 |---|---|
-| Radio, gamepad and keyboard | F4 setup, AUX bindings, arm, rates, cursor focus, pause, loss of focus and reconnect. The player stays put in flight. |
+| Radio, gamepad and keyboard | Move radio sticks and switches on foot and while parked. Check that the player, camera and pause menu stay still, a separate gamepad still works on foot, and Ctrl+4 shows channel movement. Fly, park and reconnect the radio. |
 | Quads | Switch between a 5-inch preset, both whoops and a smaller preset. Check launch height, contacts, recovery, animated props, ducts, reflections and model visibility during fast moves. |
 | Wings | Switch to TBS Chupito and Mojito GT. Check launch, midair re-arm, Acro, Manual, RTH, Loiter, rates, wind, chase camera, skids, moving elevons, LED switch, pilot name and home arrow. |
-| World and pilot | Check the radio grip from below, headset, both pilots, pedestrian toggle, map spots and in-game reactions. Hold F3 on foot to save a spot. |
+| World and pilot | Check the radio grip from below, headset, both pilots, pedestrian toggle, map spots and in-game reactions. Hold Ctrl+3 on foot to save a spot. |
 | Video and audio | Try 4:3 and 16:9, all OSD layouts, digital/analog switching, interference, motor volume, perspective and mute. Check the chase camera at matching traffic speed. |
 | Persistence | Save settings, capture and replay a short flight, try free camera, restart and check saved choices and recordings. |
 

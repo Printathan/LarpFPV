@@ -2448,6 +2448,11 @@ static void moving_self_check(void) {
  * (war_previous_preset) and comes back when war mode is turned off.
  * ------------------------------------------------------------------------------------------- */
 #define WAR_PRESET "larpfpv-war-7"
+#ifdef __linux__
+#define FPV_SETTINGS_HINT "Ctrl+4"
+#else
+#define FPV_SETTINGS_HINT "F4"
+#endif
 /* libfpv's nomade-7.json (v1.5.4) with: frame mass 0.27 -> 0.505 kg (all-up 0.94 -> 1.175 kg, +25%),
  * invInertia / 1.25 (inertia up with the mass), its own name. */
 static const char WAR_PRESET_JSON[] =
@@ -2457,7 +2462,7 @@ static const char WAR_PRESET_JSON[] =
     "    \"fileName\": \"" WAR_PRESET "\",\n"
     "    \"buildIn\": false,\n"
     "    \"description\": \"LarpFPV war mode: the Nomade 7\\\" carrying a 235 g payload, 25% heavier (about 1.18 kg). "
-    "It explodes when it hits a vehicle or a person. Turn war mode off in F4 to fly the other quads.\",\n"
+    "It explodes when it hits a vehicle or a person. Turn war mode off in " FPV_SETTINGS_HINT " to fly the other quads.\",\n"
     "    \"frameDragArea\": { \"x\": 0.012, \"y\": 0.015, \"z\": 0.012 },\n"
     "    \"frameDragConstant\": 1.2,\n"
     "    \"rotorDragFactor\": 0.6,\n"
@@ -2603,7 +2608,7 @@ static void sync_preset_rates(void) {
 static void war_keep(void) {
     char now[128];
     if (!g_opt[O_WAR_MODE] || !g_drone || !current_preset(now, sizeof now) || strcmp(now, WAR_PRESET) == 0) return;
-    logf_("war mode: \"%s\" was picked; war mode flies the war drone only (turn war mode off in F4 for other quads)", now);
+    logf_("war mode: \"%s\" was picked; war mode flies the war drone only (turn war mode off in " FPV_SETTINGS_HINT " for other quads)", now);
     war_apply();
 }
 

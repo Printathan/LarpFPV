@@ -71,6 +71,13 @@ const FLIP_KEY: i32 = 0x72;
 const SPOT_HOLD_MS: u64 = 600;
 /// VK_F1: during a flight, the game's own camera (to see the drone from outside) or the FPV view.
 const VIEW_KEY: i32 = 0x70;
+
+// The PengVIn adapter maps the physical shortcuts to the same logical
+// keys the shared flight script already uses on Windows.
+const FLY_LABEL: &str = if cfg!(target_os = "linux") { "Ctrl+2" } else { "F2" };
+const FLY_HELD_LABEL: &str = if cfg!(target_os = "linux") { "Ctrl+2 held" } else { "F2 held" };
+const FLIP_LABEL: &str = if cfg!(target_os = "linux") { "Ctrl+3" } else { "F3" };
+
 /// The game counts as paused once its timer has stood still this long.
 const PAUSE_AFTER_MS: u64 = 150;
 
@@ -170,6 +177,13 @@ struct Flight {
     retry_native_at: u64,
 }
 
+#[cfg(target_os = "linux")]
+impl Flight {
+    fn mouse_orbit(&self) -> bool {
+        pad_block::orbit_view(self.outside, self.los.is_some(), self.recorded.track.watching())
+    }
+}
+
 /// The take-off point of the parked drone, kept for when it flies on.
 struct HomeSlot(UnsafeCell<Option<Vec3>>);
 unsafe impl Sync for HomeSlot {}
@@ -218,6 +232,9 @@ fn option(i: usize) -> i32 {
 zrox::register!(register);
 
 fn register(module: &mut Mod) {
+    #[cfg(target_os = "linux")]
+    module.description("LarpFPV: fly an FPV drone with your radio (Ctrl+2 flies or parks, hold Ctrl+2 for a fresh drone, Ctrl+3 flips it upright (hold Ctrl+3 on foot to save a map spot), Ctrl+1 outside view (hold for tracking LOS, Ctrl+F1 wing chase), Ctrl+4 settings)");
+    #[cfg(not(target_os = "linux"))]
     module.description("LarpFPV: fly an FPV drone with your radio (F2 flies or parks, hold F2 for a fresh drone, F3 flips it upright (hold F3 on foot to save a map spot), F1 outside view (hold for tracking LOS, Ctrl+F1 wing chase), F4 settings)");
     #[cfg(not(target_os = "linux"))]
     match module.setting_u64("bridge") {
@@ -251,6 +268,9 @@ fn register(module: &mut Mod) {
         Ok(())
     });
     module.on_start(|game| {
+        #[cfg(target_os = "linux")]
+        camera_guard::report();
+        #[cfg(not(target_os = "linux"))]
         camera_guard::install();
         #[cfg(not(target_os = "linux"))]
         listener::install();
@@ -283,7 +303,7 @@ fn register(module: &mut Mod) {
                 if let Ok(b) = bridge::get() {
                     if b.idle() {
                         b.flip();
-                        zrox::log!("larp-fpv: F3: flip upright");
+                        zrox::log!("larp-fpv: {FLIP_LABEL}: flip upright");
                     }
                 }
             }
@@ -332,8 +352,8 @@ fn register(module: &mut Mod) {
             }
             let result = if down && !held && now.saturating_sub(pressed_at) >= FRESH_HOLD_MS {
                 held = true;
-                zrox::log!("larp-fpv: F2 held: a fresh drone");
-                let ended = end_flight(game, "F2 held");
+                zrox::log!("larp-fpv: {FLY_HELD_LABEL}: a fresh drone");
+                let ended = end_flight(game, FLY_HELD_LABEL);
                 let result = take_off(game);
                 // No fresh drone after all: the one that flew would fly on with no camera (and its
                 // sound) until the next F2, so park it where it is.
@@ -343,7 +363,7 @@ fn register(module: &mut Mod) {
                 result
             } else if !down && was_down && !held && focused {
                 if flight().is_some() {
-                    park(game, "F2");
+                    park(game, FLY_LABEL);
                     Ok(())
                 } else if bridge::get().is_ok_and(|b| b.state() == bridge::STATE_PARKED) {
                     fly_on(game)
@@ -354,7 +374,7 @@ fn register(module: &mut Mod) {
                 Ok(())
             };
             if let Err(e) = result {
-                zrox::log!("larp-fpv: F2: {e}");
+                zrox::log!("larp-fpv: {FLY_LABEL}: {e}");
             }
             was_down = down;
             #[cfg(not(target_os = "linux"))]
@@ -418,8 +438,14 @@ fn register(module: &mut Mod) {
             let tracking = pilot.and_then(|f| f.los).is_some_and(|v| v.view == los::View::Pilot);
             gear::tick(game, pilot.is_some_and(|f| f.gear), paused, tracking);
             // None of the game's own UI over the FPV view; all of it back for its pause menu.
-            game_hud::update(game, (flight().is_some() || cinematic) && !paused);
-            pad_block::set((flight().is_some() || cinematic) && !paused, settings_open);
+            let block_player = (pilot.is_some() || cinematic) && !paused;
+            #[cfg(target_os = "linux")]
+            let orbit = !cinematic && pilot.is_some_and(Flight::mouse_orbit);
+            game_hud::update(game, block_player);
+            #[cfg(target_os = "linux")]
+            pad_block::set(block_player, settings_open, orbit);
+            #[cfg(not(target_os = "linux"))]
+            pad_block::set(block_player, settings_open);
             if settings_open {
                 for c in FLY_BLOCKED.into_iter().chain(menu::BLOCKED) {
                     controls::disable_with_related(game, c);
@@ -644,7 +670,13 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
     }
     // The game clears a disable at its next input update, so this is renewed every call.
     if !paused {
+        #[cfg(target_os = "linux")]
+        let orbit = f.mouse_orbit();
         for c in FLY_BLOCKED {
+            #[cfg(target_os = "linux")]
+            if orbit && pad_block::look_axis(c) {
+                continue;
+            }
             controls::disable_with_related(game, c);
         }
     }
@@ -914,6 +946,9 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
         let secs = (now + 5000 - f.next_report) as f32 / 1000.0;
         f.next_report = now + 5000;
         zrox::log!("larp-fpv: drone flags {:#x}", b.flags());
+        #[cfg(target_os = "linux")]
+        zrox::log!("larp-fpv: camera: held back {}, re-taken {}, mouse orbit {}",
+            camera_guard::blocked(), f.recoveries, f.mouse_orbit());
         zrox::log!(
             "larp-fpv: {}s: drone at ({:.1}, {:.1}, {:.1}) {:.0} km/h armed {} camera writes {}; {} surfaces, water {:?}, {:.0} probe rounds/s; character {:.0} m away",
             (now - f.started) / 1000, drone.x, drone.y, drone.z, b.speed_kmh(), b.armed(), b.writes(),
@@ -1008,7 +1043,8 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>, confirmed
     if flight().as_ref().is_some_and(|f| f.settle.show_help(game.now_ms())) {
         // The game's own hints are hidden in flight. Show recovery even with OSD off.
         cells.fill(b' ');
-        for (row, text) in [(7, "WAITING FOR GROUND"), (9, "HOLD F2 FOR A FRESH DRONE")] {
+        let fresh_hint = if cfg!(target_os = "linux") { "HOLD CTRL+2 FOR A FRESH DRONE" } else { "HOLD F2 FOR A FRESH DRONE" };
+        for (row, text) in [(7, "WAITING FOR GROUND"), (9, fresh_hint)] {
             let start = row * bridge::OSD_COLS + (bridge::OSD_COLS - text.len()) / 2;
             cells[start..start + text.len()].copy_from_slice(text.as_bytes());
         }
@@ -1019,7 +1055,8 @@ fn show_overlay(game: &Game<'_>, focused: bool, altitude: Option<f32>, confirmed
         // Tracking is latched while the game is declining new props. Give the
         // pilot a reason for the empty view and a way back to the flight.
         cells.fill(b' ');
-        for (row, text) in [(12, "WAITING FOR DRONE MODEL"), (13, "TAP F1 FOR FPV")] {
+        let view_hint = if cfg!(target_os = "linux") { "TAP CTRL+1 FOR FPV" } else { "TAP F1 FOR FPV" };
+        for (row, text) in [(12, "WAITING FOR DRONE MODEL"), (13, view_hint)] {
             let start = row * bridge::OSD_COLS + (bridge::OSD_COLS - text.len()) / 2;
             cells[start..start + text.len()].copy_from_slice(text.as_bytes());
         }

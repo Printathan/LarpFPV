@@ -95,6 +95,13 @@ pub(super) fn link(api: Host, data: &Path) -> Result<Option<&'static Link>> {
         let (_, body) = defaults
             .split_once("[mod]")
             .context("missing [mod] defaults")?;
+        // Only new Linux profiles get these hints. Keep user edits intact.
+        let body = body
+            .replace("F4", "Ctrl+4")
+            .replace("hold F3", "hold Ctrl+3")
+            .replace("Hold F3", "Hold Ctrl+3")
+            .replace("tap F1", "tap Ctrl+1")
+            .replace("Hold F1", "Hold Ctrl+1");
         let mut file = fs::File::create_new(&local)?;
         writeln!(
             file,

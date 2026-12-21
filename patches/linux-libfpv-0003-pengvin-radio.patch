@@ -1,0 +1,168 @@
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -1662,6 +1662,13 @@
+ 
+ // --- input -------------------------------------------------------------------------
+ 
++// Private, size-checked interface for this Linux mod and its bundled libfpv.
++FPV_API int fpv_pengvin_gamepads(PengvinPads *out, size_t size) {
++    if (!out || size != sizeof(PengvinPads)) return 0;
++    *out = lib().input.pengvinPads();
++    return 1;
++}
++
+ FPV_API fpv_result fpv_input_get_status(fpv_input_status *s) {
+     if (!s) return setError(FPV_ERROR_INVALID_ARGUMENT, "status is NULL");
+     InputStatus st = lib().input.status();
+--- a/src/client/input/input.cpp
++++ b/src/client/input/input.cpp
+@@ -70,6 +70,8 @@
+         std::lock_guard<std::mutex> lock(m_mutex);
+         b = std::move(m_backend);
+         m_devices.clear();
++        std::lock_guard<std::mutex> padsLock(m_padsMutex);
++        m_pads = {};
+     }
+     if (b) b->shutdown();
+ }
+@@ -509,10 +511,41 @@
+     return nullptr;
+ }
+ 
++PengvinPads InputManager::pengvinPads() {
++    std::lock_guard<std::mutex> lock(m_padsMutex);
++    return m_pads;
++}
++
+ void InputManager::update(double wallTime, float dt, float out[kChannelCount], bool &radioLost) {
+     std::lock_guard<std::mutex> lock(m_mutex);
+     radioLost = false;
+     if (m_backend) m_backend->poll(m_devices);
++
++    auto mappingOf = [&](const RawDevice &d) {
++        const DeviceMapping *m = nullptr;
++        for (auto &mm : m_mappings) {
++            if (mm.guid == d.guid && mm.complete) m = &mm;
++        }
++        return m ? m : sameNameMapping(m_mappings, d);
++    };
++
++    // Publish before the host-channel override. That override can be
++    // active on foot, even with a calibrated transmitter connected.
++    // Keep the title callback off the SDL thread and its long-lived lock.
++    PengvinPads pads;
++    for (const RawDevice &d : m_devices) {
++        if (!d.isGamepad || d.looksLikeRadio || mappingOf(d)) {
++            ++pads.excluded;
++        } else if (pads.count < 4) {
++            auto &pad = pads.pads[pads.count++];
++            pad.buttons = d.padButtons;
++            std::copy_n(d.pad, 6, pad.axes);
++        }
++    }
++    {
++        std::lock_guard<std::mutex> padsLock(m_padsMutex);
++        m_pads = pads;
++    }
+ 
+     uint32_t wingButtons = 0;
+     InputStatus st;
+@@ -537,13 +570,6 @@
+         const RawDevice *unmapped = nullptr;
+         const RawDevice *pad = nullptr;
+         bool preferredFound = false;
+-        auto mappingOf = [&](const RawDevice &d) {
+-            const DeviceMapping *m = nullptr;
+-            for (auto &mm : m_mappings) {
+-                if (mm.guid == d.guid && mm.complete) m = &mm;
+-            }
+-            return m ? m : sameNameMapping(m_mappings, d);
+-        };
+         // The chosen device back under a new GUID (a Bluetooth radio after reconnecting): the one
+         // connected device of its name with a mapping that fits stands in for it.
+         // LarpFPV radio-only (setRadioOnly): from the first radio on, gamepads are out.
+--- a/src/client/input/input.h
++++ b/src/client/input/input.h
+@@ -192,6 +192,18 @@
+     uint32_t padButtons = 0;  // bit per SDL_GamepadButton
+ };
+ 
++// Private Linux bridge to the PengVIn mod. Only ordinary SDL gamepads
++// are eligible. The mod never has to infer a radio from a stick position.
++struct PengvinPads {
++    struct Pad {
++        uint32_t buttons;
++        float axes[6];
++    };
++    uint32_t count = 0;
++    uint32_t excluded = 0;
++    Pad pads[4] = {};
++};
++
+ class DeviceBackend {
+ public:
+     virtual ~DeviceBackend() = default;
+@@ -267,6 +279,7 @@
+ 
+     InputStatus status();
+     std::vector<RawDevice> devicesSnapshot();
++    PengvinPads pengvinPads();
+     // Mapping access for the setup wizard (any thread).
+     bool getMapping(const std::string &guid, DeviceMapping &out);
+     void setMapping(const DeviceMapping &m);  // persists to data dir
+@@ -311,6 +324,8 @@
+     std::string m_dataDir;
+     std::unique_ptr<DeviceBackend> m_backend;
+     std::vector<RawDevice> m_devices;
++    std::mutex m_padsMutex;
++    PengvinPads m_pads;
+     std::vector<DeviceMapping> m_mappings;
+ 
+     float m_host[kChannelCount];
+--- a/tests/test_input.cpp
++++ b/tests/test_input.cpp
+@@ -53,6 +53,44 @@
+ 
+     float out[kChannelCount];
+     bool lost = false;
++    {
++        InputManager im;
++        std::vector<RawDevice> attached = {radio};
++        im.setBackend(std::make_unique<FakeBackend>(&attached));
++        CHECK(!im.pengvinPads().count, "initial snapshot is empty");
++        im.update(1.0, 0.01f, out, lost);
++        CHECK(!im.pengvinPads().count && im.pengvinPads().excluded == 1, "unmapped radio stays private");
++        RawDevice ordinary = pad;
++        ordinary.padButtons = 0x124;
++        ordinary.pad[3] = -0.75f;
++        RawDevice disguised = pad;
++        disguised.guid = "new-guid";
++        disguised.name = "Custom Joystick";
++        disguised.padButtons = 0xffff;
++        DeviceMapping mapped;
++        mapped.guid = "old-guid";
++        mapped.name = disguised.name;
++        mapped.complete = true;
++        im.setMapping(mapped);
++        attached = {radio, disguised, ordinary};
++        im.setHostChannels(out, kChannelCount, 1.0);
++        im.update(1.1, 0.01f, out, lost);
++        auto pads = im.pengvinPads();
++        CHECK(im.status().source == InputSource::Host && pads.count == 1 && pads.excluded == 2,
++              "host input still isolates radios, including a mapped gamepad under a new GUID");
++        CHECK(pads.pads[0].buttons == ordinary.padButtons && pads.pads[0].axes[3] == -0.75f,
++              "only the real gamepad reaches the title");
++        disguised.guid = mapped.guid;
++        disguised.name = "Renamed";
++        attached = {disguised};
++        im.update(1.2, 0.01f, out, lost);
++        CHECK(!im.pengvinPads().count && !im.pengvinPads().pads[0].buttons, "hotplug clears stale pad, GUID wins");
++        attached = {ordinary, ordinary};
++        im.update(1.3, 0.01f, out, lost);
++        CHECK(im.pengvinPads().count == 2 && !im.pengvinPads().excluded, "two ordinary gamepads");
++        im.stopDevices();
++        CHECK(!im.pengvinPads().count, "shutdown clears gamepads");
++    }
+     {
+         InputManager im;
+         im.setDataDir(dir.string());

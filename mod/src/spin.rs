@@ -375,7 +375,7 @@ impl Spin {
                 return false;
             }
             self.deadline = now + 6000;
-            zrox::log!("native spin: {kind:?} reusing frame and rotors after F2");
+            zrox::log!("native spin: {kind:?} reusing frame and rotors after {}", crate::FLY_LABEL);
         }
         let report = now >= self.next_report;
         if report {

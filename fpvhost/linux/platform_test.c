@@ -45,7 +45,27 @@ void fpv_overlay_text(const char *s) { CHECK(!strcmp(s, "aéλ🚁")); ++texts; 
 static bool focus(uintptr_t c, bool on) { CHECK(c == 12); return captured = on && allow_focus; }
 static bool window_focused(void) { return focused; }
 static bool key_held(uint8_t vk) { return ctrl && vk == PENGVIN_VK_LCONTROL; }
-static bool pointer(float *x, float *y) { (void)x; (void)y; return false; }
+static bool absolute, cursor_visible;
+static float pointer_x, pointer_y;
+static void cursor(uintptr_t ctx, bool on) {
+    CHECK(ctx == 12 && captured);
+    cursor_visible = on;
+}
+static bool pointer(float *x, float *y) {
+    if (!absolute) return false;
+    *x = pointer_x;
+    *y = pointer_y;
+    return true;
+}
+/* A locked Wayland pointer keeps reporting its last absolute position.
+ * Only an explicit host cursor request releases mouse look for a mod menu. */
+static void move_pointer(int dx, int dy) {
+    if (cursor_visible) {
+        pointer_x += dx;
+        pointer_y += dy;
+    }
+    CHECK(fpvhost_mouse(0, cursor_visible ? 0 : dx, cursor_visible ? 0 : dy, 0));
+}
 static void typing(uintptr_t c, bool on) { CHECK(c == 13); (void)on; }
 static size_t drain(uintptr_t c, uint32_t *out, size_t n) {
     CHECK(c == 13 && n >= 6);
@@ -149,13 +169,37 @@ static void check_overlay(void) {
     fpvhost_overlay(&s);
     CHECK(!fpvhost_key(PENGVIN_VK_F4, true, 0, PENGVIN_MOD_ALT));
     CHECK(!fpvhost_key(PENGVIN_VK_F2, true, 0, 0) && !open_ui);
-    CHECK(fpvhost_key(PENGVIN_VK_F4, true, 0, 0) && open_ui && captured && g_bridge.overlay_open == 1);
-    CHECK(fpvhost_key(PENGVIN_VK_F4, true, 1, 0) && open_ui);
-    CHECK(fpvhost_key(PENGVIN_VK_F4, false, 0, 0));
+    CHECK(!fpvhost_key(PENGVIN_VK_F4, true, 0, 0) && !open_ui);
+    CHECK(!fpvhost_key(PENGVIN_VK_F4, true, 0, PENGVIN_MOD_CTRL) && !open_ui);
+    CHECK(!fpvhost_key(PENGVIN_VK_4, true, 0, 0) && !open_ui);
+    CHECK(!fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL | PENGVIN_MOD_ALT) && !open_ui);
+    CHECK(!fpvhost_key(PENGVIN_VK_4, true, 1, PENGVIN_MOD_CTRL) && !open_ui);
+    focused = false;
+    CHECK(!fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL) && !open_ui);
+    focused = true;
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL) && open_ui && captured && g_bridge.overlay_open == 1);
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 1, PENGVIN_MOD_CTRL) && open_ui);
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 2, 0) && open_ui);
+    CHECK(fpvhost_key(PENGVIN_VK_4, false, 0, 0));
+    CHECK(fpvhost_key(PENGVIN_VK_F4, true, 0, 0) && open_ui);
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, 0) && open_ui);
+    CHECK(fpvhost_key(PENGVIN_VK_4, false, 0, 0) && open_ui);
     CHECK(fpvhost_mouse(1, 5, -7, -1) && screen_x == 645 && screen_y == 353 && presses == 1);
     fpvhost_overlay(&s);
     fpvhost_overlay(&s);
     CHECK(draws == 2 && uploads == 1 && !clips && texts == 2);
+    absolute = true;
+    pointer_x = 620;
+    pointer_y = 360;
+    move_pointer(0, 0);
+    CHECK(screen_x == 620 && screen_y == 360);
+    move_pointer(17, -9);
+    CHECK(screen_x == 637 && screen_y == 351);
+    CHECK(cursor_visible);
+    CHECK(fpvhost_mouse(1, 0, 0, 0) && presses == 2);
+    move_pointer(-4, 10);
+    CHECK(screen_x == 633 && screen_y == 361 && cursor_visible);
+    CHECK(fpvhost_mouse(1, 0, 0, 0));
     rev++;
     focused = false;
     fpvhost_overlay(&s);
@@ -166,13 +210,20 @@ static void check_overlay(void) {
     check_paste(PASTE_ERROR);
     check_paste(PASTE_TIMEOUT);
     check_paste(PASTE_REFUSED);
-    CHECK(fpvhost_key(PENGVIN_VK_F4, true, 0, 0) && !open_ui && !captured && !g_bridge.overlay_open);
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL) && !open_ui && !captured && !g_bridge.overlay_open);
+    CHECK(fpvhost_key(PENGVIN_VK_4, false, 0, 0));
+    CHECK(!cursor_visible);
     allow_focus = false;
-    CHECK(fpvhost_key(PENGVIN_VK_F4, true, 0, 0) && !open_ui && !captured);
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL) && !open_ui && !captured);
+    CHECK(fpvhost_key(PENGVIN_VK_4, false, 0, 0));
+    CHECK(!cursor_visible);
     CHECK(!fpvhost_mouse(0, 10, -2, 0));
     g_bridge.track.mode = REPLAY_FREE;
     CHECK(fpvhost_mouse(0, 10, -2, 0) && looks == 1);
+    allow_focus = true;
+    CHECK(fpvhost_key(PENGVIN_VK_4, true, 0, PENGVIN_MOD_CTRL) && cursor_visible);
     ui_shutdown();
+    CHECK(!cursor_visible && !captured);
 }
 
 fpv_result fpv_audio_configure(uint32_t rate, uint32_t channels) { CHECK(rate == 48000 && channels == 2); return FPV_OK; }
@@ -260,7 +311,8 @@ int main(void) {
     const pengvin_host_api_t sdk = {
         .size = sizeof sdk, .abi_version = PENGVIN_MOD_ABI_VERSION,
         .programs = {.ctx = 16, .run = run_program},
-        .input = {.ctx = 12, .focus = focus, .window_focused = window_focused, .pointer_pos = pointer, .is_key_down = key_held},
+        .input = {.ctx = 12, .focus = focus, .window_focused = window_focused, .pointer_pos = pointer,
+                  .set_cursor_visible = cursor, .is_key_down = key_held},
         .input_ext = {.ctx = 13, .set_want_text = typing, .drain_typed = drain},
         .audio = {.ctx = 15, .stream_open = stream, .stream_write = submit, .stream_queued = queue,
                   .stream_flush = flush, .stream_close = stream_close}};
@@ -273,6 +325,6 @@ int main(void) {
     start_audio();
     CHECK(g_audio_started && !pthread_join(g_audio_thread, NULL));
     CHECK(queued == 3840 && written == 7680 && closed == 1 && flushes == 1);
-    puts("PASS: Linux INI, SDK clipboard and CLI rates, camera, F4 mesh, text, focus, free replay input and PCM queue");
+    puts("PASS: Linux INI, SDK clipboard and CLI rates, camera, Ctrl+4 mesh, text, focus, free replay input and PCM queue");
     return 0;
 }

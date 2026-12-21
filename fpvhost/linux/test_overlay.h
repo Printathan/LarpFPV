@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * A validating headless PengVIn compositor for the host and package tests. */
 #include <math.h>
-static bool captured;
+static bool captured, cursor_visible;
+static void cursor(uintptr_t ctx, bool on) { (void)ctx; CHECK(captured); cursor_visible = on; }
 static unsigned meshes, textures, depth;
 
 static bool focused(void) { return true; }

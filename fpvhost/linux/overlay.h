@@ -133,7 +133,7 @@ static int ui_vk_from_key(int key) {
 /* Input events and the HUD compositor can arrive on different threads. */
 static pthread_mutex_t g_ui_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_toggle;
-static bool g_interactive, g_key_down[256], g_typing, g_focused;
+static bool g_interactive, g_key_down[256], g_typing, g_focused, g_menu_chord;
 static uint8_t g_buttons;
 static float g_cursor_x, g_cursor_y, g_width, g_height;
 
@@ -143,6 +143,7 @@ static bool ui_available(void) {
 
 static void ui_release_inputs(void) {
     clipboard_cancel_text();
+    g_menu_chord = false;
     for (unsigned vk = 0; vk < 256; ++vk) {
         if (g_key_down[vk]) fpv_input_key(ui_key_from_vk((uint8_t)vk), 0);
         g_key_down[vk] = false;
@@ -170,6 +171,10 @@ static void ui_interactive(bool open) {
             return;
         }
         ui_release_inputs();
+        /* Focus routes input, but PengVIn can still lock the pointer on a
+         * click. Request the desktop cursor while we own the menu so Wayland
+         * keeps sending absolute motion. Release it before dropping focus. */
+        input->set_cursor_visible(input->ctx, open);
         if (open) {
             InterlockedExchange(&g_refresh_actions, 1);
             g_cursor_x = g_width * .5f;
@@ -190,7 +195,26 @@ HOST_API bool fpvhost_key(uint8_t vk, bool down, uint16_t repeats, uint8_t modif
     pthread_mutex_lock(&g_ui_lock);
     int key = ui_key_from_vk(vk);
     bool consumed = g_interactive;
-    bool reserved = key == FPV_KEY_F2 || key == FPV_KEY_F3 || (key == FPV_KEY_F1 && g_toggle != FPV_KEY_F1);
+    /* F4 remains the default in shared profiles. Only Ctrl+4 generates that
+     * logical key here. Leave explicitly rebound overlay keys alone. */
+    if (vk == PENGVIN_VK_4) {
+        bool start = down && !repeats && g_toggle == FPV_KEY_F4 &&
+            modifiers == PENGVIN_MOD_CTRL && g_host->input.window_focused();
+        if (start || (g_menu_chord && (!down || repeats))) {
+            if (start) {
+                fpv_input_key(g_toggle, 1);
+                fpv_input_key(g_toggle, 0);
+                ui_interactive(fpv_overlay_wants_input() != 0);
+            }
+            g_menu_chord = down;
+            pthread_mutex_unlock(&g_ui_lock);
+            return true;
+        }
+        g_menu_chord = false;
+    }
+    bool reserved = key == FPV_KEY_F2 || key == FPV_KEY_F3 ||
+        (key == FPV_KEY_F1 && g_toggle != FPV_KEY_F1) ||
+        (key == FPV_KEY_F4 && g_toggle == FPV_KEY_F4);
     bool alt_f4 = key == FPV_KEY_F4 && (modifiers & PENGVIN_MOD_ALT);
     if (alt_f4) consumed = false;
     if (g_toggle && key && !reserved && !alt_f4 && g_host->input.window_focused()) {
@@ -216,8 +240,7 @@ HOST_API bool fpvhost_key(uint8_t vk, bool down, uint16_t repeats, uint8_t modif
 
 static void ui_mouse_move(int32_t dx, int32_t dy) {
     float x, y;
-    /* libfpv draws its own pointer. Use absolute coordinates if available,
-     * otherwise integrate captured relative motion without showing a second cursor. */
+    /* Prefer host coordinates, with relative motion as a fallback. */
     if (!g_host->input.pointer_pos(&x, &y)) {
         x = g_cursor_x + (float)dx;
         y = g_cursor_y + (float)dy;
@@ -290,7 +313,7 @@ HOST_API void fpvhost_overlay(const pengvin_overlay_t *s) {
         g_toggle = g_overlay_key ? g_overlay_key : ui_settings_key();
         char key[32];
         overlay_key_name(g_toggle, key, sizeof key);
-        logf_("settings: PengVIn overlay (%s)", key);
+        logf_("settings: PengVIn overlay (%s)", g_toggle == FPV_KEY_F4 ? "Ctrl+4" : key);
     }
     bool focused = g_host->input.window_focused();
     if (!focused && g_focused) ui_release_inputs();

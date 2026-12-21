@@ -16,6 +16,7 @@ use zrox_rt::layout::Link;
 use crate::bridge::{self, Bridge};
 
 mod install;
+mod radio;
 pub use install::cache_dir;
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -60,6 +61,7 @@ fn last_error() -> String {
 }
 
 struct FlightHost {
+    gamepads: radio::Read,
     stop: unsafe extern "C" fn(),
     overlay: unsafe extern "C" fn(*const Overlay),
     key: unsafe extern "C" fn(u8, bool, u16, u8) -> bool,
@@ -74,6 +76,8 @@ impl FlightHost {
             let start: unsafe extern "C" fn(*const libc::c_char, *const HostApi) -> *mut Bridge =
                 std::mem::transmute(lib.symbol(c"fpvhost_start")?);
             let driver = Self {
+                // libfpvhost has a direct dependency on our bundled libfpv.
+                gamepads: std::mem::transmute(lib.symbol(c"fpv_pengvin_gamepads")?),
                 stop: std::mem::transmute(lib.symbol(c"fpvhost_stop")?),
                 overlay: std::mem::transmute(lib.symbol(c"fpvhost_overlay")?),
                 key: std::mem::transmute(lib.symbol(c"fpvhost_key")?),
@@ -115,22 +119,44 @@ fn receiver(api: Host, dir: &Path) -> Result<u64> {
 pub mod pad_block {
     use super::*;
     static UNTIL: AtomicU64 = AtomicU64::new(0);
-    pub fn set(flying: bool, settings: bool) {
+    static ORBIT_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+    // A tap gives control to the gameplay camera. Tracked LOS, chase and
+    // inspection also set "outside", but own a scripted camera instead.
+    pub(crate) fn orbit_view(outside: bool, tracked: bool, replay: bool) -> bool {
+        outside && !tracked && !replay
+    }
+
+    pub(crate) fn look_axis(c: zrox::controls::Control) -> bool {
+        matches!(c, zrox::controls::LOOK_LR | zrox::controls::LOOK_UD)
+    }
+
+    pub(super) fn title_mask(flying: bool, settings: bool, orbit: bool) -> u32 {
+        if settings {
+            input::BLOCK_KEYBOARD | input::BLOCK_MOUSE | input::BLOCK_ALL_PAD
+        } else if flying && !orbit {
+            input::BLOCK_MOUSE
+        } else {
+            0
+        }
+    }
+
+    pub fn set(flying: bool, settings: bool, orbit: bool) {
         let until = if flying && !settings {
             zrox_rt::sys::now_ms() + 250
         } else {
             0
         };
         UNTIL.store(until, Ordering::Release);
-        if settings {
-            host()
-                .input()
-                .block_title(input::BLOCK_KEYBOARD | input::BLOCK_MOUSE | input::BLOCK_ALL_PAD);
-        } else if flying {
+        ORBIT_UNTIL.store(if orbit { until } else { 0 }, Ordering::Release);
+        let mask = title_mask(flying, settings, orbit);
+        if mask != 0 {
+            host().input().block_title(mask);
+        }
+        if flying && !settings {
             // A whole-keyboard block would also hide the first Escape edge.
             // Suppress title input only. Other mods still receive their events.
             let api = host();
-            api.input().block_title(input::BLOCK_MOUSE);
             let ext = api.input_ext();
             for vk in 1..=u8::MAX {
                 if vk != input::VK_ESCAPE {
@@ -139,6 +165,23 @@ pub mod pad_block {
             }
         }
     }
+    // PengVIn delivers motion, buttons and the wheel together. Only a
+    // movement-only sample goes to the gameplay camera during orbit.
+    pub(super) fn consume_mouse(buttons: u8, wheel: i32) -> bool {
+        (buttons != 0 || wheel != 0) && zrox_rt::sys::now_ms() < ORBIT_UNTIL.load(Ordering::Acquire)
+    }
+
+    #[test]
+    fn orbit_passes_motion_and_still_swallows_clicks_and_wheel() {
+        ORBIT_UNTIL.store(zrox_rt::sys::now_ms() + 250, Ordering::Release);
+        assert!(!consume_mouse(0, 0));
+        assert!(consume_mouse(1, 0));
+        assert!(consume_mouse(2, 0));
+        assert!(consume_mouse(0, -1));
+        ORBIT_UNTIL.store(0, Ordering::Release);
+        assert!(!consume_mouse(1, 0));
+    }
+
     pub fn filter(pad: &mut Pad) -> u32 {
         if zrox_rt::sys::now_ms() >= UNTIL.load(Ordering::Acquire) {
             return 0;
@@ -155,27 +198,63 @@ pub mod pad_block {
     }
 }
 
-// The SDK's raw key table also includes keys captured by other menus and by
-// the binding wizard. Only an event actually delivered here can start a hold.
+// Only a delivered, unmodified-by-Alt-or-Shift Ctrl chord may start an
+// action. Keep it latched to the number until release, even if Ctrl goes up
+// first. This preserves the shared script's tap/hold timing on both platforms.
+#[derive(Default)]
 struct FlightKeys(AtomicU8);
 static KEYS: FlightKeys = FlightKeys(AtomicU8::new(0));
+static MASK_CTRL: AtomicBool = AtomicBool::new(false);
 
 impl FlightKeys {
-    fn event(&self, vk: u8, down: bool, repeats: u16, consumed: bool) {
-        if !(input::VK_F1..=input::VK_F3).contains(&vk) {
-            return;
+    const VIEW: u8 = 1;
+    const FLY: u8 = 2;
+    const FLIP: u8 = 4;
+    const CHASE: u8 = 8;
+
+    fn event(
+        &self,
+        vk: u8,
+        down: bool,
+        repeats: u16,
+        modifiers: u8,
+        focused: impl FnOnce() -> bool,
+    ) -> bool {
+        let bit = match vk {
+            input::VK_1 => Self::VIEW,
+            input::VK_2 => Self::FLY,
+            input::VK_3 => Self::FLIP,
+            input::VK_F1 => Self::CHASE,
+            _ => return false,
+        };
+        if !down {
+            return self.0.fetch_and(!bit, Ordering::AcqRel) & bit != 0;
         }
-        let bit = 1 << (vk - input::VK_F1);
-        if !down || consumed {
+        if repeats != 0 {
+            return self.0.load(Ordering::Acquire) & bit != 0;
+        }
+        if modifiers != input::MOD_CTRL || !focused() {
             self.0.fetch_and(!bit, Ordering::AcqRel);
-        } else if repeats == 0 {
-            self.0.fetch_or(bit, Ordering::AcqRel);
+            return false;
+        }
+        self.0.fetch_or(bit, Ordering::AcqRel);
+        true
+    }
+
+    // Expose the original logical keys only inside the script. In particular
+    // Ctrl+1 is a normal view press. Only Ctrl+F1 sets the chase modifier.
+    fn logical_down(&self, vk: u8, held: impl Fn(u8) -> bool) -> bool {
+        let bits = self.0.load(Ordering::Acquire);
+        let pressed = |bit, key| bits & bit != 0 && held(key);
+        match vk {
+            input::VK_F1 => pressed(Self::VIEW, input::VK_1) || pressed(Self::CHASE, input::VK_F1),
+            input::VK_F2 => pressed(Self::FLY, input::VK_2),
+            input::VK_F3 => pressed(Self::FLIP, input::VK_3),
+            input::VK_CONTROL => pressed(Self::CHASE, input::VK_F1),
+            _ => held(vk),
         }
     }
-    fn accepts(&self, vk: u8) -> bool {
-        !(input::VK_F1..=input::VK_F3).contains(&vk)
-            || self.0.load(Ordering::Acquire) & (1 << (vk - input::VK_F1)) != 0
-    }
+
     fn clear(&self) {
         self.0.store(0, Ordering::Release);
     }
@@ -186,18 +265,22 @@ fn flight_focus() -> bool {
 }
 
 fn key_down(vk: u8) -> bool {
-    if !KEYS.accepts(vk) {
-        return false;
+    KEYS.logical_down(vk, |key| host().input().is_key_down(key))
+}
+
+// Consuming a key does not consume its modifier in PengVIn. Keep Ctrl out
+// of the title for the remainder of a shortcut, including the menu close.
+fn mask_shortcut_ctrl(api: Host) {
+    let ext = api.input_ext();
+    for key in [input::VK_CONTROL, input::VK_LCONTROL, input::VK_RCONTROL] {
+        ext.block_key(key);
     }
-    let input = host().input();
-    input.is_key_down(vk)
-        || (vk == input::VK_CONTROL
-            && (input.is_key_down(input::VK_LCONTROL) || input.is_key_down(input::VK_RCONTROL)))
 }
 
 struct LarpFpv {
     api: Host,
     worker: FlightHost,
+    radio: radio::Router,
     link: Option<&'static Link>,
     video: Option<u64>,
     ready: AtomicBool,
@@ -229,6 +312,17 @@ impl LarpFpv {
         let worker = FlightHost::start(api, &dir, &data)?;
         let mut video = None;
         if link.is_some() {
+            if !crate::camera_guard::stage(api) {
+                api.log(
+                    LogLevel::Warn,
+                    "Camera guard unavailable, using script camera recovery",
+                );
+            } else {
+                api.log(
+                    LogLevel::Info,
+                    "Camera guard staged at the script camera override",
+                );
+            }
             if !crate::listener::stage(api) {
                 api.log(
                     LogLevel::Warn,
@@ -247,7 +341,7 @@ impl LarpFpv {
         api.log(
             LogLevel::Info,
             &format!(
-                "LarpFPV {} ready, bridge v16, title={}, receiver={}",
+                "LarpFPV {} ready, bridge v16, title={}, receiver={}, shortcuts=Ctrl+1/2/3/4, chase=Ctrl+F1, radio isolation=SDL",
                 env!("CARGO_PKG_VERSION"),
                 link.is_some(),
                 video.is_some()
@@ -257,6 +351,7 @@ impl LarpFpv {
             api,
             link,
             worker,
+            radio: radio::Router::default(),
             video,
             ready: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
@@ -277,8 +372,20 @@ impl NativeMod for LarpFpv {
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
+        if MASK_CTRL.load(Ordering::Acquire) {
+            let input = self.api.input();
+            if input.window_focused()
+                && [input::VK_LCONTROL, input::VK_RCONTROL, input::VK_CONTROL]
+                    .iter()
+                    .any(|&vk| input.is_key_down(vk))
+            {
+                mask_shortcut_ctrl(self.api);
+            } else {
+                MASK_CTRL.store(false, Ordering::Release);
+            }
+        }
         if bridge::get().is_ok_and(|b| b.overlay_open()) {
-            pad_block::set(false, true);
+            pad_block::set(false, true, false);
         }
         let Some(link) = self.link else { return };
         if !flight_focus() {
@@ -307,20 +414,36 @@ impl NativeMod for LarpFpv {
         if self.stopped.load(Ordering::Acquire) {
             return false;
         }
-        let consumed = unsafe { (self.worker.key)(vk, down, repeats, modifiers) };
-        KEYS.event(vk, down, repeats, consumed);
+        let flight = KEYS.event(vk, down, repeats, modifiers, flight_focus);
+        let consumed = flight || unsafe { (self.worker.key)(vk, down, repeats, modifiers) };
+        if consumed
+            && down
+            && repeats == 0
+            && modifiers == input::MOD_CTRL
+            && (flight || vk == input::VK_4)
+        {
+            MASK_CTRL.store(true, Ordering::Release);
+            mask_shortcut_ctrl(self.api);
+        }
+        if matches!(
+            vk,
+            input::VK_LCONTROL | input::VK_RCONTROL | input::VK_CONTROL
+        ) && modifiers & input::MOD_CTRL == 0
+        {
+            MASK_CTRL.store(false, Ordering::Release);
+        }
         consumed
     }
     fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
         !self.stopped.load(Ordering::Acquire)
-            && unsafe { (self.worker.mouse)(buttons, dx, dy, wheel) }
+            && (unsafe { (self.worker.mouse)(buttons, dx, dy, wheel) }
+                || pad_block::consume_mouse(buttons, wheel))
     }
-    fn on_gamepad(&self, _: u32, connected: bool, pad: &mut Pad) -> u32 {
-        if connected && !self.stopped.load(Ordering::Acquire) {
-            pad_block::filter(pad)
-        } else {
-            0
+    fn on_gamepad(&self, slot: u32, connected: bool, pad: &mut Pad) -> u32 {
+        if self.stopped.load(Ordering::Acquire) {
+            return 0;
         }
+        self.radio.route(self.worker.gamepads, slot, connected, pad)
     }
     fn shutdown(&self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
@@ -348,22 +471,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_delivered_presses_can_start_flight_actions() {
-        let keys = FlightKeys(AtomicU8::new(0));
-        for vk in input::VK_F1..=input::VK_F3 {
-            assert!(!keys.accepts(vk));
-            keys.event(vk, true, 0, true);
-            assert!(!keys.accepts(vk));
-            keys.event(vk, true, 0, false);
-            assert!(keys.accepts(vk));
+    fn pengvin_chords_keep_their_action_until_the_trigger_is_released() {
+        use input::*;
+        for (trigger, logical) in [(VK_1, VK_F1), (VK_2, VK_F2), (VK_3, VK_F3), (VK_F1, VK_F1)] {
+            let keys = FlightKeys::default();
+            let held = |key| key == trigger || key == VK_LCONTROL;
+            for modifiers in [0, MOD_SHIFT, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_SHIFT] {
+                assert!(!keys.event(trigger, true, 0, modifiers, || true));
+                assert!(!keys.logical_down(logical, held));
+            }
+            assert!(!keys.event(trigger, true, 0, MOD_CTRL, || false));
+            assert!(!keys.event(trigger, true, 1, MOD_CTRL, || true));
+            assert!(keys.event(trigger, true, 0, MOD_CTRL, || true));
+            assert!(keys.logical_down(logical, held));
+            assert_eq!(keys.logical_down(VK_CONTROL, held), trigger == VK_F1);
+            assert!(!keys.logical_down(logical, |_| false));
+            assert!(!keys.event(VK_LCONTROL, false, 0, 0, || true));
+            assert!(keys.event(trigger, true, 1, 0, || true));
+            assert!(keys.logical_down(logical, |key| key == trigger));
+            assert!(keys.event(trigger, false, 0, 0, || true));
+            assert!(!keys.logical_down(logical, held));
+            assert!(keys.event(trigger, true, 0, MOD_CTRL, || true));
             keys.clear();
-            keys.event(vk, true, 1, false);
-            assert!(!keys.accepts(vk));
-            keys.event(vk, true, 0, false);
-            keys.event(vk, false, 0, false);
-            assert!(!keys.accepts(vk));
+            assert!(!keys.event(trigger, true, 1, MOD_CTRL, || true));
+            assert!(!keys.logical_down(logical, held));
         }
-        assert!(keys.accepts(input::VK_CONTROL));
+    }
+
+    #[test]
+    fn bare_function_keys_and_numpad_do_not_start_flights() {
+        use input::*;
+        let keys = FlightKeys::default();
+        for vk in [VK_F1, VK_F2, VK_F3, VK_F4, VK_1, VK_2, VK_3, VK_4] {
+            assert!(!keys.event(vk, true, 0, 0, || true));
+        }
+        for vk in [VK_F2, VK_F3, VK_F4, VK_4, 0x61, 0x62, 0x63, 0x64] {
+            assert!(!keys.event(vk, true, 0, MOD_CTRL, || true));
+        }
+        for vk in [VK_F1, VK_F2, VK_F3, VK_CONTROL] {
+            assert!(!keys.logical_down(vk, |_| true));
+        }
+        assert!(keys.logical_down(VK_ESCAPE, |_| true));
+    }
+
+    #[test]
+    fn mouse_look_only_in_the_regular_outside_view() {
+        use pad_block::{look_axis, orbit_view, title_mask};
+        assert!(orbit_view(true, false, false));
+        assert!(!orbit_view(false, false, false));
+        assert!(!orbit_view(true, true, false));
+        assert!(!orbit_view(true, false, true));
+        assert_eq!(title_mask(true, false, true), 0);
+        assert_eq!(title_mask(true, false, false), input::BLOCK_MOUSE);
+        assert_eq!(title_mask(false, false, false), 0);
+        assert_eq!(
+            title_mask(true, true, true),
+            input::BLOCK_MOUSE | input::BLOCK_KEYBOARD | input::BLOCK_ALL_PAD
+        );
+        let allowed: Vec<_> = crate::FLY_BLOCKED
+            .into_iter()
+            .filter(|c| look_axis(*c))
+            .collect();
+        assert_eq!(allowed, [zrox::controls::LOOK_LR, zrox::controls::LOOK_UD]);
     }
 
     #[test]

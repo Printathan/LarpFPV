@@ -159,6 +159,9 @@ fn parse(text: &str) -> Vec<Line> {
 fn render(lines: &[Line]) -> String {
     let mut out = String::new();
     if lines.is_empty() {
+        #[cfg(target_os = "linux")]
+        out.push_str(&HEADER.replace("F3", "Ctrl+3"));
+        #[cfg(not(target_os = "linux"))]
         out.push_str(HEADER);
     }
     for l in lines {

@@ -15,9 +15,11 @@ The SDK root must contain `crates/pengvin-mod/include/pengvin_mod.h`. A library-
 
 The first build downloads the [v0.15.0 developer ZIP](https://github.com/Printathan/LarpFPV/releases/download/v0.15.0/LarpFPV-source-v0.15.0.zip). For an offline build add `--source-zip /path/to/LarpFPV-source-v0.15.0.zip`. Both paths require SHA-256 `fc4a5920ba648ec91267f2af5bd7596b8834de406d6d98ff43aa01f5dd2e0de9`.
 
-Only the clean source snapshots for libfpv 1.8.0 and its dependencies, INAV 9.0.1 and JSBSim 1.2.3 are extracted. The archive's `REBUILD.md` records their commit IDs. The mod, aircraft adapters, XML files and patches come from this checkout. The script applies the 21 shared libfpv patches, the SDL and Betaflight patches and two Linux patches. CMake applies libfpv's own Betaflight and SimITL series during configuration.
+Only the clean source snapshots for libfpv 1.8.0 and its dependencies, INAV 9.0.1 and JSBSim 1.2.3 are extracted. The archive's `REBUILD.md` records their commit IDs. The mod, aircraft adapters, XML files and patches come from this checkout. The script applies the 21 shared libfpv patches, the SDL and Betaflight patches, one Linux Betaflight patch and three Linux libfpv patches. CMake applies libfpv's own Betaflight and SimITL series during configuration.
 
 The Linux patches load the wings, restore the ELF export map omitted from the Windows source archive and build a single file with SONAME `libfpv.so`. They place Betaflight's writable parameter registry after `.data` to keep it in a non-executable segment. The Windows build continues using the original patch series.
+
+Linux libfpv patch 0002 updates the PengVIn overlay's default shortcut labels. Patch 0003 publishes ordinary SDL gamepads through `fpv_pengvin_gamepads` and adds input tests. Keep these changes in `patches/` and the expected series count in `tools/linux/sim.py`. The native PengVIn entry library requires the matching rebuilt simulator. A clean build needs no edits under the generated `sim/src` tree.
 
 Use `--prepare-only` to extract and check the local patch series without compiling. The build keeps the prepared trees under `<build>/src` for successive builds and for relinking. After changing patches, use a new build directory. The host needs `<build>/src/libfpv/include` and links against the staged `libfpv.so` with a runtime search path of `$ORIGIN`.
 
