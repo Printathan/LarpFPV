@@ -25,7 +25,7 @@ unsafe fn stream(addon: Option<(*const u8, u64, u32, bool)>) -> Status {
         ($addr:expr, ($($ty:ty),*) -> $out:ty) => {{
             let addr:usize=$addr;
             if !(base+0x1000..base+0xb06d000).contains(&addr) {return Err("unexpected stream method");}
-            core::mem::transmute::<usize,unsafe extern "system" fn($($ty),*) -> $out>(addr)
+            core::mem::transmute::<usize,unsafe extern "win64" fn($($ty),*) -> $out>(addr)
         }}
     }
 
@@ -143,13 +143,19 @@ pub fn report_types() {
 
 static SPIN: AtomicU32 = AtomicU32::new(u32::MAX);
 fn spin_register() -> Status {
-    let root = zrox_rt::win32::env_var("LOCALAPPDATA").ok_or("no local app data")?;
-    if root.as_bytes().get(1..3) != Some(b":\\") {
-        return Err("expected local absolute path");
-    }
+    #[cfg(target_os = "linux")]
+    let dir = crate::pengvin::cache_dir().ok_or("no verified Linux cache")?;
+    #[cfg(not(target_os = "linux"))]
+    let dir = {
+        let root = zrox_rt::win32::env_var("LOCALAPPDATA").ok_or("no local app data")?;
+        if root.as_bytes().get(1..3) != Some(b":\\") {
+            return Err("expected local absolute path");
+        }
+        alloc::format!(r"{}\{}", root, crate::spin_files::CACHE)
+    };
     let mut paths = alloc::vec::Vec::new();
     for (name, key, j, size, sum) in crate::spin_files::FILES {
-        let mut path = alloc::format!(r"{}\{}\{}", root, crate::spin_files::CACHE, name);
+        let mut path = alloc::format!("{}{}{}", dir, if cfg!(target_os = "linux") { "/" } else { "\\" }, name);
         if path.len() >= 250 || path.contains('\0') {
             return Err("bad spin path");
         }
@@ -218,14 +224,17 @@ impl Airframe {
     // Frame, moving parts, then complete static fallback. Quad groups have two
     // blade hands. Wings have a pusher and one or two sets of paired linkages.
     pub fn meshes(self) -> Option<core::ops::Range<usize>> {
-        use crate::spin_files::{CHUPITO_INDEX, MOJITO_INDEX};
+        use crate::spin_files::{CHUPITO_INDEX, MOJITO_INDEX, SANTA_INDEX, ERA_INDEX};
         Some(match self {
             Self::Stock => return None,
             Self::Five => 0..4,
+            Self::Era => ERA_INDEX..ERA_INDEX + 4,
+            Self::EraNano => ERA_INDEX..ERA_INDEX + 6,
             Self::Air65 => 4..8,
             Self::Meteor75 => 8..12,
             Self::Chupito => CHUPITO_INDEX..MOJITO_INDEX,
             Self::MojitoGT => MOJITO_INDEX..MOJITO_INDEX + 15,
+            Self::Sleigh => SANTA_INDEX..ERA_INDEX,
         })
     }
 }

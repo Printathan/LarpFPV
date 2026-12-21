@@ -1,0 +1,19 @@
+{
+    "version": 1,
+    "name": "itsFPV x T-Hobby 2306.5 1750KV",
+    "fileName": "itsfpv-t-hobby-2306-5-1750kv",
+    "buildIn": false,
+    "description": "T-Hobby lists 33.4 g including cables and 0.95 A idle at 10 V. The effective motor, ESC and wire resistance, thermal model and imbalance use Freestyler estimates.",
+    "motorKV": 1750.0,
+    "motorR": 0.125,
+    "motorI0": 0.95,
+    "motorRth": 7.0,
+    "motorCth": 18.0,
+    "motorMaxT": 128.0,
+    "motorImbalance": {
+        "x": 8.0,
+        "y": 5.0,
+        "z": 4.0
+    },
+    "mass": 0.0334
+}

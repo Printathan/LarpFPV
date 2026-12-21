@@ -26,7 +26,7 @@ try {
     ) | Set-Content bridge.inc
     Get-NativeSection (Get-Content "$root/mod/src/model.rs" -Raw) '^pub fn rows\([\s\S]*?^}' | Set-Content rows.inc
     Get-NativeSection (Get-Content "$root/mod/src/spin.rs" -Raw) '^fn phase_step\([\s\S]*?^fn rotor_basis\([\s\S]*?^}' | Add-Content scan.rs
-    Copy-Item "$root/mod/src/chase.rs" .
+    Copy-Item "$root/mod/src/chase.rs","$root/mod/src/gait.rs","$root/tools/santa/test_motion.rs" .
     Get-Content "$PSScriptRoot/test_native.rs" -Raw | Add-Content scan.rs
     rustc --edition 2021 -C linker=rust-lld -C panic=abort -O -o test-native.exe scan.rs --extern "libm=$($math.FullName)"
     if ($LASTEXITCODE) { throw 'Chupito probe build failed' }

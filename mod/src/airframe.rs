@@ -7,26 +7,43 @@ pub enum Airframe {
     #[default]
     Stock,
     Five,
+    Era,
+    EraNano,
     Air65,
     Meteor75,
     Chupito,
     MojitoGT,
+    Sleigh,
 }
 
 impl Airframe {
+    pub fn era(self) -> bool {
+        matches!(self, Self::Era | Self::EraNano)
+    }
+
+    pub fn open_five(self) -> bool {
+        self == Self::Five || self.era()
+    }
+
     pub fn wing(self) -> bool {
-        matches!(self, Self::Chupito | Self::MojitoGT)
+        matches!(self, Self::Chupito | Self::MojitoGT | Self::Sleigh)
     }
 
     /// Check live geometry first. An old preset on disk can briefly lag a change
     /// in the flight menu, and another ducted aircraft can use the same prop.
     pub fn candidate(p: &Props) -> Self {
-        // Both wings have one pusher. Bit 30 disambiguates their live and
-        // recorded samples, including older recordings where it was clear.
+        // Wing samples use one hub. Bit 28 selects the sleigh and bit 30
+        // selects the GT. Older recordings with neither bit use the Chupito.
         if p.wing() {
+            if p.sleigh() { return Self::Sleigh; }
             return if p.mojito() { Self::MojitoGT } else { Self::Chupito };
         }
         if p.five_inch() {
+            // Live and replay frames carry the actual preset. Both ERA
+            // variants otherwise have identical 5.1-inch propellers.
+            if p.broken & (1 << 27) != 0 {
+                return if p.broken & (1 << 26) != 0 { Self::EraNano } else { Self::Era };
+            }
             return Self::Five;
         }
         if !p.ducted || p.blades != 3 {
@@ -72,9 +89,10 @@ impl Airframe {
     pub fn hub(self) -> (f32, f32) {
         match self {
             Self::Five => (0.079549514, 0.0303),
+            Self::Era | Self::EraNano => (0.090, 0.030),
             Self::Air65 => (0.023, 0.026),
             Self::Meteor75 => (0.0286, 0.032),
-            Self::Stock | Self::Chupito | Self::MojitoGT => (0.0, 0.0),
+            Self::Stock | Self::Chupito | Self::MojitoGT | Self::Sleigh => (0.0, 0.0),
         }
     }
 
@@ -105,11 +123,13 @@ impl Airframe {
     pub fn drop_m(self) -> f32 {
         match self {
             Self::Stock => 0.085,
-            Self::Five => 0.047,
+            Self::Five | Self::Era | Self::EraNano => 0.047,
             Self::Air65 => 0.038,
             Self::Meteor75 => 0.043,
             // The wing mesh is authored about the centre of gravity.
             Self::Chupito | Self::MojitoGT => 0.0,
+            // Santa's coach and the team share a runner/hoof ground plane.
+            Self::Sleigh => 0.900,
         }
     }
 }

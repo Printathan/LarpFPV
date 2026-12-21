@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Dedicated DLL keeps the INAV and Betaflight C symbols in separate images.
+// A private module keeps the INAV and Betaflight C symbols in separate images.
 #include "chupito.h"
 #include "dynamics/dynamics.h"
 #include "inav/inav.h"
@@ -45,7 +45,12 @@ int init(const char *assets) {
     try { return wing_init(assets); } catch (...) { return 0; }
 }
 }
-extern "C" __declspec(dllexport) const ChupitoApi *chupito_access(unsigned abi) {
+#ifdef _WIN32
+#define WING_EXPORT __declspec(dllexport)
+#else
+#define WING_EXPORT __attribute__((visibility("default")))
+#endif
+extern "C" WING_EXPORT const ChupitoApi *chupito_access(unsigned abi) {
     static const ChupitoApi api{init, start, run, wing_close, contact};
     return abi == kChupitoAbi ? &api : nullptr;
 }

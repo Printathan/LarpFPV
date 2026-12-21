@@ -8,13 +8,13 @@ use std::{
 };
 use vicerpf_core::{exe::Exe, rpf::Archive};
 #[path = "../../mod/src/spin_files.rs"]
-mod manifest;
+pub(crate) mod manifest;
 use manifest::FILES;
 #[path = "fin_lights.rs"]
 mod fin_lights;
 
 // Verify complete resources before the game sees them, including on warm starts.
-const DIGESTS: [&str; 43] = [
+const DIGESTS: [&str; 64] = [
     "3d6aebde6e9e17f1113dba2e956c1ca7712060ebdb3db31fbea305bad74bcade",
     "ddff6ad9c9779f737479dfa042b87a0595629b022df516b832b73261501fed06",
     "9963efa21aab2ac65c6cfcfdd2f8b7358f650bba934df8257a7ac08feb45e9df",
@@ -57,12 +57,33 @@ const DIGESTS: [&str; 43] = [
     "1f11aeddc1ea60dc9fe5cbcd6da6c3c8a0fc4c78548cfbf2ac1ecc774f99e361",
     "81081fe278af384e52877fd8c2594024acc096e45af917d8dae21296d4a281f7",
     "4fb33b88dc07764877f6149dbf270305344aec08c3f035509c6210500c35ba1b",
-    "9152b2d1abf42effa481247b6fe179d57b5caf971d7f9653366437b549ff507c",
+    "cc436af77d7499430d18aa79edf2a7195c48a1d1f112309b0a9b7693831507a5",
+    "30eb49fd30ea95130015bd2f69d013b86859f8ed225f49229de24562af7390fb",
+    "2e2635072d7113a8acc70537a59d641059155773a1b1d3fe3aa68aeefa342f83",
+    "c942bd0bec6059a26a26c25dd721462cbcef1bed3e7e03f9d3cf6f326f3551fe",
+    "68328ffa89f77cafe420c96699b6d3f92d4933867e09268689ae761a5f4dfcd8",
+    "09edf00c55c66b382651927d823f362ad95d530ec8fe61553a6e11c5c078c464",
+    "78dee0e1ca807123035520bf47c36524e7ed046a265dd9445514bc2f6dc856e5",
+    "94fd03fb7811f2798dedc752ebbbd68ac5dd32a21e2b47897012b2f696eaa6f8",
+    "33eb255ee82d3b9973ed3717d3878ced70169a0945d7795991e69c4de7b328bb",
+    "baa674572426db02ec45d638b5814c23d848dc2e4429b29d6c38e873b6d0d6cc",
+    "b4007773ddec3cdbafaf3386f8bc756ef5c6eca21b6a2eaab24b3b7bcec44dbb",
+    "1ff36c44528426706fa689aa607e02c2573cd6632414e50b6c1d6e515bbe1534",
+    "7736109b9f1ed1e4e5ee7982191601db645007ebbf9e8421a418c4fa1447d824",
+    "1aefb04cfb7844308aaae767ba83c8726bf3c2e6fcc69cfe03ed95a86aea5adf",
+    "7134927955f4b4152d7c21542512e1fc0ab9f354267eaec3a56e2cb30da5bbc5",
+    "d1471456d98075f2f13693511a9b16163f655ec63a74fe7c5f7267df1d67d847",
+    "b1c0f518104097122b35fb60f34b3922279e322592ea76685ee984668d256a2e",
+    "9862dc0e7f0e0b6ef70160e11994be779dbcdf9d55fe8d8bbd02db3a455813cc",
+    "f8e69fb701fe30edcce1c58abc73153f2204ae146d55ec39629b272fd7354188",
+    "72bdd71c83b6a09b16c0e8f2fedecac92d0cdfcd9206fe55a06a109bab5991f9",
+    "7207d339e8b3cfbfcbf9481b80ed69a15fc026bcfa792bb861398dee470a4d09",
+    "bac3a1568cc81e072b06492f4002262c2a2098a8f9ffd2676da6b8e59cf27873",
 ];
 fn verified(i: usize, data: &[u8]) -> bool {
     format!("{:x}", Sha256::digest(data)) == DIGESTS[i]
 }
-const MESHES: [(&[u8], u64); 42] = [
+const MESHES: [(&[u8], u64); 63] = [
     (
         include_bytes!("../quad/lfpv5_frame.mesh"),
         0x0a925b05dfdc4900,
@@ -231,6 +252,90 @@ const MESHES: [(&[u8], u64); 42] = [
         include_bytes!("../quad/lfpv_mojito_static.mesh"),
         0x8fcc7e6853d03d00,
     ),
+    (
+        include_bytes!("../quad/lfpv_santa_suit.mesh"),
+        0x5e3caf804fdd5700,
+    ),
+    (
+        include_bytes!("../quad/lfpv_santa_head.mesh"),
+        0x1523fc5e33749700,
+    ),
+    (
+        include_bytes!("../quad/lfpv_santa_lines.mesh"),
+        0x144c274751ff9800,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer.mesh"),
+        0x9c442d2b489d3d00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_fore_a_upper.mesh"),
+        0x197c30db0da11d00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_fore_a_lower.mesh"),
+        0x76278f8fd5f29c00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_fore_b_upper.mesh"),
+        0xb69389c35f696400,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_fore_b_lower.mesh"),
+        0x4a146800704afb00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_hind_a_upper.mesh"),
+        0xc6cb544c9fb31b00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_hind_a_lower.mesh"),
+        0x5eee662442513c00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_hind_b_upper.mesh"),
+        0xbfc196a5f73ee000,
+    ),
+    (
+        include_bytes!("../quad/lfpv_deer_hind_b_lower.mesh"),
+        0xfa05238fae0ded00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_santa_trace.mesh"),
+        0xfe50e2cc594d4a00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_sleigh_off.mesh"),
+        0x46974a7b3d4e3700,
+    ),
+    (
+        include_bytes!("../quad/lfpv_sleigh.mesh"),
+        0xe7427aa3bd5b7000,
+    ),
+    (
+        include_bytes!("../quad/lfpv_era_frame.mesh"),
+        0xd03b4fe9ed9aed00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_era_a.mesh"),
+        0xc90e32deb05a3600,
+    ),
+    (
+        include_bytes!("../quad/lfpv_era_b.mesh"),
+        0xf2388096fafd5d00,
+    ),
+    (
+        include_bytes!("../quad/lfpv_era_static.mesh"),
+        0x3073f40a7b41e700,
+    ),
+    (
+        include_bytes!("../quad/lfpv_era_nano.mesh"),
+        0xff27fabf132e3800,
+    ),
+    (
+        include_bytes!("../quad/lfpv_era_n_static.mesh"),
+        0xe1733518538d3500,
+    ),
 ];
 
 fn get(b: &[u8], o: usize) -> u32 {
@@ -259,7 +364,7 @@ fn drawable(sources: &Sources, i: usize) -> Vec<u8> {
     let (mesh, id) = MESHES[i];
     // The optional dark variants reuse the exact same baked geometry.
     let shell;
-    let mesh = if i >= manifest::UNLIT_INDEX {
+    let mesh = if (manifest::UNLIT_INDEX..manifest::SANTA_INDEX).contains(&i) {
         shell = fin_lights::shell_only(mesh);
         shell.as_slice()
     } else {
@@ -361,7 +466,7 @@ fn types(mut b: Vec<u8>) -> Vec<u8> {
     // The checked source already has pointers to these consecutive records.
     // Expose only the private definitions, not the remaining unused records.
     const N: usize = MESHES.len();
-    const _: () = assert!(N < 178 && N + 1 == FILES.len() && manifest::BOXER_INDEX.is_multiple_of(4) && N == manifest::UNLIT_INDEX + 4);
+    const _: () = assert!(N < 178 && N + 1 == FILES.len() && manifest::BOXER_INDEX.is_multiple_of(4) && N == manifest::ERA_INDEX + 6 && manifest::ERA_INDEX == manifest::SANTA_INDEX + 15);
     short(&mut b, 0x9a180, N as u16);
     short(&mut b, 0x9a182, N as u16);
     w(&mut b, 0x99830 + 2 * 16 + 4, (N * 8) as u32);
@@ -415,9 +520,20 @@ fn read(exe: &Exe, levels: &Archive, group: u64, key: u64, hash: &str) -> Result
     Ok(data)
 }
 pub fn directory() -> Result<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("no local app data")?);
-    ensure!(path.is_absolute(), "relative local app data");
-    Ok(path.join(manifest::CACHE))
+    #[cfg(target_os = "linux")]
+    {
+        let root = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
+            .context("no per-user cache directory")?;
+        ensure!(root.is_absolute(), "relative cache directory");
+        Ok(root.join(manifest::CACHE.replace('\\', "/")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("no local app data")?);
+        ensure!(path.is_absolute(), "relative local app data");
+        Ok(path.join(manifest::CACHE))
+    }
 }
 fn resources(game: &Path) -> Result<(Sources, Vec<u8>)> {
     let exe = Exe::load(game)?;

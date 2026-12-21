@@ -1,0 +1,10 @@
+Santa's Sleigh audio
+
+The sleigh bells use edited samples of "Sleigh Bells Shaking" by se2001,
+released under CC0 1.0 Universal.
+https://freesound.org/people/se2001/sounds/478601/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The four original lines were rendered with the am_santa voice in Kokoro-82M.
+https://huggingface.co/hexgrad/Kokoro-82M
+The model and speech engine are not included in the mod.

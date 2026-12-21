@@ -5,12 +5,16 @@
 //! Only while libfpv hears the drone from the pilot (its "Hear the drone from" setting: the pilot,
 //! nowhere, or Auto on the F1 outside view); otherwise the game is heard from the drone.
 
+#[cfg(not(target_os = "linux"))]
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+#[cfg(not(target_os = "linux"))]
 use zrox::hooks;
 use zrox::Vec3;
+#[cfg(not(target_os = "linux"))]
 use zrox_rt::hooks::CallSite;
+#[cfg(not(target_os = "linux"))]
 use zrox_rt::layout::game::SUPPORTED;
 
 /// `void GetFinalFrameMatrix(Mat44*)`: rows right, forward, up, position (game build 1.0.2.1).
@@ -23,6 +27,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Player head x, y, z and facing x, y (f32 bits).
 static PLAYER: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
 
+#[cfg(not(target_os = "linux"))]
 pub fn install() {
     let site = CallSite { call_rva: LISTENER_CALL_RVA, original_rva: FRAME_MATRIX_RVA, replacement: listener_matrix as *const c_void };
     // SAFETY: game build 1.0.2.1 (the loader links only into it); the SDK checks that the site is
@@ -44,13 +49,37 @@ pub fn set_player(head: Option<(Vec3, Vec3)>) {
 }
 
 /// Returns what the getter returned (RAX), in case the caller reads the matrix pointer from it.
-unsafe extern "system" fn listener_matrix(out: *mut f32) -> *mut f32 {
-    let original: unsafe extern "system" fn(*mut f32) -> *mut f32 =
+#[cfg(not(target_os = "linux"))]
+unsafe extern "win64" fn listener_matrix(out: *mut f32) -> *mut f32 {
+    let original: unsafe extern "win64" fn(*mut f32) -> *mut f32 =
         core::mem::transmute(hooks::game_base() + FRAME_MATRIX_RVA as usize);
     let ret = original(out);
-    if !ACTIVE.load(Ordering::Acquire) {
-        return ret;
+    update(out);
+    ret
+}
+
+// PengVIn stages the one call before boot. Only the microphone's copy changes.
+#[cfg(target_os = "linux")]
+pub fn stage(host: pengvin_mod::Host) -> bool {
+    use pengvin_mod::hooks::Regs;
+    use std::cell::Cell;
+    thread_local! { static FRAME: Cell<usize> = const { Cell::new(0) }; }
+    unsafe extern "C" fn save(_: usize, regs: *mut Regs) {
+        FRAME.set((*regs).rcx as usize);
     }
+    unsafe extern "C" fn finish(_: usize, _: *mut Regs) {
+        let out = FRAME.replace(0);
+        if out != 0 && out.is_multiple_of(4) { update(out as *mut f32); }
+    }
+    let base = host.title_base();
+    unsafe {
+        host.hooks().stage_call(base + LISTENER_CALL_RVA as usize, base + FRAME_MATRIX_RVA as usize,
+            Some(save), Some(finish), 0, None, false)
+    }
+}
+
+unsafe fn update(out: *mut f32) {
+    if !ACTIVE.load(Ordering::Acquire) { return; }
     let p = |i: usize| f32::from_bits(PLAYER[i].load(Ordering::Relaxed));
     let (fx, fy) = (p(3), p(4));
     // Only x, y, z of each row: the game's W lanes stay as the getter wrote them.
@@ -60,5 +89,4 @@ unsafe extern "system" fn listener_matrix(out: *mut f32) -> *mut f32 {
             *out.add(r * 4 + c) = *v;
         }
     }
-    ret
 }

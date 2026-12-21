@@ -59,7 +59,15 @@ impl Chase {
     /// Preserve framing on the 1.30 m GT and 0.80 m Chupito. A preset
     /// change also invalidates the prior aircraft's camera obstruction.
     pub fn frame_wing(&mut self, gt: bool) {
-        let ratio = if gt { 1.625 } else { 1.0 };
+        self.frame(if gt { 1.625 } else { 1.0 });
+    }
+
+    pub fn frame_sleigh(&mut self) {
+        // Allow room for the presents and look down the entire hitch.
+        self.frame(4.5);
+    }
+
+    fn frame(&mut self, ratio: f32) {
         if self.ratio != ratio {
             let distance = RANGE * ratio;
             *self = Self { ratio, distance, shortest: distance, ..Self::default() };
@@ -81,7 +89,7 @@ impl Chase {
         // climb or dive. Normalize so pitch alone cannot zoom the camera.
         let vertical = ((nose.z.abs() - 0.82) / 0.18).clamp(0.0, 1.0);
         let up = Vec3::UP * (1.0 - vertical) + rows[2] * vertical;
-        let offset = up * 0.51 - nose * 1.52;
+        let offset = up * (if self.ratio > 2. { 0.89 } else { 0.51 }) - nose * 1.52;
         let length = offset.length();
         if !length.is_finite() || length < 0.5 {
             return None;

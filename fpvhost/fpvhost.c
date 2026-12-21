@@ -1,6 +1,6 @@
-/* fpvhost.dll: runs libfpv for LarpFPV.
+/* fpvhost.dll / libfpvhost.so: runs libfpv for LarpFPV.
  *
- * LarpFPV.dll (the loader) calls fpvhost_start() once while Larp starts. That starts one thread
+ * The Larp loader or the PengVIn mod calls fpvhost_start() once. That starts one thread
  * of our own, which owns everything libfpv: it initialises libfpv, creates and removes the drone
  * when the in-game mod asks, ticks it 1000 times a second (camera_hz) and writes the drone's camera
  * straight into the game's script camera object. The game draws whatever that object holds at
@@ -10,10 +10,18 @@
  * The in-game mod (a Z-ROX mod, game thread, ~30 calls a second) talks to us only through the
  * FpvBridge struct below: plain memory, no calls. Its Rust twin is in mod/src/bridge.rs.
  */
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <mmreg.h>
+#define HOST_API __declspec(dllexport)
+#else
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "linux/platform.h"
+#endif
 #include <immintrin.h>
 #include <math.h>
 #include <stdarg.h>
@@ -26,11 +34,12 @@
 
 #include "libfpv.h"
 #include "analog.h"
+#include "santa_voice.h"
 
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 16u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.15.0"
+#define FPVHOST_VERSION "0.16.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */
@@ -169,7 +178,7 @@ typedef struct FpvBridge {
     uint32_t wind_valid;
     /* UTF-8 directory passed to libfpv. Set once before publishing the bridge.
      * The game-side preset check must follow local_profile and the shared-path fallback. */
-    char data_dir[MAX_PATH * 3];
+    char data_dir[780]; /* fixed ABI even when native paths may be longer */
     CameraStep camera_step;
     volatile LONG hazard_seq; /* recent contact or fast rotation between game ticks */
     volatile LONG track_seq;  /* recorded visuals only, odd during publication */
@@ -251,9 +260,17 @@ static LONG g_before_stop;
 static void logf_(const char *fmt, ...) {
     if (!g_log) return;
     char line[1024];
+#ifdef _WIN32
     SYSTEMTIME t;
     GetLocalTime(&t);
     int n = snprintf(line, sizeof line, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+#else
+    struct timespec now;
+    struct tm t;
+    clock_gettime(CLOCK_REALTIME, &now);
+    localtime_r(&now.tv_sec, &t);
+    int n = snprintf(line, sizeof line, "[%02d:%02d:%02d.%03ld] ", t.tm_hour, t.tm_min, t.tm_sec, now.tv_nsec / 1000000);
+#endif
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line + n, sizeof line - n - 1, fmt, ap);
@@ -526,10 +543,14 @@ static void advance_world(double now_us) {
 }
 
 static double qpc_us(void) {
+#ifdef _WIN32
     LARGE_INTEGER c, f;
     QueryPerformanceCounter(&c);
     QueryPerformanceFrequency(&f);
     return (double)c.QuadPart * 1e6 / (double)f.QuadPart;
+#else
+    return (double)monotonic_us();
+#endif
 }
 
 /* libfpv's rays, answered from the planes: the nearest disc the ray enters within max_distance.
@@ -719,7 +740,12 @@ static void log_wind(const fpv_frame *f) {
 static void write_camera(const fpv_camera *c) {
     static uintptr_t vtable, vtable_for;
     InterlockedExchange(&g_bridge.writing, 1);
+#ifdef _WIN32
     uintptr_t cam = (uintptr_t)InterlockedCompareExchange64((volatile LONG64 *)&g_bridge.camera, 0, 0);
+#else
+    uintptr_t cam = (uintptr_t)__atomic_load_n(&g_bridge.camera, __ATOMIC_SEQ_CST);
+    if (cam & 15u) cam = 0; /* aligned SSE rows only */
+#endif
     int changed = cam != vtable_for;
     if (changed) {
         /* Remember what the object is, so a camera the game reused for something else is never
@@ -742,10 +768,11 @@ static void write_camera(const fpv_camera *c) {
     if (changed) logf_("camera object %#llx (vtable %#llx)", (unsigned long long)cam, (unsigned long long)vtable);
 }
 
-/* Motor sound: libfpv mixes it; we play it through waveOut, 48 kHz stereo float, in 10 ms
+/* Motor sound: libfpv mixes it. We feed waveOut or PengVIn 48 kHz stereo float in 10 ms
  * buffers (about 80 ms queued, so a busy moment in the game doesn't starve the device).
  * Silence when no drone flies. */
 enum { AUDIO_RATE = 48000, AUDIO_FRAMES = 480, AUDIO_BUFFERS = 8 };
+static volatile LONG g_sleigh_audio;
 #define MOTOR_HEADROOM 0.4f
 
 /* "Sound tone: Soft" (the default): a gentle high shelf that turns down the motors' whine and
@@ -787,8 +814,11 @@ static void shape(float *s, int frames, Shaper *st, int soft) {
     }
 }
 
+#ifdef _WIN32
 static DWORD WINAPI audio_thread(void *arg) {
     (void)arg;
+    int sounds = santa_voice_load();
+    if (sounds != SANTA_CLIPS) logf_("sleigh: loaded %d of %d sounds", sounds, SANTA_CLIPS);
     if (fpv_audio_configure(AUDIO_RATE, 2) != FPV_OK) {
         logf_("audio: libfpv refused 48 kHz stereo: %s", fpv_last_error());
         return 0;
@@ -834,7 +864,12 @@ static DWORD WINAPI audio_thread(void *arg) {
             if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
             if (g_drone && !g_parked) {
                 fpv_audio_read(samples[i], AUDIO_FRAMES);
-                shape(samples[i], AUDIO_FRAMES, &shaper, g_soft_tone);
+                if (santa_read(&g_sleigh_audio)) {
+                    // Keep draining the synth through a preset change, but
+                    // exclude even a fading motor or skid from the sleigh.
+                    memset(samples[i], 0, sizeof samples[i]);
+                    santa_voice_mix(samples[i], AUDIO_FRAMES);
+                } else shape(samples[i], AUDIO_FRAMES, &shaper, g_soft_tone);
             } else memset(samples[i], 0, sizeof samples[i]);
             hdr[i].dwFlags &= ~WHDR_DONE;
             waveOutWrite(out, &hdr[i], sizeof hdr[i]);
@@ -860,6 +895,9 @@ static void start_audio(void) {
         CloseHandle(t);
     }
 }
+#else
+#include "linux/audio.h"
+#endif
 
 /* ---------------------------------------------------------------------------------------------
  * Settings: the menu's options (F4 in the game), kept in <mod folder>\larpfpv.ini. libfpv keeps
@@ -873,46 +911,86 @@ enum {
 _Static_assert(O_COUNT <= MAX_OPTIONS, "options");
 
 typedef struct OptDesc {
-    const wchar_t *key;
+    const char *key;
     const char *label;
     int count, def;
 } OptDesc;
 
 static const OptDesc OPTS[O_COUNT] = {
-    {L"preset", "Drone", 1, 0},
-    {L"video", "Video", 2, 0},
-    {L"aspect", "Aspect ratio", 2, 0},
-    {L"osd", "OSD", 3, 0},
-    {L"camera_angle", "Camera angle", 14, 0},
-    {L"fov", "Field of view", 10, 0},
-    {L"rates", "Rates", 6, 0},
-    {L"throttle_expo", "Throttle expo", 5, 0},
-    {L"hear_from", "Hear the drone from", 2, 0},
-    {L"motor_volume", "Motor volume", 21, 10},
-    {L"beep_volume", "Beep volume", 21, 1},
-    {L"wind_volume", "Wind noise", 21, 1},
-    {L"sound_tone", "Sound tone", 2, 0},
-    {L"props", "Props in view", 2, 0},
-    {L"signal_loss_off", "Analog signal loss", 2, 0},
-    {L"configurator", "Betaflight Configurator", 1, 0},
-    {L"physics", "Physics", 5, 0}, /* Classic: libfpv's own model */
-    {L"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
-    {L"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
-    {L"npc_reactions", "NPC reactions", 2, 1},
+    {"preset", "Drone", 1, 0},
+    {"video", "Video", 2, 0},
+    {"aspect", "Aspect ratio", 2, 0},
+    {"osd", "OSD", 3, 0},
+    {"camera_angle", "Camera angle", 14, 0},
+    {"fov", "Field of view", 10, 0},
+    {"rates", "Rates", 6, 0},
+    {"throttle_expo", "Throttle expo", 5, 0},
+    {"hear_from", "Hear the drone from", 2, 0},
+    {"motor_volume", "Motor volume", 21, 10},
+    {"beep_volume", "Beep volume", 21, 1},
+    {"wind_volume", "Wind noise", 21, 1},
+    {"sound_tone", "Sound tone", 2, 0},
+    {"props", "Props in view", 2, 0},
+    {"signal_loss_off", "Analog signal loss", 2, 0},
+    {"configurator", "Betaflight Configurator", 1, 0},
+    {"physics", "Physics", 5, 0}, /* Classic: libfpv's own model */
+    {"pilot_gear", "Pilot gear", 2, 0}, /* read by the mod at take-off and fly-on */
+    {"war_mode", "War mode", 2, 0}, /* the war drone only; it explodes on vehicles and people (mod: war.rs) */
+    {"npc_reactions", "NPC reactions", 2, 1},
 };
 
 static int g_opt[O_COUNT];
 static uint32_t g_pending;      /* options waiting to be applied (bit per O_*) */
 static ULONGLONG g_pending_at;
-static wchar_t g_ini[MAX_PATH * 2];
+typedef struct Setting {
+    const char *key;
+    char value[128];
+} Setting;
+
+#ifdef _WIN32
+static wchar_t g_ini[MAX_PATH * 2], g_custom_rates[MAX_PATH * 2];
+
+static int setting_int(const char *key, int fallback) {
+    wchar_t wkey[64];
+    if (!MultiByteToWideChar(CP_UTF8, 0, key, -1, wkey, 64)) return fallback;
+    return (int)GetPrivateProfileIntW(L"settings", wkey, fallback, g_ini);
+}
+
+static size_t setting_text(const char *key, char *out, size_t n) {
+    wchar_t wkey[64], text[128];
+    out[0] = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, key, -1, wkey, 64)) return 0;
+    GetPrivateProfileStringW(L"settings", wkey, L"", text, 128, g_ini);
+    if (!WideCharToMultiByte(CP_UTF8, 0, text, -1, out, (int)n, NULL, NULL)) out[0] = 0;
+    return strlen(out);
+}
+
+static void settings_write(const Setting *set, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        wchar_t key[64], value[128];
+        if (!MultiByteToWideChar(CP_UTF8, 0, set[i].key, -1, key, 64) ||
+            !MultiByteToWideChar(CP_UTF8, 0, set[i].value, -1, value, 128) ||
+            !WritePrivateProfileStringW(L"settings", key, value, g_ini))
+            logf_("could not save %s in larpfpv.ini (%lu)", set[i].key, GetLastError());
+    }
+}
+#else
+#include "linux/profile.h"
+#endif
+
+static void setting_save(const char *key, const char *value) {
+    Setting set = {.key = key};
+    snprintf(set.value, sizeof set.value, "%s", value);
+    settings_write(&set, 1);
+}
+
 static int g_reactions_changed; /* preserve the TOML default until the pilot chooses */
-static wchar_t g_custom_rates[MAX_PATH * 2];
 static int g_overlay_key;       /* optional larpfpv.ini overlay_key (fpv_key, 0 = unset) */
 static char g_active_preset[128];
 static int g_active_preset_known;
 
 static int is_wing_preset(const char *preset) {
-    return !strcmp(preset, "tbs-chupito") || !strcmp(preset, "tbs-mojito-gt");
+    return !strcmp(preset, "tbs-chupito") || !strcmp(preset, "tbs-mojito-gt") || !strcmp(preset, "santa-sleigh");
 }
 
 static int on_wing(void) {
@@ -923,19 +1001,19 @@ static AnalogPublish analog_publish;
 /* The shared libfpv setting used to default to on even when the host supplied
  * no wind. Only an explicit choice in this installation should enable it. */
 static void save_wind_switch(int enabled) {
-    if (!WritePrivateProfileStringW(L"settings", L"wind_enabled", enabled ? L"1" : L"0", g_ini))
-        logf_("wind: could not save wind_enabled in larpfpv.ini (%lu)", GetLastError());
+    setting_save("wind_enabled", enabled ? "1" : "0");
 }
 
 static void load_wind_switch(void) {
-    int enabled = GetPrivateProfileIntW(L"settings", L"wind_enabled", 0, g_ini) == 1;
+    int enabled = setting_int("wind_enabled", 0) == 1;
     fpv_wind_use_host_switch(enabled, save_wind_switch);
     logf_("wind simulation: %s (larpfpv.ini)", enabled ? "on" : "off");
 }
 
+#ifdef _WIN32
 static void start_analog(const wchar_t *folder) {
     /* Use the packaged receiver by default. Mode 0 skips DXGI entirely. */
-    int mode = GetPrivateProfileIntW(L"settings", L"analog_gpu", 2, g_ini);
+    int mode = setting_int("analog_gpu", 2);
     if (mode != 1 && mode != 2) return;
     wchar_t path[MAX_PATH * 2];
     if (_snwprintf(path, MAX_PATH * 2, L"%ls\\analog.dll", folder) < 0) return;
@@ -951,6 +1029,8 @@ static void start_analog(const wchar_t *folder) {
     if (start) analog_publish = start(logf_, mode);
     else logf_("analog: incompatible receiver, reinstall the matching analog.dll");
 }
+
+#endif
 
 static int send_analog(const fpv_frame *frame) {
     const fpv_video_feed *v = frame ? &frame->video_feed : NULL;
@@ -1127,7 +1207,7 @@ static int ascii_strcasecmp(const char *a, const char *b) {
 /* Parses and sanitizes Betaflight CLI rate/expo lines from `in` into `out` (newline-separated,
  * NUL-terminated, without a trailing `save`). Returns the count of valid rate lines, or 0 if
  * empty or invalid. */
-__declspec(dllexport) int fpvhost_sanitize_rates(const char *in, char *out, size_t out_size) {
+HOST_API int fpvhost_sanitize_rates(const char *in, char *out, size_t out_size) {
     /* Limits from the bundled Betaflight build. */
     static const struct { const char *name; int min_value, max_value; } keys[] = {
         {"rates_type", 0, 0},
@@ -1268,7 +1348,11 @@ static const char *write_rates(const char *commands) {
 }
 
 static const char *apply_custom_rates_file(void) {
+#ifdef _WIN32
     FILE *f = _wfopen(g_custom_rates, L"rb");
+#else
+    FILE *f = fopen(g_custom_rates, "rb");
+#endif
     if (!f) return "custom_rates.txt unavailable";
     char raw[16384], clean[4096];
     size_t n = fread(raw, 1, sizeof raw, f);
@@ -1395,7 +1479,7 @@ static void apply_option(int i, int changed) {
     /* libfpv ends its mix with tanh(): at full volume full throttle drives it hard into
      * saturation (loud, gritty, clipped). MOTOR_HEADROOM keeps 100% well below that. */
     case O_MOTOR_VOL: fpv_audio_set_volume(MOTOR_HEADROOM * 0.1f * v); break;
-    case O_TONE: g_soft_tone = !v; break;
+    case O_TONE: InterlockedExchange(&g_soft_tone, !v); break;
     case O_BEEP_VOL: fpv_audio_set_beep_volume(0.1f * v); break;
     case O_WIND_VOL: fpv_audio_set_wind_noise_volume(0.1f * v); break;
     case O_SIGNAL_LOSS: {
@@ -1417,29 +1501,31 @@ static void apply_option(int i, int changed) {
 }
 
 static void save_settings(void) {
+    Setting set[O_COUNT + 4];
+    size_t n = 0;
     for (int i = 0; i < O_COUNT; i++) {
         if (i == O_NPC_REACTIONS && !g_reactions_changed) continue;
         if (i == O_CONFIGURATOR || (i == O_RATES && (g_pending & (1u << O_RATES)))) continue;
-        wchar_t text[128];
+        Setting *entry = &set[n++];
+        entry->key = OPTS[i].key;
         if (i == O_PRESET) {
             const char *name = preset_name(g_opt[i]);
-            MultiByteToWideChar(CP_UTF8, 0, name ? name : "", -1, text, 128);
+            snprintf(entry->value, sizeof entry->value, "%s", name ? name : "");
         } else {
-            _snwprintf(text, 128, L"%d", g_opt[i]);
+            snprintf(entry->value, sizeof entry->value, "%d", g_opt[i]);
         }
-        WritePrivateProfileStringW(L"settings", OPTS[i].key, text, g_ini);
     }
-    WritePrivateProfileStringW(L"settings", L"battery_drain", g_battery_drain ? L"1" : L"0", g_ini);
-    WritePrivateProfileStringW(L"settings", L"radio_only_flying", g_radio_only ? L"1" : L"0", g_ini);
-    WritePrivateProfileStringW(L"settings", L"moving_surfaces", g_moving_surfaces ? L"1" : L"0", g_ini);
-    wchar_t model[4];
-    _snwprintf(model, 4, L"%u", g_bridge.drone_model);
-    WritePrivateProfileStringW(L"settings", L"drone_model", model, g_ini);
+    set[n++] = (Setting){"battery_drain", {(char)('0' + !!g_battery_drain)}};
+    set[n++] = (Setting){"radio_only_flying", {(char)('0' + !!g_radio_only)}};
+    set[n++] = (Setting){"moving_surfaces", {(char)('0' + !!g_moving_surfaces)}};
+    set[n++] = (Setting){"drone_model", {(char)('0' + !!g_bridge.drone_model)}};
+    settings_write(set, n);
 }
 
 /* Existing installations can have [mod] peds = false. Read this one simple
  * key beside the mod as the initial Fly value. A saved choice wins. */
 static int reactions_default(void) {
+#ifdef _WIN32
     wchar_t path[MAX_PATH * 2 + 32], value[32];
     wcscpy(path, g_ini);
     wchar_t *slash = wcsrchr(path, L'\\');
@@ -1449,37 +1535,40 @@ static int reactions_default(void) {
     value[wcscspn(value, L" \t#;")] = 0;
     return _wcsicmp(value, L"false") && _wcsicmp(value, L"off") &&
            _wcsicmp(value, L"no") && wcscmp(value, L"0");
+#else
+    char value[32];
+    ini_read(g_toml, "mod", "peds", value, sizeof value);
+    return strcasecmp(value, "false") && strcasecmp(value, "off") && strcasecmp(value, "no") && strcmp(value, "0");
+#endif
 }
 
 static void load_settings(void) {
     g_reactions_changed = 0;
     for (int i = 0; i < O_COUNT; i++) {
         int def = i == O_NPC_REACTIONS ? reactions_default() : OPTS[i].def;
-        int v = (int)GetPrivateProfileIntW(L"settings", OPTS[i].key, def, g_ini);
+        int v = setting_int(OPTS[i].key, def);
         if (v < 0 || v >= opt_count(i)) v = def;
         g_opt[i] = v;
     }
     g_saved_rates = g_opt[O_RATES];
-    g_battery_drain = GetPrivateProfileIntW(L"settings", L"battery_drain", 0, g_ini) != 0;
-    g_radio_only = GetPrivateProfileIntW(L"settings", L"radio_only_flying", 1, g_ini) != 0;
-    g_moving_surfaces = GetPrivateProfileIntW(L"settings", L"moving_surfaces", 1, g_ini) != 0;
-    int margin = (int)GetPrivateProfileIntW(L"settings", L"surface_margin_mm", 20, g_ini);
+    g_battery_drain = setting_int("battery_drain", 0) != 0;
+    g_radio_only = setting_int("radio_only_flying", 1) != 0;
+    g_moving_surfaces = setting_int("moving_surfaces", 1) != 0;
+    int margin = setting_int("surface_margin_mm", 20);
     g_surface_margin = (margin < 0 ? 0 : margin > 100 ? 100 : margin) * 0.001f;
-    g_riding_grip = (int)GetPrivateProfileIntW(L"settings", L"riding_grip", 100, g_ini);
+    g_riding_grip = setting_int("riding_grip", 100);
     if (g_riding_grip < 0) g_riding_grip = 0;
     if (g_riding_grip > 300) g_riding_grip = 300;
-    g_camera_hz = (int)GetPrivateProfileIntW(L"settings", L"camera_hz", 1000, g_ini);
+    g_camera_hz = setting_int("camera_hz", 1000);
     if (g_camera_hz < 100) g_camera_hz = 100;
     if (g_camera_hz > 2000) g_camera_hz = 2000;
     logf_("camera writes: %d a second while flying", g_camera_hz);
     logf_("surface margin %.0f mm, riding grip %d%%", g_surface_margin * 1000.0f, g_riding_grip);
     /* drone_model = 0: no drone drawn where it flies; 1: the game's prop */
-    g_bridge.drone_model = GetPrivateProfileIntW(L"settings", L"drone_model", 1, g_ini);
+    g_bridge.drone_model = setting_int("drone_model", 1);
     if (g_bridge.drone_model > 1) g_bridge.drone_model = 1;
-    wchar_t wide[128];
     char name[256];
-    GetPrivateProfileStringW(L"settings", L"preset", L"", wide, 128, g_ini);
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, sizeof name, NULL, NULL);
+    setting_text("preset", name, sizeof name);
     int found = -1, fallback = 0;
     for (int i = 0; i < opt_count(O_PRESET); i++) {
         const char *p = preset_name(i);
@@ -1493,6 +1582,7 @@ static void load_settings(void) {
 /* Diagnostics: the menu opens the Betaflight app on RELAY_PORT, and this passes every byte on to
  * libfpv's Configurator port unchanged, recording both directions in configurator.trace next to
  * larpfpv.ini (records: 'C' app->drone or 'D' drone->app, uint32 ms, uint32 length, bytes). */
+#ifdef _WIN32
 #define RELAY_PORT 5770
 static int g_relay_port = RELAY_PORT;
 static int g_cfg_port = 5761;
@@ -1786,6 +1876,8 @@ static void start_relay(void) {
     if (t) CloseHandle(t);
 }
 
+#endif
+
 /* Changes option i by one step (delta 0: the row's action). */
 static void change_option(int i, int delta) {
     if (i < 0 || i >= O_COUNT) return;
@@ -1801,12 +1893,17 @@ static void change_option(int i, int delta) {
                 logf_("Betaflight app already connected (%d); not opening another", info.client_count);
                 return;
             }
+#ifdef _WIN32
             g_cfg_port = ok && info.port ? info.port : 5761;
             int port = g_relay_port; /* through the recording relay, for now */
             wchar_t url[128];
             _snwprintf(url, 128, L"https://app.betaflight.com/?connect=ws%%3A%%2F%%2Flocalhost%%3A%d", port);
             HINSTANCE r = ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
             logf_("opened Betaflight Configurator in the browser (%lld)", (long long)(intptr_t)r);
+#else
+            /* The active Fly tab connects directly to libfpv. No trace relay. */
+            if (ok && info.enabled) logf_("Configurator available at %s", info.url);
+#endif
         }
         return;
     }
@@ -1866,7 +1963,7 @@ static void apply_pending(void) {
  * bottom of Betaflight's OSD once, if none of them is on yet. After that the OSD is the
  * player's, in Betaflight Configurator's OSD tab. */
 static void seed_osd(void) {
-    if (GetPrivateProfileIntW(L"settings", L"osd_seeded", 0, g_ini)) return;
+    if (setting_int("osd_seeded", 0)) return;
     static const char *const names[3] = {"osd_avg_cell_voltage_pos", "osd_gps_speed_pos", "osd_altitude_pos"};
     char *out = NULL;
     if (fpv_cli_exec("get osd_avg_cell_voltage_pos\nget osd_gps_speed_pos\nget osd_altitude_pos", &out) != FPV_OK) {
@@ -1885,7 +1982,7 @@ static void seed_osd(void) {
         cli("set osd_avg_cell_voltage_pos = 2433\nset osd_gps_speed_pos = 2444\nset osd_altitude_pos = 2455\nsave");
         logf_("osd: turned on average cell voltage, speed and altitude");
     }
-    WritePrivateProfileStringW(L"settings", L"osd_seeded", L"1", g_ini);
+    setting_save("osd_seeded", "1");
 }
 
 #include "osd_layouts.h"
@@ -1893,19 +1990,25 @@ static void seed_osd(void) {
 enum { OSD_LAYOUT_COUNT = sizeof OSD_LAYOUTS / sizeof OSD_LAYOUTS[0] };
 static unsigned char g_layout_pending[OSD_LAYOUT_COUNT]; /* the quad has no configuration yet */
 
-static void eeprom_path(const char *stem, wchar_t *out, size_t n) {
+static int eeprom_exists(const char *stem) {
+#ifdef _WIN32
+    wchar_t out[MAX_PATH * 2];
     wchar_t dir[MAX_PATH * 2], w[64];
     MultiByteToWideChar(CP_UTF8, 0, g_bridge.data_dir, -1, dir, MAX_PATH * 2);
     MultiByteToWideChar(CP_UTF8, 0, stem, -1, w, 64);
-    _snwprintf(out, n, L"%ls\\eeprom\\%ls.eeprom", dir, w);
+    _snwprintf(out, MAX_PATH * 2, L"%ls\\eeprom\\%ls.eeprom", dir, w);
+    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+#else
+    char out[PATH_MAX];
+    int n = snprintf(out, sizeof out, "%s/eeprom/%s.eeprom", g_bridge.data_dir, stem);
+    return n > 0 && (size_t)n < sizeof out && access(out, F_OK) == 0;
+#endif
 }
 
 /* Before libfpv starts: which quads have never flown on this PC (no Betaflight configuration). */
 static void note_new_quads(void) {
     for (int i = 0; i < OSD_LAYOUT_COUNT; i++) {
-        wchar_t path[MAX_PATH * 2];
-        eeprom_path(OSD_LAYOUTS[i].eeprom, path, MAX_PATH * 2);
-        g_layout_pending[i] = GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES;
+        g_layout_pending[i] = !eeprom_exists(OSD_LAYOUTS[i].eeprom);
     }
 }
 
@@ -1914,9 +2017,7 @@ static void note_new_quads(void) {
 static void seed_new_quads(void) {
     for (int i = 0; i < OSD_LAYOUT_COUNT; i++) {
         if (!g_layout_pending[i]) continue;
-        wchar_t path[MAX_PATH * 2];
-        eeprom_path(OSD_LAYOUTS[i].eeprom, path, MAX_PATH * 2);
-        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!eeprom_exists(OSD_LAYOUTS[i].eeprom)) continue;
         char *out = NULL;
         fpv_result r = fpv_cli_exec(OSD_LAYOUTS[i].cli, &out);
         if (out) fpv_free(out);
@@ -2114,7 +2215,7 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
     out->prop_radius = f->prop_radius;
     out->prop_blades = f->prop_blade_count >= 2 && f->prop_blade_count <= 6 ? f->prop_blade_count : 3;
     out->prop_ducted = f->prop_ducted;
-    /* Bridge v16. Bit 31 marks a wing, bit 30 selects the GT, bit 29 turns off the fin LEDs.
+    /* Bridge v16. Bit 31 marks a wing, bit 30 selects the GT, bit 29 turns off LEDs, bit 28 selects Santa.
      * Use the sampled frame for both live flight and historical replays. */
     if (f->flags & FPV_DRONE_CHUPITO) {
         memset(out->prop_hubs + 4, 0, 12 * sizeof(float));
@@ -2125,6 +2226,29 @@ static void project_props(const fpv_frame *f, const fpv_camera *c, ProjectedProp
         broken |= 0x80000000u;
         if (f->flags & FPV_DRONE_MOJITO_GT) broken |= 0x40000000u;
         if (f->flags & FPV_DRONE_WING_LEDS_OFF) broken |= 0x20000000u;
+        if (f->flags & FPV_DRONE_SANTA_SLEIGH) {
+            broken |= 0x10000000u;
+            // The team has no rotating propeller. Use the sample clock so
+            // all eight reindeer remain in step on pause, seek and replay.
+            out->prop_hubs[6] = (f->flags & FPV_DRONE_WING_AIRBORNE) ? 1.f : 0.f;
+            double steps = f->sim_time * 1.8;
+            out->prop_hubs[7] = (float)(steps - floor(steps));
+            // Lead the coach by approximately one team length of travel.
+            // World angular velocity is available on replay and seeks too.
+            // Keep the same smooth limit as SleighPath in drone_shape.h.
+            if (out->prop_hubs[6]) {
+                const float t = 10.11f / fmaxf(16.85f, f->speed_kmh / 3.6f);
+                const float *w = f->angular_velocity;
+                const float k = t / sqrtf(1.f + t*t*dot3(w, w)/(.62f*.62f));
+                for (int j=0; j<3; ++j) out->prop_hubs[8+j] = k * dot3(w, axis[j]);
+            }
+        }
+    }
+    // Use spare high bits for the two compressed-X models. Keeping the
+    // selection on the frame also handles replay over another live craft.
+    if (!(f->flags & FPV_DRONE_CHUPITO) && (f->flags & FPV_DRONE_ERA)) {
+        broken |= 1u << 27;
+        if (f->flags & FPV_DRONE_ERA_NANO) broken |= 1u << 26;
     }
     out->prop_broken = broken;
 }
@@ -2182,7 +2306,7 @@ static int valid_overlay_key(int key) {
            !(key >= FPV_KEY_F5 && key <= FPV_KEY_F10) && ui_vk_from_key(key) != 0;
 }
 
-__declspec(dllexport) int fpvhost_parse_overlay_key(const char *text) {
+HOST_API int fpvhost_parse_overlay_key(const char *text) {
     if (!text) return 0;
     while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') text++;
     size_t len = strlen(text);
@@ -2249,27 +2373,30 @@ static void overlay_key_name(int key, char *out, size_t n) {
 
 /* libfpv owns settings.json. Apply the INI override after the full profile loads. */
 static void apply_ini_overlay_key(void) {
-    wchar_t wide[64];
     char raw[128];
-    DWORD n = GetPrivateProfileStringW(L"settings", L"overlay_key", L"", wide, 64, g_ini);
-    g_overlay_key = 0;
-    if (n && n < 63 && WideCharToMultiByte(CP_UTF8, 0, wide, -1, raw, sizeof raw, NULL, NULL))
-        g_overlay_key = fpvhost_parse_overlay_key(raw);
+    size_t n = setting_text("overlay_key", raw, sizeof raw);
+    g_overlay_key = n && n < 63 ? fpvhost_parse_overlay_key(raw) : 0;
     if (n && !g_overlay_key) logf_("overlay_key: unsupported or reserved key, ignoring override");
     if (g_overlay_key) {
         fpv_overlay_set_toggle_key(g_overlay_key);
-    } else if (!GetPrivateProfileIntW(L"settings", L"settings_key_f4", 0, g_ini)) {
+    } else if (!setting_int("settings_key_f4", 0)) {
         fpv_overlay_set_toggle_key(FPV_KEY_F4);
-        WritePrivateProfileStringW(L"settings", L"settings_key_f4", L"1", g_ini);
+        setting_save("settings_key_f4", "1");
     }
 }
 
 /* libfpv writes one setting per line. Don't stop at 64 KiB in a large profile. */
 static int read_lib_setting(const char *key, char *value, size_t size) {
+#ifdef _WIN32
     wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, 0, g_bridge.data_dir, -1, dir, MAX_PATH * 2)) return 0;
     if (swprintf(path, MAX_PATH * 2, L"%ls\\settings.json", dir) < 0) return 0;
     FILE *f = _wfopen(path, L"rb");
+#else
+    char path[PATH_MAX];
+    if (!join_path(path, sizeof path, g_bridge.data_dir, "settings.json")) return 0;
+    FILE *f = fopen(path, "rb");
+#endif
     if (!f) return 0;
     char line[1024];
     int ok = 0;
@@ -2353,6 +2480,11 @@ static void moving_self_check(void) {
  * (war_previous_preset) and comes back when war mode is turned off.
  * ------------------------------------------------------------------------------------------- */
 #define WAR_PRESET "larpfpv-war-7"
+#ifdef __linux__
+#define FPV_SETTINGS_HINT "Ctrl+4"
+#else
+#define FPV_SETTINGS_HINT "F4"
+#endif
 /* libfpv's nomade-7.json (v1.5.4) with: frame mass 0.27 -> 0.505 kg (all-up 0.94 -> 1.175 kg, +25%),
  * invInertia / 1.25 (inertia up with the mass), its own name. */
 static const char WAR_PRESET_JSON[] =
@@ -2362,7 +2494,7 @@ static const char WAR_PRESET_JSON[] =
     "    \"fileName\": \"" WAR_PRESET "\",\n"
     "    \"buildIn\": false,\n"
     "    \"description\": \"LarpFPV war mode: the Nomade 7\\\" carrying a 235 g payload, 25% heavier (about 1.18 kg). "
-    "It explodes when it hits a vehicle or a person. Turn war mode off in F4 to fly the other quads.\",\n"
+    "It explodes when it hits a vehicle or a person. Turn war mode off in " FPV_SETTINGS_HINT " to fly the other quads.\",\n"
     "    \"frameDragArea\": { \"x\": 0.012, \"y\": 0.015, \"z\": 0.012 },\n"
     "    \"frameDragConstant\": 1.2,\n"
     "    \"rotorDragFactor\": 0.6,\n"
@@ -2397,6 +2529,9 @@ static const char WAR_PRESET_JSON[] =
 /* Before libfpv starts (it reads its preset folder then): writes the war drone's file into
  * <libfpv data>\presets\quad, when it is missing or differs. */
 static void write_war_preset(void) {
+    static char old[8192];
+    size_t n = 0;
+#ifdef _WIN32
     wchar_t dir[MAX_PATH * 2], path[MAX_PATH * 2];
     MultiByteToWideChar(CP_UTF8, 0, g_bridge.data_dir, -1, dir, MAX_PATH * 2);
     CreateDirectoryW(dir, NULL);
@@ -2405,16 +2540,27 @@ static void write_war_preset(void) {
     wcscat(dir, L"\\quad");
     CreateDirectoryW(dir, NULL);
     _snwprintf(path, MAX_PATH * 2, L"%ls\\" WAR_PRESET L".json", dir);
-    static char old[8192];
-    size_t n = 0;
     FILE *f = _wfopen(path, L"rb");
+#else
+    char dir[PATH_MAX], path[PATH_MAX];
+    if (!join_path(dir, sizeof dir, g_bridge.data_dir, "presets/quad") || !make_dirs(dir) ||
+        !join_path(path, sizeof path, dir, WAR_PRESET ".json")) {
+        logf_("war mode: cannot open presets/quad");
+        return;
+    }
+    FILE *f = fopen(path, "rb");
+#endif
     if (f) {
         n = fread(old, 1, sizeof old - 1, f);
         fclose(f);
     }
     old[n] = 0;
     if (strcmp(old, WAR_PRESET_JSON) == 0) return;
+#ifdef _WIN32
     f = _wfopen(path, L"wb");
+#else
+    f = fopen(path, "wb");
+#endif
     if (f) {
         fwrite(WAR_PRESET_JSON, 1, sizeof WAR_PRESET_JSON - 1, f);
         fclose(f);
@@ -2431,9 +2577,7 @@ static int current_preset(char *out, size_t n) {
 
 /* The quad to fly after war mode: the one kept when it started. */
 static void war_previous(char *out, size_t n) {
-    wchar_t wide[128];
-    GetPrivateProfileStringW(L"settings", L"war_previous_preset", L"freestyler-5", wide, 128, g_ini);
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)n, NULL, NULL);
+    setting_text("war_previous_preset", out, n);
     if (!out[0] || strcmp(out, WAR_PRESET) == 0) snprintf(out, n, "freestyler-5");
 }
 
@@ -2443,7 +2587,7 @@ static void sync_wing_controls(void) {
         g_pending &= ~((1u << O_WAR_MODE) | (1u << O_PHYSICS) | (1u << O_RATES));
         if (g_opt[O_WAR_MODE]) {
             g_opt[O_WAR_MODE] = 0;
-            WritePrivateProfileStringW(L"settings", L"war_mode", L"0", g_ini);
+            setting_save("war_mode", "0");
             publish_menu();
         }
         logf_("%s: INAV fixed-wing, arm at idle then 30%% throttle to launch", g_active_preset);
@@ -2459,9 +2603,7 @@ static const char *war_spawn_preset(void) {
     if (known && is_wing_preset(now)) return NULL;
     if (g_opt[O_WAR_MODE]) {
         if (known && strcmp(now, WAR_PRESET) != 0) {
-            wchar_t wide[128];
-            MultiByteToWideChar(CP_UTF8, 0, now, -1, wide, 128);
-            WritePrivateProfileStringW(L"settings", L"war_previous_preset", wide, g_ini);
+            setting_save("war_previous_preset", now);
         }
         return WAR_PRESET;
     }
@@ -2498,7 +2640,7 @@ static void sync_preset_rates(void) {
 static void war_keep(void) {
     char now[128];
     if (!g_opt[O_WAR_MODE] || !g_drone || !current_preset(now, sizeof now) || strcmp(now, WAR_PRESET) == 0) return;
-    logf_("war mode: \"%s\" was picked; war mode flies the war drone only (turn war mode off in F4 for other quads)", now);
+    logf_("war mode: \"%s\" was picked; war mode flies the war drone only (turn war mode off in " FPV_SETTINGS_HINT " for other quads)", now);
     war_apply();
 }
 
@@ -2521,12 +2663,23 @@ static int init_libfpv(void) {
     cfg.log = on_libfpv_log;
     cfg.log_level = FPV_LOG_INFO;
     /* For testing beside a running game: other ports. */
-    const char *cport = getenv("FPVHOST_CONFIGURATOR_PORT"), *rport = getenv("FPVHOST_RELAY_PORT");
+    const char *cport = getenv("FPVHOST_CONFIGURATOR_PORT");
+#ifdef _WIN32
+    const char *rport = getenv("FPVHOST_RELAY_PORT");
     if (cport && atoi(cport) > 0) cfg.configurator_port = g_cfg_port = atoi(cport);
     if (rport && atoi(rport) > 0) g_relay_port = atoi(rport);
+#else
+    if (cport && atoi(cport) > 0 && atoi(cport) <= 65535) cfg.configurator_port = atoi(cport);
+#endif
     /* We do not draw the fisheye post-process, so keep the plain field of view. */
     /* A recorded position must never drive live world probes or NPC reactions. */
     cfg.flags = FPV_INIT_NO_LENS_DISTORTION | FPV_INIT_VIDEO_FEED | FPV_INIT_NO_PLAYBACK;
+#ifdef __linux__
+    /* PengVIn's offline loader supplies an empty title image. Keep automated
+     * sessions isolated from physical controllers and the Configurator port. */
+    if (g_host && !g_host->title_base && !g_host->title_image_size && !g_host->title_timestamp)
+        cfg.flags |= FPV_INIT_NO_DEVICE_INPUT | FPV_INIT_NO_CONFIGURATOR;
+#endif
     cfg.host_name = "larp-fpv";
     cfg.host_title = "LarpFPV";
     cfg.host_build = FPVHOST_VERSION;
@@ -2554,12 +2707,12 @@ static int init_libfpv(void) {
     for (int i = 0; i < O_COUNT; i++)
         if (host_option(i)) apply_option(i, 0);
     apply_radio_only();
-    if (LIBFPV_MENU && !GetPrivateProfileIntW(L"settings", L"libfpv_menu_volumes", 0, g_ini)) {
+    if (LIBFPV_MENU && !setting_int("libfpv_menu_volumes", 0)) {
         /* Once: the calmer volumes from our menu, which libfpv's sliders then show and change. */
         apply_option(O_MOTOR_VOL, 0);
         apply_option(O_BEEP_VOL, 0);
         apply_option(O_WIND_VOL, 0);
-        WritePrivateProfileStringW(L"settings", L"libfpv_menu_volumes", L"1", g_ini);
+        setting_save("libfpv_menu_volumes", "1");
     }
     if (LIBFPV_MENU) apply_ini_overlay_key();
     if (LIBFPV_MENU) seed_new_quads();
@@ -2570,7 +2723,9 @@ static int init_libfpv(void) {
     /* libfpv's websocket now sends each reply whole (patches/betaflightext-0001), so the
      * Configurator connects straight to the address libfpv's window shows; the recording relay
      * is only for our own menu's link. */
+#ifdef _WIN32
     if (!LIBFPV_MENU) start_relay();
+#endif
     publish_menu();
     logf_("libfpv %s started, data in %s; %u presets", fpv_version_string(), g_bridge.data_dir, fpv_preset_count());
     for (uint32_t i = 0; i < fpv_preset_count(); i++) logf_("  preset: %s", fpv_preset_name(i));
@@ -2677,7 +2832,7 @@ static void despawn(void) {
     if (g_drone) {
         fpv_drone_delete(g_drone);
         g_drone = NULL;
-        logf_("drone removed after %ld camera writes", g_bridge.writes);
+        logf_("drone removed after %ld camera writes", (long)g_bridge.writes);
     }
     set_message("ready");
     InterlockedExchange(&g_bridge.state, STATE_READY);
@@ -2726,7 +2881,18 @@ static void log_riding(const fpv_frame *f) {
           sqrtf(dot3(p->angular, p->angular)), (f->flags & FPV_DRONE_ARMED) ? 1u : 0u, thr);
 }
 
+#ifdef _WIN32
+static LONGLONG host_counter(void) {
+    LARGE_INTEGER v;
+    QueryPerformanceCounter(&v);
+    return v.QuadPart;
+}
+
 static DWORD WINAPI host_thread(void *arg) {
+#else
+#define host_counter monotonic_us
+static void *host_thread(void *arg) {
+#endif
     (void)arg;
     if (!init_libfpv()) {
         InterlockedExchange(&g_bridge.state, STATE_FAILED);
@@ -2742,17 +2908,25 @@ static DWORD WINAPI host_thread(void *arg) {
                                      FPV_CONTROL_INSTANT, 0, FPV_GAMEPAD_EAST}};
     if (fpv_controls_set(controls, 1) != FPV_OK) logf_("game controls: %s", fpv_last_error());
 
+#ifdef _WIN32
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timeBeginPeriod(1);
-    LARGE_INTEGER freq, last, now;
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&last);
+    LARGE_INTEGER qpc_freq;
+    QueryPerformanceFrequency(&qpc_freq);
+    const LONGLONG freq = qpc_freq.QuadPart;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for ShellExecute */
+#else
+    const LONGLONG freq = 1000000;
+    atomic_store(&g_ui_ready, true);
+#endif
+    LONGLONG last = host_counter(), next_due = last;
     static fpv_frame frame;
     uint32_t ticks = 0, idle_ticks = 0;
-    LONGLONG next_due = last.QuadPart; /* QPC time of the next pass while flying */
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for ShellExecute */
 
     for (;;) {
+#ifndef _WIN32
+        if (atomic_load(&g_stopping)) break;
+#endif
         LONG req = g_bridge.request;
         if (req != g_bridge.done) {
             MemoryBarrier();
@@ -2786,13 +2960,13 @@ static DWORD WINAPI host_thread(void *arg) {
         }
         hold_disarmed();
 
-        QueryPerformanceCounter(&now);
-        float dt = (float)(now.QuadPart - last.QuadPart) / (float)freq.QuadPart;
+        LONGLONG now = host_counter();
+        float dt = (float)(now - last) / (float)freq;
         last = now;
         /* The game's pause menu (or a loading screen) pauses the drone; it flies on after. */
         if (g_drone) {
             uint32_t alive = g_bridge.game_alive;
-            uint32_t now_ms = (uint32_t)(now.QuadPart * 1000 / freq.QuadPart);
+            uint32_t now_ms = (uint32_t)(now * 1000 / freq);
             /* The mod writes 0 itself for the pause menu; a stale value means its scripts stopped
              * (a loading screen). Signed: its stamp is odd (never 0), so it can be 1 ms ahead of
              * this clock, which unsigned read as stale and paused the drone for a moment. */
@@ -2818,7 +2992,7 @@ static DWORD WINAPI host_thread(void *arg) {
              * Do not advance it for the duration of a recording. */
             int watching = g_bridge.track.mode == REPLAY_GOGGLES || g_bridge.track.mode == REPLAY_FREE;
             if (!watching) read_world();
-            double tick_us = (double)now.QuadPart * 1e6 / (double)freq.QuadPart;
+            double tick_us = (double)now * 1e6 / (double)freq;
             if (!watching) advance_world(tick_us);
             if (LIBFPV_MENU) {
                 /* The mod's view: libfpv's "Hear the drone from: Auto" hears the drone onboard on
@@ -2834,6 +3008,11 @@ static DWORD WINAPI host_thread(void *arg) {
             frame.struct_size = sizeof frame;
             /* The first tick after a spawn can come back before the simulation has a pose. */
             int have_frame = fpv_drone_tick(g_drone, dt, &frame) == FPV_OK;
+            int sleigh = have_frame && (frame.flags & FPV_DRONE_SANTA_SLEIGH);
+            int audible = sleigh && !g_parked && !(frame.flags & (FPV_DRONE_SANTA_MUTED | FPV_DRONE_PAUSED)) &&
+                           (!(frame.flags & FPV_DRONE_REPLAY) || frame.recorded_speed > 0.f);
+            santa_voice_update(audible, !!(frame.flags & FPV_DRONE_WING_AIRBORNE), dt);
+            InterlockedExchange(&g_sleigh_audio, sleigh);
             if (have_frame && watching && !(frame.flags & FPV_DRONE_REPLAY)) {
                 /* Stop can jump back to a live spot streamed out by playback.
                  * Hold until the script has submitted fresh live probes. */
@@ -2865,9 +3044,14 @@ static DWORD WINAPI host_thread(void *arg) {
                 /* Only the displayed lens moves. The rigid prop projection, OSD,
                  * radio, collision and vehicle probes keep the live pose. */
                 fpv_camera display = on_frame;
-                adjust_display_lens(&display, &frame, tick_us);
-                clear_camera(display.position);
-                write_camera(&display);
+                // The sleigh's eye camera is placed by the game thread with
+                // the harness. Advancing it here between visual updates would
+                // move the lens through the reins at flight speed.
+                if (!sleigh) {
+                    adjust_display_lens(&display, &frame, tick_us);
+                    clear_camera(display.position);
+                    write_camera(&display);
+                }
                 publish_osd(&frame);
                 int gpu_signal = analog_publish && send_analog(&frame);
                 publish_signal(&frame, gpu_signal);
@@ -2901,27 +3085,36 @@ static DWORD WINAPI host_thread(void *arg) {
                     logf_("pos (%.1f, %.1f, %.1f) %.0f km/h armed %u, %ld writes, %u world sets, %u planes (%u moving), "
                           "water %d %.1f, disarm reason \"%s\"",
                           frame.position[0], frame.position[1], frame.position[2], frame.speed_kmh, g_bridge.armed,
-                          g_bridge.writes, g_world_sets, g_plane_count, moving, g_has_water, g_water,
+                          (long)g_bridge.writes, g_world_sets, g_plane_count, moving, g_has_water, g_water,
                           frame.arming_disable_text);
                 }
             }
+        } else {
+            santa_voice_update(0, 0, dt);
+            InterlockedExchange(&g_sleigh_audio, 0);
         }
 
         if (analog_publish && !g_drone) send_analog(NULL);
-        LARGE_INTEGER end;
-        QueryPerformanceCounter(&end);
+        LONGLONG end = host_counter();
+#ifdef _WIN32
         LONGLONG wait_100ns;
+#endif
         if (g_drone && !g_parked) {
             /* Flying: a fixed clock of g_camera_hz, not a fixed wait after the work. */
-            LONGLONG period = freq.QuadPart / g_camera_hz;
+            LONGLONG period = freq / g_camera_hz;
             next_due += period;
-            if (next_due < end.QuadPart - freq.QuadPart / 20) next_due = end.QuadPart + period; /* fell far behind: resync */
-            LONGLONG left = next_due - end.QuadPart;
-            wait_100ns = left > 0 ? left * 10000000 / freq.QuadPart : 0;
+            if (next_due < end - freq / 20) next_due = end + period; /* fell far behind: resync */
+#ifdef _WIN32
+            LONGLONG left = next_due - end;
+            wait_100ns = left > 0 ? left * 10000000 / freq : 0;
+#endif
         } else {
-            next_due = end.QuadPart;
+            next_due = end;
+#ifdef _WIN32
             wait_100ns = 100000; /* 10 ms idle */
+#endif
         }
+#ifdef _WIN32
         if (wait_100ns > 0) {
             if (timer) {
                 LARGE_INTEGER due;
@@ -2932,10 +3125,25 @@ static DWORD WINAPI host_thread(void *arg) {
                 Sleep((DWORD)((wait_100ns + 9999) / 10000));
             }
         }
+#else
+        /* Use absolute deadlines so time spent simulating and scheduler
+         * jitter do not accumulate. Keep Windows' 10 ms idle cadence. */
+        LONGLONG due = (g_drone && !g_parked) ? next_due : end + 10000;
+        if (due > end) sleep_until_us(due);
+#endif
     }
+#ifndef _WIN32
+    ui_shutdown();
+    if (g_audio_started) pthread_join(g_audio_thread, NULL);
+    if (g_drone) despawn();
+    if (analog_publish) analog_publish(NULL);
+    fpv_global_terminate();
+    return NULL;
+#endif
 }
 
-__declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
+#ifdef _WIN32
+HOST_API FpvBridge *fpvhost_start(const wchar_t *folder) {
     if (g_bridge.magic == BRIDGE_MAGIC) return &g_bridge;
     wchar_t path[MAX_PATH * 2];
     _snwprintf(path, MAX_PATH * 2, L"%ls\\fpvhost.log", folder);
@@ -2945,7 +3153,7 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     /* The folder every libfpv game shares (%APPDATA%\libfpv): the pilot's radio mapping and
      * Betaflight tune come along from the libfpv test app and other libfpv games. */
     /* Allow a test installation to keep its rates and key bindings private. */
-    if (GetPrivateProfileIntW(L"settings", L"local_profile", 0, g_ini) == 1 ||
+    if (setting_int("local_profile", 0) == 1 ||
         fpv_shared_data_dir(g_bridge.data_dir, sizeof g_bridge.data_dir) != FPV_OK) {
         int n = swprintf(path, MAX_PATH * 2, L"%ls\\data", folder);
         if (n < 0 || n >= MAX_PATH * 2 ||
@@ -2971,3 +3179,6 @@ __declspec(dllexport) FpvBridge *fpvhost_start(const wchar_t *folder) {
     if (LIBFPV_MENU) start_ui();
     return &g_bridge;
 }
+#else
+#include "linux/host.h"
+#endif

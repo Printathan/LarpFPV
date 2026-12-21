@@ -1,0 +1,12 @@
+--- a/src/platform/SIMULATOR/link/sitl.ld
++++ b/src/platform/SIMULATOR/link/sitl.ld
+@@ -20,7 +20,5 @@
+     PROVIDE_HIDDEN (___pg_resetdata_end = . );
+   }
+ }
+-INSERT AFTER .text;
+-
+-
+-
++/* Keep the writable parameter registry in a non-executable ELF segment. */
++INSERT AFTER .data;

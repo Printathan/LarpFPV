@@ -1,4 +1,4 @@
-# Flying the TBS Chupito and Mojito GT
+# Flying the TBS Chupito, Mojito GT and Santa’s Sleigh
 
 In **F4 → Fly → Aircraft**, select **TBS Chupito (INAV)** or **TBS Mojito GT (INAV)** while on the ground, disarmed and out of replay. Leave your normal unmixed radio profile and channel assignments in place. Use the same arm switch as the quads. INAV handles the elevon mixing.
 
@@ -17,6 +17,16 @@ The GT uses an estimated 2.5 kg build and the stock 6S power setup. We tuned it 
 * The flight ends in place after three seconds of contact below 1 m/s relative to the surface, or three seconds pinned against an obstacle. A fast slide can last longer. Flying clear cancels the timer. Once stopped, switch arm off and return to idle before arming again. Hold F2 to reset at any time.
 * Tap F1 for external view or hold for tracking. In flight, **Ctrl+F1** switches between FPV and a chase camera behind the wing. In open air the camera sits 1.60 m behind the Chupito or 2.61 m behind the wider Mojito GT. It pulls in when the flight probes detect a wall behind the wing, eases back out when clear and falls back to FPV if there is too little room. The wing has a separate camera angle, initially level. Select a quad again in Fly to return to its Betaflight controls and previous quad camera setting. Selecting the wing turns off the quad-only war override.
 * The wing OSD is drawn by the simulator. Its speed is airspeed in km/h, its height is relative to launch, and its percentage is motor command. The Simple and Off choices remain available. Voltage, current, RPM and thrust are estimates. There is no wing battery depletion model yet.
+
+## Santa’s Sleigh
+
+Choose **Santa’s Sleigh** under **F4 → Fly → Aircraft**. Start in a wide, open area with at least 14 metres clear ahead. The lead pair of reindeer is about 12 metres ahead of Santa. Obstacles along the team’s path count as contacts.
+
+Launch and fly with the Mojito GT controls and throttle settings above. The sleigh uses the GT flight module with separate, gentler rates. Acro starts at 150°/s roll and 70°/s pitch. Manual starts with 82% throw on both axes. Loiter, RTH, switch assignments and wing OSD follow the pilot between aircraft. The LED switch controls the Christmas lights.
+
+In Acro and Manual, the usual yaw control steers the sleigh up to 90°/s without requiring a bank. Center the stick to ease out of the turn. The lead pair swings furthest to the side. Loiter and RTH take over steering until you return to a pilot-controlled mode.
+
+FPV looks through Santa’s eyes, 1.74 m above the runners and angled 9° down by default. Adjust **Santa's view (deg)** independently from wing tilt. The reindeer follow turns, pitch and bank, with each pair taking up a little more of the bend. The bells jingle in flight and soften under four occasional voice lines. To silence both, set **Motor sound volume** to zero or **Hear the drone from** to **Nowhere**.
 
 ## Wing OSD
 
@@ -56,14 +66,18 @@ In the external and chase views the elevons and linkages follow the simulated co
 
 ## Build locally
 
-Build libfpv through patch 0021 and the matching loader and Rust mod as in the [main build guide](../../README.md). With clean checkouts of [INAV 9.0.1](https://github.com/iNavFlight/inav/tree/9.0.1) and [JSBSim 1.2.3](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.3), run from the repository root.
+On Linux, use the [PengVIn simulator build](../../tools/linux/sim.md). It builds the same INAV controllers and JSBSim flight models, exports the same wing interface and runs the offline flight tests against the Linux host.
+
+### Windows
+
+Build libfpv through patch 0023 and the matching loader and Rust mod as in the [main build guide](../../README.md). With clean checkouts of [INAV 9.0.1](https://github.com/iNavFlight/inav/tree/9.0.1) and [JSBSim 1.2.3](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.3), run from the repository root.
 
 ```powershell
 . .\tools\env.ps1
 .\fpvhost\wing\build.ps1 -InavRoot ..\inav -JSBSimRoot ..\jsbsim -LibfpvRoot .\refs\libfpv -LibfpvBuild .\build\libfpv -BuildDir .\build\chupito -Test
 ```
 
-The script checks upstream revisions and leaves those trees intact. Tests include the controller, dynamics, their combined response, mode switches, gamepad toggling, wind, orbit tracking, replay and the missing-module fallback. At 500, 1,000 and 8,000 Hz, the tests cover preset switching, pulling out of a graze, sliding to a stop, rearming, and glancing and head-on impacts. They run with synthetic input in a private directory.
+The script checks upstream revisions and leaves those trees intact. Tests include the controller, dynamics, their combined response, mode switches, gamepad toggling, wind, orbit tracking, replay and the missing-module fallback. At 500, 1,000 and 8,000 Hz, the tests cover preset switching, pulling out of a graze, sliding to a stop, rearming, and glancing and head-on impacts. They compare sleigh speed and banking against the GT and check the eye position, runner height, silent motor audio, gait and replay. They run with synthetic input in a private directory.
 
 Use the following build outputs, after backing up the existing mod and closing the game.
 

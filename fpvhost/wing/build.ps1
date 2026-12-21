@@ -18,8 +18,10 @@ $notices = (New-Item -ItemType Directory -Force -Path "$bin\wing\licenses").Full
 if (!(Test-Path -LiteralPath "$lib\src\shared\chupito.h") -or !(Test-Path -LiteralPath "$fpv\libfpv.dll") -or
     !(Select-String -LiteralPath "$lib\src\shared\chupito.h" -SimpleMatch 'kChupitoAbi = 4;' -Quiet) -or
     !(Select-String -LiteralPath "$lib\include\libfpv.h" -SimpleMatch 'FPV_DRONE_MOJITO_GT' -Quiet) -or
+    !(Select-String -LiteralPath "$lib\include\libfpv.h" -SimpleMatch 'FPV_DRONE_SANTA_SLEIGH' -Quiet) -or
+    !(Select-String -LiteralPath "$lib\include\libfpv.h" -SimpleMatch 'FPV_DRONE_ERA_NANO' -Quiet) -or
     !(Select-String -LiteralPath "$lib\include\libfpv.h" -SimpleMatch 'FPV_DRONE_WING_LEDS_OFF' -Quiet)) {
-    throw 'Apply libfpv through patch 0021 and build the in-process library first.'
+    throw 'Apply libfpv through patch 0023 and build the in-process library first.'
 }
 & "$PSScriptRoot\inav\build.ps1" -InavRoot $InavRoot -Out "$dir\fcbuild" -Test:$Test
 & "$PSScriptRoot\dynamics\build.ps1" -JSBSimRoot $JSBSimRoot -Out "$dir\dynbuild" -Test:$Test
@@ -39,7 +41,10 @@ Copy-Item -Path "$dir\fcbuild\INAV-*.txt","$dir\dynbuild\licenses\*.txt" -Destin
 Copy-Item -LiteralPath "$fpv\libfpv.dll" -Destination $bin -Force
 $flags = @('-O2','-Wall','-Wextra','-Wno-format-truncation',"-I$lib\include","-I$hostDir","-L$fpv",
            '-lfpv','-lwinmm','-lshell32','-lole32','-lws2_32','-lgdi32','-static-libgcc')
-gcc -shared -o "$bin\fpvhost.dll" "$hostDir\fpvhost.c" @flags
+$voices = "$dir\santa-audio.o"
+windres -I $hostDir -O coff -i "$hostDir\santa.rc" -o $voices
+if ($LASTEXITCODE) { throw 'Could not embed sleigh audio' }
+gcc -shared -o "$bin\fpvhost.dll" "$hostDir\fpvhost.c" $voices @flags
 if ($LASTEXITCODE) { throw 'Could not build host' }
 
 if ($Test) {
@@ -55,6 +60,10 @@ if ($Test) {
             & ".\$testName.exe"
             if ($LASTEXITCODE) { throw "$testName failed" }
         }
+        gcc -std=c11 -O2 -Wall -Wextra -Werror -o santa_voice_test.exe "$hostDir\santa_voice_test.c" $voices
+        if ($LASTEXITCODE) { throw 'Santa voice test compilation failed' }
+        & .\santa_voice_test.exe
+        if ($LASTEXITCODE) { throw 'Santa voice test failed' }
         gcc -o session_test.exe "$PSScriptRoot\session_test.c" @flags
         if ($LASTEXITCODE) { throw 'Session test compilation failed' }
         foreach ($hz in 1000,500,8000) {
@@ -66,7 +75,13 @@ if ($Test) {
             if ($LASTEXITCODE) { throw "Wing contact checks failed at $hz Hz" }
             & .\session_test.exe $hz mojito
             if ($LASTEXITCODE) { throw "Mojito GT flight and replay checks failed at $hz Hz" }
+            & .\session_test.exe $hz santa
+            if ($LASTEXITCODE) { throw "Santa flight and replay checks failed at $hz Hz" }
         }
+        & .\session_test.exe 1000 era
+        if ($LASTEXITCODE) { throw 'Check that the ERA presets were staged before configuring libfpv.' }
+        & .\session_test.exe 1000 santa-off
+        if ($LASTEXITCODE) { throw 'Santa audio-off test failed' }
         & .\session_test.exe 1000 glide
         if ($LASTEXITCODE) { throw 'Glide recording test failed' }
         & .\session_test.exe 1000 modes

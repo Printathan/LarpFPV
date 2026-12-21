@@ -7,18 +7,23 @@
  * keyboard; the in-game mod keeps the controller and the game's controls from the character
  * meanwhile (bridge `overlay_open`). While closed it only shows libfpv's hints, click-through.
  *
- * Everything here runs on one thread of its own (ui_thread). libfpv's calls are thread-safe.
+ * On PengVIn the host supplies the input events and a GPU mesh renderer directly
+ * (linux/overlay.h). Both platforms share all actions and rates handling.
  */
+#ifdef _WIN32
 #include <windowsx.h>
+#endif
 
 /* Host buttons in the window's Fly tab: the options only this mod has (the look of the video,
  * the OSD style, ...). Their ids are UI_ACTION_BASE + the option (O_*). */
 #define UI_ACTION_BASE 0x100u
 /* The radio-only switch (g_radio_only), which is not one of the O_* options. */
 #define UI_ACTION_RADIO_ONLY 0x200u
-/* Imports Betaflight CLI rate/expo commands from the Windows clipboard into custom_rates.txt. */
+/* Imports Betaflight CLI rate/expo commands from the clipboard into custom_rates.txt. */
 #define UI_ACTION_PASTE_RATES 0x201u
 
+static volatile LONG g_refresh_actions; /* the host thread owns labels and rate status */
+#ifdef _WIN32
 typedef struct UiTexture {
     uint64_t id;
     uint32_t revision, w, h;
@@ -38,7 +43,6 @@ static HBITMAP g_dib;
 static HDC g_dc;
 static int g_ui_interactive;
 static int g_ui_settings_key = FPV_KEY_F4;
-static volatile LONG g_refresh_actions; /* the host thread owns labels and rate status */
 
 static const UiTexture *ui_texture(uint64_t id) {
     UiTexture *t = id == FPV_TEXTURE_OSD_FONT ? &g_tex[1] : &g_tex[0];
@@ -398,6 +402,8 @@ static void ui_set_interactive(int on) {
     SetWindowLongPtrW(g_ui, GWL_EXSTYLE, ex);
 }
 
+#endif
+
 /* The labels of the host buttons, with the options' current values. */
 static void ui_publish_actions(void) {
     static const int rows[] = {O_RATES, O_VIDEO, O_ASPECT, O_OSD, O_PROPS, O_SIGNAL_LOSS, O_TONE, O_PHYSICS,
@@ -428,6 +434,7 @@ static void ui_publish_actions(void) {
                                                               : "Gamepad while flying: Flies if no radio is set up");
 }
 
+#ifdef _WIN32
 static char *ui_read_clipboard_utf8(void) {
     int opened = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -468,6 +475,7 @@ static char *ui_read_clipboard_utf8(void) {
     CloseClipboard();
     return text;
 }
+#endif
 
 /* Stage the file beside its destination. A failed or busy CLI must never
  * discard the previous import or select Custom. */
@@ -478,6 +486,7 @@ static const char *import_rates(const char *raw, int *applied) {
     int lines = fpvhost_sanitize_rates(raw, clean, sizeof clean);
     if (!lines) return "invalid rates or profile (0-3)";
 
+#ifdef _WIN32
     DWORD attrs = GetFileAttributesW(g_custom_rates);
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))
         return "cannot replace rates file";
@@ -485,13 +494,40 @@ static const char *import_rates(const char *raw, int *applied) {
     swprintf(tmp, MAX_PATH * 2 + 32, L"%ls.%lu.tmp", g_custom_rates, GetCurrentProcessId());
     FILE *f = _wfopen(tmp, L"wb");
     if (!f) return "cannot stage rates file";
+#else
+    struct stat attrs;
+    if (!lstat(g_custom_rates, &attrs) &&
+        (!S_ISREG(attrs.st_mode) || !(attrs.st_mode & 0222) || access(g_custom_rates, W_OK)))
+        return "cannot replace rates file";
+    char tmp[sizeof g_custom_rates + 16];
+    snprintf(tmp, sizeof tmp, "%s.XXXXXX", g_custom_rates);
+    int fd = mkstemp(tmp);
+    if (fd < 0) return "cannot stage rates file";
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        unlink(tmp);
+        return "cannot stage rates file";
+    }
+#endif
     int written = fputs(clean, f) >= 0 && fputc('\n', f) != EOF;
+#ifndef _WIN32
+    if (fflush(f) || fsync(fd)) written = 0;
+#endif
     if (fclose(f)) written = 0;
     const char *error = written ? write_rates(clean) : "rates file write failed";
+#ifdef _WIN32
     if (!error && !MoveFileExW(tmp, g_custom_rates, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+#else
+    if (!error && rename(tmp, g_custom_rates))
+#endif
         error = "quad updated, file replacement failed";
     if (error) {
+#ifdef _WIN32
         DeleteFileW(tmp);
+#else
+        unlink(tmp);
+#endif
         return error;
     }
     g_pending &= ~(1u << O_RATES);
@@ -503,11 +539,9 @@ static const char *import_rates(const char *raw, int *applied) {
     return NULL;
 }
 
-static void ui_paste_rates(void) {
-    char *raw = ui_read_clipboard_utf8();
+static void ui_finish_paste(const char *raw) {
     int lines;
     const char *error = import_rates(raw, &lines);
-    free(raw);
     if (error) {
         logf_("custom rates: %s", error);
         snprintf(g_paste_rates_status, sizeof g_paste_rates_status, "%s", error);
@@ -516,8 +550,21 @@ static void ui_paste_rates(void) {
     }
 }
 
+#ifdef _WIN32
+static void ui_paste_rates(void) {
+    char *raw = ui_read_clipboard_utf8();
+    ui_finish_paste(raw);
+    free(raw);
+}
+#else
+#include "linux/clipboard.h"
+#endif
+
 /* Host thread: the clicks on our buttons. */
 static void ui_poll_actions(void) {
+#ifndef _WIN32
+    if (clipboard_poll()) ui_publish_actions();
+#endif
     if (InterlockedExchange(&g_refresh_actions, 0)) {
         g_paste_rates_status[0] = 0;
         ui_publish_actions();
@@ -557,6 +604,7 @@ static int ui_settings_key(void) {
     return fallback;
 }
 
+#ifdef _WIN32
 static DWORD WINAPI ui_thread(void *arg) {
     (void)arg;
     while (g_bridge.state == STATE_STARTING) Sleep(100);
@@ -732,3 +780,6 @@ static void start_ui(void) {
     HANDLE t = CreateThread(NULL, 0, ui_thread, NULL, 0, NULL);
     if (t) CloseHandle(t);
 }
+#else
+#include "linux/overlay.h"
+#endif

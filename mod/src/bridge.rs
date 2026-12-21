@@ -209,12 +209,13 @@ pub struct Props {
     /// Per motor: hub x, y, z and rpm (+ turns from right toward forward).
     /// On wings, the pusher occupies 0..4 and elements 4 and 5 are
     /// actual left and right servo travel, from -1 (down) to +1 (up).
+    /// Santa uses 6 for airborne and 7 for stride phase in cycles.
     pub hubs: [f32; 16],
     pub broken: u32,
 }
 
 impl Props {
-    /// v16 extension. Bit 31 marks a wing, bit 30 selects the GT, bit 29 disables LEDs. Bits 0..3
+    /// v16 extension. Bit 31 marks a wing, 30 selects GT, 29 disables LEDs, 28 selects Santa. Bits 0..3
     /// keep their original damaged-prop meaning.
     pub fn wing(&self) -> bool {
         self.broken & (1 << 31) != 0
@@ -222,6 +223,10 @@ impl Props {
 
     pub fn mojito(&self) -> bool {
         self.wing() && self.broken & (1 << 30) != 0
+    }
+
+    pub fn sleigh(&self) -> bool {
+        self.wing() && self.broken & (1 << 28) != 0 && !self.mojito()
     }
 
     pub fn leds_off(&self) -> bool {

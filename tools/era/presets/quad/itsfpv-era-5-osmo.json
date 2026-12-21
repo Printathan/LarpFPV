@@ -1,0 +1,50 @@
+{
+    "version": 1,
+    "name": "itsFPV ERA 5-inch w/ Osmo Nano Action Cam",
+    "fileName": "itsfpv-era-5-osmo",
+    "buildIn": false,
+    "description": "680 g all-up including 80 g for the Osmo Nano and red mount. Red cage, 225 mm compressed X frame, itsFPV x T-Hobby 2306.5 1750KV motors, 5.1-inch tri-blades and a 6S 1100 mAh pack.",
+    "frameDragArea": {
+        "x": 0.0095,
+        "y": 0.0085,
+        "z": 0.0095
+    },
+    "frameDragConstant": 1.2,
+    "rotorDragFactor": 0.6,
+    "mass": 0.3442,
+    "invInertia": {
+        "x": 620.0,
+        "y": 340.0,
+        "z": 620.0
+    },
+    "gyroBaseNoiseAmp": 0.005,
+    "gyrobaseNoiseFreq": 233.0,
+    "frameHarmonic1Amp": 0.0175,
+    "frameHarmonic1Freq": 210.0,
+    "frameHarmonic2Amp": 0.004,
+    "frameHarmonic2Freq": 420.0,
+    "minPropWashSpeed": 1.0,
+    "maxPropWashSpeed": 20.0,
+    "propWashAngleOfAttack": 0.1,
+    "propWashFactor": 1.1,
+    "maxGroundEffectDist": 0.33,
+    "motor1Pos": { "x": 0.09, "y": 0.005, "z": -0.0675 },
+    "motor2Pos": { "x": 0.09, "y": 0.005, "z": 0.0675 },
+    "motor3Pos": { "x": -0.09, "y": 0.005, "z": -0.0675 },
+    "motor4Pos": { "x": -0.09, "y": 0.005, "z": 0.0675 },
+    "motorVariance": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0,
+        "w": 1.0
+    },
+    "motor": "itsFPV x T-Hobby 2306.5 1750KV",
+    "propeller": "Generic 5.1x3x3",
+    "battery": "Generic 6S 1100mAh",
+    "vtx": "TBS Unify Pro32 HV",
+    "soundMaxRpm": 33000.0,
+    "camera": {
+        "model": "Caddx Ratel 2",
+        "uptiltDeg": 25.0
+    }
+}

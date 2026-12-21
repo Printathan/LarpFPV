@@ -8,5 +8,6 @@
 *.swf binary
 *.bin binary
 *.mesh binary
+*.wav binary
 *.ttf binary
 *.png binary

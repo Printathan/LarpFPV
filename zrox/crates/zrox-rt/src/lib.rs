@@ -20,7 +20,7 @@
 //! The crate is `no_std` + `alloc`. Parsing, hashing, hotkeys and math are plain code and are
 //! unit-tested on the host; the OS and engine parts only do anything inside a patched game.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pengvin")), no_std)]
 
 extern crate alloc;
 
@@ -37,6 +37,7 @@ pub mod link;
 pub mod log;
 pub mod math;
 pub mod script;
+#[cfg_attr(feature = "pengvin", path = "linux.rs")]
 pub mod sys;
 pub mod ui;
 pub mod win32;

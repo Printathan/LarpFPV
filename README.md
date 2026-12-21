@@ -1,18 +1,38 @@
 # LarpFPV
 
-Fly an FPV quad, a TBS Chupito or a TBS Mojito GT through the city with your radio or a gamepad.
+Fly an FPV quad, a TBS Chupito, a TBS Mojito GT or Santa’s Sleigh through the city with your radio or a gamepad.
 
-LarpFPV runs in the `mods` folder on [Vodka](https://github.com/skuza-oss/vodka) and
-[Larp](https://github.com/larpcity/larp). Choose your aircraft in **F4 → Fly → Aircraft**.
+## Download v0.16.0
+
+Choose one player ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases).
+
+| Platform | Download | Menu | Fly or park |
+| --- | --- | --- | --- |
+| Windows x64 · [Larp](https://github.com/larpcity/larp) or [Vodka](https://github.com/skuza-oss/vodka) | `LarpFPV-v0.16.0-Windows-Larp-Vodka-x64.zip` | **F4** | **F2** |
+| Linux x86-64 · [PengVIn](linux/README.md) ABI 1.4 (experimental) | `LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip` | **Ctrl+4** | **Ctrl+2** |
+
+Choose your aircraft in **Fly → Aircraft** while disarmed.
 Quads use Betaflight through [libfpv](https://github.com/hammerill/libfpv).
 Both wings use the INAV fixed-wing controller and JSBSim. All aircraft share your
 input setup, analog and digital video, and local flight recordings.
 
-## What's new in v0.15.0
+For the experimental Linux build, see [LarpFPV on PengVIn](linux/README.md) for installation,
+testing and the **Ctrl+1** through **Ctrl+4** shortcuts. The function keys below describe Windows.
 
-- **TBS Mojito GT (INAV)** joins the Chupito under **F4 → Fly → Aircraft**. The 1.3 m GT has a two-blade pusher and its own rate settings. Press **Ctrl+F1** to see all four control surfaces and their linkages move in chase view.
-- **Skids and recoveries** let both wings scrape the ground, slide or pull away under power. You can hear the contact in live flight. Catching a wingtip can roll the aircraft. A hard hit can send it tumbling.
-- **Switchable tail lights** glow green on the Chupito and orange on the Mojito GT. They start on. New recordings capture switch changes and older wing recordings play with the lights on.
+## What's new in v0.16.0
+
+- **Linux support** brings the same aircraft to PengVIn with SDL radio input, Vulkan analog video and native menu controls.
+- **Two editable itsFPV ERA 5-inch presets** use olive ITS 2306.5 1750 KV motors. The blue version weighs 600 g ready to fly. The red version carries an Osmo Nano on a red mount and weighs 680 g. Each saves its own tune.
+- **RadioMaster Boxer** returns to full size, with an updated two-handed grip for both pilots.
+- **Santa’s Sleigh** puts you behind the reins of eight animated reindeer.
+
+### Santa’s Sleigh
+
+Choose **Santa's Sleigh** under **F4 → Fly → Aircraft** while disarmed. Leave at least 15 m of open ground ahead of the pilot for the sleigh and eight reindeer. Use the Mojito GT launch steps below. The sleigh has its own gentler rates and a separate **Santa's view (deg)** setting that starts at −9°.
+
+In FPV you look over Santa’s gloves and reins. Use yaw in Acro or Manual to steer left and right without banking. Press **Ctrl+F1** to watch the lead pair pull the team into each turn. The wing LED switch controls the Christmas lights. Bells jingle while airborne and soften when Santa speaks. Set **Motor sound volume** to zero or **Hear the drone from** to **Nowhere** to silence both.
+
+**Known issue on Windows and Linux.** Santa's body and arms can intermittently disappear in FPV. They can stay visible throughout the first flight and disappear on a later flight.
 
 ### First wing flight
 
@@ -27,11 +47,13 @@ Choose **F4 → Fly → Wing switches and navigation → LED switch** to assign 
 
 See the [wing guide](fpvhost/wing/README.md) for radio assignments, OSD settings, tuning, wind and how the simulation works.
 
-Download the **LarpFPV-v0.15.0.zip** player build from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
+For source builds, follow the [build instructions](#building).
 
 ## Install
 
-1. Download the latest `LarpFPV-v*.zip` from [Releases](https://github.com/Printathan/LarpFPV/releases).
+**Linux** users should follow the [PengVIn setup guide](linux/README.md#first-flight-on-fedora). On **Windows** follow these steps.
+
+1. Download the Windows player ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases).
 2. Close the game.
 3. Copy the mod in:
    - **Vodka:** open the zip's `Larp\mods` folder and copy `LarpFPV.dll` and the `LarpFPV` folder into
@@ -44,7 +66,7 @@ When upgrading, merge the folders and replace all files included in the ZIP. Kee
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Older builds use separate folders.
+To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Older builds use separate folders.
 
 ## Native quads and outside views
 
@@ -104,7 +126,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-mojito-v5`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two optional [ERA tuning profiles](tools/era/), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/), [Santa's Sleigh](tools/santa/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -285,15 +307,17 @@ Windows, with Rust (MSVC target, rust-lld), MinGW-w64 gcc and g++ with D3D12 hea
 comment in `env.ps1`).
 
 1. Clone **[libfpv v1.8.0](https://github.com/hammerill/libfpv/releases/tag/v1.8.0)** with submodules into `refs/libfpv`. Apply `patches/libfpv-*.patch` in
-   numerical order through `0021` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
+   numerical order through `0023` in `refs/libfpv`. Apply `patches/sdl-*.patch` in
    `refs/libfpv/third_party/SDL` and `patches/betaflight-0001-*.patch` in
    `refs/libfpv/third_party/betaflight`. LarpFPV's SimITL
    change comes in through `libfpv-0010` as libfpv's own SimITL patch 0034, so libfpv's configure
    applies it with the rest. `.gitattributes` keeps the patches' exact bytes (SimITL has CRLF files),
    so plain `git apply` works on Windows and Linux. Keep the patched library and host together.
    The in-process build needs no separate libfpv runtime. The prebuilt split DLL lacks the
-   custom frame fields and host controls.
+   custom frame fields and host controls. Copy the three ERA tuning files into the clean
+   simulator source before configuring CMake. The developer ZIP's PREPARE.ps1 does this for you.
    ```
+   Copy-Item -Path .\tools\era\presets\* -Destination .\refs\libfpv\assets\presets -Recurse -Force
    cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=OFF -DLIBFPV_BUILD_EXAMPLES=OFF
    cmake --build build/libfpv --parallel
    ```
@@ -321,7 +345,7 @@ comment in `env.ps1`).
    camera at different frame rates, near obstacles and through interruptions.
    Build `fpvhost/replay_test.c` the same way to record a synthetic flight and check the replay
    controls, paused live pose, restart and parking. Optional `.fpvrec` paths exercise more flights.
-5. Run `tools\package.ps1 -Version 0.15.0` to build the player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
+5. Run `tools\package.ps1 -Version 0.16.0` to build the Windows player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

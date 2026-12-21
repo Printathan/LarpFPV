@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Run from the staging directory containing wing/chupito.dll and wing/chupito.xml.
-#include <windows.h>
+// Run from the staging directory containing the Chupito module and XML.
+#include "test_module.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <vector>
-#include "chupito.h"
 int main(){
-    auto m=LoadLibraryW(L".\\wing\\chupito.dll");
-    auto fn=m ? reinterpret_cast<GetChupitoApi>(GetProcAddress(m,"chupito_access")) : nullptr;
+    auto fn=test_module("chupito");
     auto a=fn ? fn(kChupitoAbi) : nullptr;
     if(!a || fn(kChupitoAbi-1) || !a->init("wing")) return 1;
     std::vector<double> us;
-    LARGE_INTEGER fq,t,u; QueryPerformanceFrequency(&fq);
+    using Clock = std::chrono::steady_clock;
     int failures=0;
     for(int kind=0;kind<6;++kind){
         ChupitoSample s{};
@@ -22,7 +21,7 @@ int main(){
             float x=(kind==1 && i>=500 && i<630)?0.55f:0;
             float y=(kind==2 && i>=500 && i<630)?0.5f:0;
             float throttle=kind==3?1.f:kind==4?0:kind==5?.443f:.55f;
-            QueryPerformanceCounter(&t);
+            const auto t = Clock::now();
             ChupitoInput input{x, y, throttle};
             const auto before=s;
             if(!a->step(&input,&s)) return 3;
@@ -33,8 +32,7 @@ int main(){
                    std::abs(s.elevons[j]-before.elevons[j])>.002f*400.f/30.f+1.e-6f)
                     return 5;
             }
-            QueryPerformanceCounter(&u);
-            us.push_back((u.QuadPart-t.QuadPart)*1.e6/fq.QuadPart);
+            us.push_back(std::chrono::duration<double, std::micro>(Clock::now()-t).count());
             fastest=std::max(fastest,s.airspeed);slowest=std::min(slowest,s.airspeed);
             h-=s.vd*.002;
             if(i==629 || i==4999) printf("case %d @%.2fs R%6.1f P%6.1f Y%6.1f h%6.2f speed%5.1f (%4.1f..%4.1f) m/s power %.2f\n",kind,(i+1)*.002,s.roll*57.296,s.pitch*57.296,s.yaw*57.296,h,s.airspeed,slowest,fastest,s.power);

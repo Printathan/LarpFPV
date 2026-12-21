@@ -2,6 +2,7 @@
 use airframe::Airframe;
 use bridge::Props;
 mod chase;
+mod test_motion;
 
 // Check both ends of the swept hinge in body and world space. The tip
 // cannot creep along the hinge, even when the aircraft is inverted.
@@ -269,7 +270,38 @@ fn mojito_gt() {
     );
 }
 
+fn era_models() {
+    let rows = model::rows([0.,0.,0.,1.]);
+    let mut p = Props { radius: 0.06477, blades: 3,
+        axes: [1.,0.,0.,0.,0.,1.,0.,1.,0.], ..Default::default() };
+    for i in 0..4 {
+        let x = if i<2 {0.090} else {-0.090};
+        let y = if i%2==1 {0.0675} else {-0.0675};
+        p.hubs[4*i..4*i+4].copy_from_slice(&[x,0.005,y,1800.]);
+    }
+    for (kind,flags) in [(Airframe::Era,1<<27),(Airframe::EraNano,3<<26)] {
+        p.broken = flags | 5;
+        assert_eq!(Airframe::candidate(&p), kind);
+        assert!(kind.supports_los(&p) && !p.wing() && !p.leds_off());
+        let map=motors(&p).unwrap();
+        assert_eq!(map,[3,1,2,0]);
+        for (i,&motor) in map.iter().enumerate() {
+            let [x,y,_]=p.motor_offset(motor);
+            assert!(hub(kind,rows,i).distance(Vec3::new(x,y,0.030))<1e-6);
+        }
+        let mut probes=Vec::new();
+        world::tip_tracks(&p,rows,rows[0],|v| probes.push(v));
+        assert!(probes.iter().any(|v| (v.y.abs()-0.13227).abs()<1e-5));
+        assert!(probes.iter().all(|v| v.y.abs()<0.133));
+    }
+    p.broken=15;
+    assert_eq!(Airframe::candidate(&p), Airframe::Five);
+    println!("Both ERA frames, native hubs, LOS, compressed-X probes and stock fallback passed");
+}
+
 fn main() {
+    era_models();
+    test_motion::sleigh();
     mojito_gt();
     chase_flight();
     let mut p = Props {

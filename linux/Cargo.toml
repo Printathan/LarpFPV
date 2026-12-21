@@ -1,0 +1,32 @@
+[package]
+name = "larpfpv-pengvin"
+version = "0.16.0"
+edition = "2021"
+rust-version = "1.98"
+publish = false
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[lib]
+name = "larpfpv_pengvin"
+path = "../mod/src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+zrox = { path = "../zrox/crates/zrox", features = ["short-camera-handoff"] }
+zrox-rt = { path = "../zrox/crates/zrox-rt", features = ["pengvin"] }
+zrox-patch = { path = "../zrox/crates/zrox-patch" }
+pengvin-mod = { path = "../tools/dl/pengvin/crates/pengvin-mod" }
+vicerpf-core = { path = "../tools/dl/vicerpf-quad/core" }
+libm = "0.2"
+anyhow = "1"
+sha2 = "0.10.9"
+libc = "0.2"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = "debuginfo"
+panic = "unwind"

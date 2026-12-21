@@ -1,0 +1,631 @@
+diff --git a/include/libfpv.h b/include/libfpv.h
+--- a/include/libfpv.h
++++ b/include/libfpv.h
+@@ -557,10 +557,12 @@
+      * chase views; in the LOS and pilot views its camera is already there.
+      * See docs/INTEGRATION.md#audio. */
+     FPV_DRONE_HEARD_FROM_PILOT = 1u << 12,
+-    FPV_DRONE_CHUPITO = 1u << 14, /* legacy flag for every single-pusher INAV wing */
++    FPV_DRONE_CHUPITO = 1u << 14, /* legacy flag for every INAV aircraft */
+     FPV_DRONE_WING_AIRBORNE = 1u << 15, /* launch until settled, including glides and skids */
+     FPV_DRONE_MOJITO_GT = 1u << 16, /* also sets FPV_DRONE_CHUPITO, including on replay */
+     FPV_DRONE_WING_LEDS_OFF = 1u << 17, /* absent on quads and older recordings */
++    FPV_DRONE_SANTA_SLEIGH = 1u << 18, /* also sets FPV_DRONE_CHUPITO, including on replay */
++    FPV_DRONE_SANTA_MUTED = 1u << 19, /* host voice follows the current audio settings */
+     /* The frame comes from a flight recording (a replay: F8 > Replay,
+      * fpv_replay_play, fpv_replay_sample), not from the simulation. See
+      * docs/INTEGRATION.md#replays. */
+diff --git a/src/client/api.cpp b/src/client/api.cpp
+--- a/src/client/api.cpp
++++ b/src/client/api.cpp
+@@ -30,8 +30,9 @@
+ void silenceAudio();  // api_present.cpp
+
+ static void addWing(std::vector<DronePreset> &presets, WingModel model) {
++    const bool sleigh = model == WingModel::SantaSleigh;
+     const bool gt = model == WingModel::MojitoGT;
+-    const char *id = gt ? "tbs-mojito-gt" : "tbs-chupito";
++    const char *id = sleigh ? "santa-sleigh" : gt ? "tbs-mojito-gt" : "tbs-chupito";
+     for (const auto &p : presets) if (p.fileName == id) {
+         FPV_LOGW("Conflicting %s JSON. Skipping built-in wing.", id);
+         return;
+@@ -40,16 +41,17 @@
+     // services. The simulator bypasses the quad plant on this aircraft.
+     DronePreset p = builtinDefaultPreset();
+     p.wing = model;
+-    p.name = gt ? "TBS Mojito GT (INAV)" : "TBS Chupito (INAV)";
++    p.name = sleigh ? "Santa's Sleigh" : gt ? "TBS Mojito GT (INAV)" : "TBS Chupito (INAV)";
+     p.fileName = id;
+-    p.description = gt ? "1300 mm flying wing  /  2500 g  /  6S  /  8x6R pusher"
++    p.description = sleigh ? "Eight reindeer  /  Santa's eye view  /  INAV, gentle turns"
++                       : gt ? "1300 mm flying wing  /  2500 g  /  6S  /  8x6R pusher"
+                        : "800 mm flying wing  /  650 g  /  6S  /  5x3x3 pusher";
+-    p.camera.offset = {0, .008f, gt ? .392f : .190f};
+-    p.camera.uptiltDeg = 0;
++    p.camera.offset = sleigh ? Vec3{0, .84f, 0} : Vec3{0, .008f, gt ? .392f : .190f};
++    p.camera.uptiltDeg = sleigh ? -9.f : 0.f;
+     p.camera.fovYDeg = 90;
+     // Match each aircraft XML. Right/up/forward correspond to pitch/yaw/roll.
+     auto &q = p.physics;
+-    if (gt) {
++    if (gt || sleigh) {
+         q.quadMass = 2.500f;
+         q.quadInvInertia = {1.f/.053f, -1.f/.131f, 1.f/.083f};
+         q.quadMotorPos[0] = {0, .016f, -.486f};
+@@ -60,6 +62,12 @@
+         p.propBladeCount = q.propBladeCount = 2;
+         p.soundMaxRpm = q.propMaxRpm = 22000.f;
+         q.quadBatCapacityCharged = q.quadBatCapacity = 5000.f;
++        if (sleigh) {
++            // Only the collision solver needs inertia for a 14 m train.
++            // The INAV module flies the original GT plant unchanged.
++            q.quadInvInertia = {1.f/30.f, -1.f/30.f, 1.f/1.2f};
++            q.quadMotorPos[0] = {};
++        }
+     } else {
+         q.quadMass = .650f;
+         q.quadInvInertia = {1.f/.006f, -1.f/.014f, 1.f/.009f};
+@@ -73,7 +81,10 @@
+
+ static void addInstalledWings(std::vector<DronePreset> &presets) {
+     if (chupito) addWing(presets, WingModel::Chupito);
+-    if (mojito) addWing(presets, WingModel::MojitoGT);
++    if (mojito) {
++        addWing(presets, WingModel::MojitoGT);
++        addWing(presets, WingModel::SantaSleigh);
++    }
+ }
+
+ Lib &lib() {
+@@ -123,6 +134,7 @@
+         s.osdStyle = j.value("osdStyle", s.osdStyle);
+         s.cameraUptilt = j.value("cameraUptilt", s.cameraUptilt);
+         s.wingUptilt = std::clamp(j.value("wingUptilt", 0.f), -30.f, 30.f);
++        s.sleighUptilt = std::clamp(j.value("sleighUptilt", -9.f), -30.f, 30.f);
+         auto loadWing = [&](const char *model, WingRates &rates, bool shared) {
+             if (!j.contains(model) || !j[model].is_object()) return;
+             const auto &prefs = j[model];
+@@ -174,6 +186,7 @@
+         // Keep the original shared settings in place for existing profiles.
+         loadWing("chupito", s.wing.chupitoRates, true);
+         loadWing("mojitoGT", s.wing.mojitoRates, false);
++        loadWing("santaSleigh", s.wing.sleighRates, false);
+         s.cameraFov = j.value("cameraFov", s.cameraFov);
+         s.cameraFisheye = std::clamp(j.value("cameraFisheye", s.cameraFisheye), 0.0f, 1.0f);
+         s.chaseSmoothing = j.value("chaseSmoothing", s.chaseSmoothing);
+@@ -269,6 +282,7 @@
+               {"osdStyle", s.osdStyle},
+               {"cameraUptilt", s.cameraUptilt},
+               {"wingUptilt", s.wingUptilt},
++              {"sleighUptilt", s.sleighUptilt},
+               {"cameraFov", s.cameraFov},
+               {"cameraFisheye", s.cameraFisheye},
+               {"chaseSmoothing", s.chaseSmoothing},
+@@ -301,6 +315,7 @@
+                     {"manualRoll", r.manualRoll}, {"manualPitch", r.manualPitch}, {"manualExpo", r.manualExpo}};
+     };
+     j["mojitoGT"] = saveRates(s.wing.mojitoRates);
++    j["santaSleigh"] = saveRates(s.wing.sleighRates);
+     j["chupito"] = {{"radius", s.wing.radius}, {"returnHeight", s.wing.returnHeight}, {"manualAux", s.wing.manualAux},
+                    {"loiterAux", s.wing.loiterAux}, {"returnAux", s.wing.returnAux}, {"ledAux", s.wing.ledAux}, {"pad", s.wing.pad}};
+     j["chupito"].update(saveRates(s.wing.chupitoRates));
+diff --git a/src/client/api_present.cpp b/src/client/api_present.cpp
+--- a/src/client/api_present.cpp
++++ b/src/client/api_present.cpp
+@@ -198,6 +198,14 @@
+     Lib &L = lib();
+     const DronePreset &p = currentPreset();
+     AudioParams ap;
++    if (p.isSleigh()) {
++        // No motor, beeper, air rush or skid in the sleigh recording.
++        // The host supplies Santa's voice separately, including on replay.
++        ap.paused = (f.flags & FPV_DRONE_PAUSED) != 0;
++        audioSynth().setParams(ap);
++        if (out) *out = ap;
++        return;
++    }
+     float arm = std::sqrt(p.physics.quadMotorPos[0].x * p.physics.quadMotorPos[0].x +
+                           p.physics.quadMotorPos[0].z * p.physics.quadMotorPos[0].z);
+     for (int i = 0; i < 4; i++) {
+diff --git a/src/client/api_replay.cpp b/src/client/api_replay.cpp
+--- a/src/client/api_replay.cpp
++++ b/src/client/api_replay.cpp
+@@ -102,7 +102,7 @@
+
+     rec::FrameRec r;
+     r.simTime = cur.simTime;
+-    r.flags = f.flags & ~(uint32_t)(FPV_DRONE_PAUSED | FPV_DRONE_REPLAY);
++    r.flags = f.flags & ~(uint32_t)(FPV_DRONE_PAUSED | FPV_DRONE_REPLAY | FPV_DRONE_SANTA_MUTED);
+     r.armingDisableFlags = f.arming_disable_flags;
+     r.armingText = f.arming_disable_text;
+     r.altitude = cur.altitude;
+@@ -160,7 +160,9 @@
+         if (p.isWing()) {
+             // Built-in wing has no user-editable quad JSON. Preserve the
+             // single pusher metadata even when replaying over a live quad.
+-            s_presetJson = p.isMojito()
++            s_presetJson = p.isSleigh()
++                ? R"({"airframe":"santa-sleigh","controller":"INAV","propeller":{"name":"Virtual","bladeCount":2},"quad":{"collision":{"propRadius":0.1016}}})"
++                : p.isMojito()
+                 ? R"({"airframe":"tbs-mojito-gt","controller":"INAV Acro","propeller":{"name":"8x6R","bladeCount":2},"quad":{"collision":{"propRadius":0.1016}}})"
+                 : R"({"airframe":"tbs-chupito","controller":"INAV Acro","propeller":{"name":"5x3x3","bladeCount":3},"quad":{"collision":{"propRadius":0.0635}}})";
+         } else {
+@@ -309,6 +311,8 @@
+     f.recorded_speed = live ? (L.replay.paused || L.replay.simPaused || L.server->autoPaused() ? 0.f : L.replay.speed) : 1.f;
+     snprintf(f.recorded_preset, sizeof f.recorded_preset, "%s", meta.quadFile.c_str());
+     uint32_t flags = (fr.flags & ~(uint32_t)(FPV_DRONE_PAUSED | FPV_DRONE_HEARD_FROM_PILOT)) | FPV_DRONE_REPLAY;
++    if ((flags & FPV_DRONE_SANTA_SLEIGH) && (L.settings.hearFrom == HearFrom::Off || L.settings.audioVolume <= 0.f))
++        flags |= FPV_DRONE_SANTA_MUTED;
+     if (live && L.replay.paused) flags |= FPV_DRONE_PAUSED;
+     // the free camera hears the drone from where it is, never onboard
+     const bool freeEar = live && camera == FPV_CAMERA_FREE;
+diff --git a/src/client/frame.cpp b/src/client/frame.cpp
+--- a/src/client/frame.cpp
++++ b/src/client/frame.cpp
+@@ -195,6 +195,15 @@
+     // centre's planes back to where they are right.
+     {
+         const DronePreset &preset = currentPreset();
++        if (preset.isSleigh() && length2(s.vel) > .01f) {
++            // The leading pair is twelve metres ahead. Start each sweep
++            // on the part it protects instead of at the pilot's plane.
++            const Vec3 v = normalize(s.vel);
++            const float distance = std::min(8.f, .45f + length(s.vel)*.085f);
++            sleighTracks(SleighPath(s.rot, s.vel, s.angVel, s.wingAirborne), [&](Vec3 local, float) {
++                cast(s.pos + rotate(s.rot, local), distance, v, true);
++            });
++        }
+         if (preset.isMojito() && length2(s.vel) > .01f) {
+             // Probe the whole span at speed, even if the centre clears a
+             // narrow post. Match the host's 22 GT tracks and forecast.
+@@ -266,7 +275,10 @@
+             }
+         }
+         static std::vector<ShapeSphere> shape;  // under lib().mutex; not thread_local (api.cpp, t_lastError)
+-        buildDroneShape(preset, shape);
++        if (preset.isSleigh()) {
++            shape.clear();
++            buildSleigh(preset, shape, SleighPath(s.rot, s.vel, s.angVel, s.wingAirborne));
++        } else buildDroneShape(preset, shape);
+         float extent = 0;
+         for (const ShapeSphere &sp : shape)
+             if (!sp.fine) extent = std::max(extent, length(sp.local) + sp.radius);
+@@ -694,6 +706,11 @@
+     if (currentPreset().isWing()) {
+         flags |= FPV_DRONE_CHUPITO;
+         if (currentPreset().isMojito()) flags |= FPV_DRONE_MOJITO_GT;
++        if (currentPreset().isSleigh()) {
++            flags |= FPV_DRONE_SANTA_SLEIGH;
++            if (L.settings.hearFrom == HearFrom::Off || L.settings.audioVolume <= 0.f)
++                flags |= FPV_DRONE_SANTA_MUTED;
++        }
+         if (cur.wingAirborne) flags |= FPV_DRONE_WING_AIRBORNE;
+         if (wingPanel.ledsOff(L.settings.wing.ledAux)) flags |= FPV_DRONE_WING_LEDS_OFF;
+     }
+@@ -728,7 +745,8 @@
+
+     // --- cameras ---------------------------------------------------------------
+     const DronePreset &p = currentPreset();
+-    float tilt = (p.isWing() ? L.settings.wingUptilt : L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg) * kPi / 180.0f;
++    float tilt = (p.isSleigh() ? L.settings.sleighUptilt : p.isWing() ? L.settings.wingUptilt :
++                  L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg) * kPi / 180.0f;
+     float fov = L.settings.cameraFov > 0 ? L.settings.cameraFov : p.camera.fovYDeg;
+     Vec3 camPos = pos + rotate(rot, p.camera.offset);
+     Vec3 camFwd = rotate(rot, {0, std::sin(tilt), std::cos(tilt)});
+diff --git a/src/client/lib.h b/src/client/lib.h
+--- a/src/client/lib.h
++++ b/src/client/lib.h
+@@ -50,6 +50,7 @@
+     // camera overrides (< 0 = use the preset's value)
+     float cameraUptilt = -1, cameraFov = -1;
+     float wingUptilt = 0;
++    float sleighUptilt = -9;
+     WingSettings wing;
+     float cameraFisheye = 0.5f;  // lens strength 0..1, 0 = off (the preset's own k1/k2)
+     bool chaseSmoothing = true;
+diff --git a/src/client/overlay/overlay.cpp b/src/client/overlay/overlay.cpp
+--- a/src/client/overlay/overlay.cpp
++++ b/src/client/overlay/overlay.cpp
+@@ -1374,7 +1374,9 @@
+     if (p.isWing()) {
+         ImGui::TextWrapped("INAV 9.0.1 Acro and Manual with in-game Loiter and Return Home. Use your existing radio mapping, without an elevon mix on the transmitter.");
+         ImGui::TextWrapped("Spawn with F2, arm at idle and advance through 30%% throttle. Hold F2 to reset. Use F1 for the external view, hold it for tracked LOS or press Ctrl+F1 for chase.");
+-        ImGui::TextDisabled("Experimental flight model. Voltage and RPM are estimates.");
++        if (p.isSleigh())
++            ImGui::TextWrapped("Allow 14 m of clear space for the sleigh and team. The Mojito GT flight model uses gentler default rates here.");
++        else ImGui::TextDisabled("Experimental flight model. Voltage and RPM are estimates.");
+         return;
+     }
+     const PhysicsParams &s = p.physics;
+@@ -1842,14 +1844,16 @@
+ void Overlay::tabCamera() {
+     Lib &L = lib();
+     const DronePreset &p = currentPreset();
+-    float tilt = p.isWing() ? L.settings.wingUptilt : (L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg);
++    float &wingTilt = p.isSleigh() ? L.settings.sleighUptilt : L.settings.wingUptilt;
++    float tilt = p.isWing() ? wingTilt : (L.settings.cameraUptilt >= 0 ? L.settings.cameraUptilt : p.camera.uptiltDeg);
+     float fov = L.settings.cameraFov > 0 ? L.settings.cameraFov : p.camera.fovYDeg;
+-    bool changed = ui::sliderFloat(p.isWing() ? "Wing tilt (deg)" : "Camera uptilt (deg)", &tilt, p.isWing() ? -30 : 0, p.isWing() ? 30 : 70, "%.0f");
++    const char *tiltLabel = p.isSleigh() ? "Santa's view (deg)" : p.isWing() ? "Wing tilt (deg)" : "Camera uptilt (deg)";
++    bool changed = ui::sliderFloat(tiltLabel, &tilt, p.isWing() ? -30 : 0, p.isWing() ? 30 : 70, "%.0f");
+     bool done = ImGui::IsItemDeactivatedAfterEdit();
+     changed |= ui::sliderFloat("Field of view (vertical, deg)", &fov, 60, 150, "%.0f");
+     done |= ImGui::IsItemDeactivatedAfterEdit();
+     if (changed) {
+-        if (p.isWing()) L.settings.wingUptilt = tilt;
++        if (p.isWing()) wingTilt = tilt;
+         else L.settings.cameraUptilt = tilt;
+         L.settings.cameraFov = fov;
+     }
+@@ -1861,7 +1865,7 @@
+     }
+     if (done) saveSettings();
+     if (ImGui::Button("Use the drone's defaults")) {
+-        if (p.isWing()) L.settings.wingUptilt = 0;
++        if (p.isWing()) wingTilt = p.camera.uptiltDeg;
+         else L.settings.cameraUptilt = -1;
+         L.settings.cameraFov = -1;
+         L.settings.cameraFisheye = Settings{}.cameraFisheye;
+diff --git a/src/client/overlay/wing.inc b/src/client/overlay/wing.inc
+--- a/src/client/overlay/wing.inc
++++ b/src/client/overlay/wing.inc
+@@ -94,7 +94,8 @@
+
+ static void wingRates(WingSettings &prefs) {
+     const bool gt = currentPreset().isMojito();
+-    WingRates &w = gt ? prefs.mojitoRates : prefs.chupitoRates;
++    const bool sleigh = currentPreset().isSleigh();
++    WingRates &w = sleigh ? prefs.sleighRates : gt ? prefs.mojitoRates : prefs.chupitoRates;
+     ImGui::TextUnformatted(currentPreset().name.c_str());
+     sectionTitle("INAV Acro");
+     bool changed=false;
+@@ -117,7 +118,7 @@
+     ImGui::TextWrapped("Manual changes elevon travel. Acro changes the requested rotation speed in steps of 10 deg/s. Expo softens the centre. Loiter and RTH use independent settings.");
+     if (ImGui::Button("Reset wing rates")) {
+         const WingSettings defaults{};
+-        w = gt ? defaults.mojitoRates : defaults.chupitoRates;
++        w = sleigh ? defaults.sleighRates : gt ? defaults.mojitoRates : defaults.chupitoRates;
+         changed=true;
+     }
+     if (changed) { wingPanel.publish(prefs); saveSettings(); }
+@@ -170,7 +171,7 @@
+     preview.fill(' ');
+     auto sample = [&](int index) {
+         const auto field = WingField(index);
+-        if (field == WingField::Name) layout.writeAircraft(preview, gt);
++        if (field == WingField::Name) layout.writeAircraft(preview, gt, currentPreset().isSleigh());
+         else layout.write(preview, field, field == WingField::Pilot ? w.pilot.data() : wingElements[index].sample);
+     };
+     int overlap = -1;
+diff --git a/src/server/sim/chupito.inc b/src/server/sim/chupito.inc
+--- a/src/server/sim/chupito.inc
++++ b/src/server/sim/chupito.inc
+@@ -40,6 +40,7 @@
+         (w.pinnedSince >= 0 && m_simTime - w.pinnedSince >= 3.)) {
+         // Finish where we settled. A held-high arm switch cannot relaunch.
+         w.flying = w.armed = w.safe = w.contactPending = false;
++        w.sleighHeading = w.sleighYawRate = 0;
+         w.scrape = w.bump = 0;
+         m_angVel = {};
+         m_vel = t.surfaceVel;
+@@ -50,9 +51,16 @@
+     // spin at the edge of the aerodynamic model's useful range.
+     float spin = length(m_angVel);
+     if (spin > 18.f) m_angVel *= 18.f / spin;
+-    Vec3 body = rotate(conj(m_rot), m_angVel);
++    // Undo the team's steering before passing an impact back to the GT.
++    // Otherwise a scrape feeds the pilot's turn rate back as a new spin.
++    Vec3 velocity = m_vel, spinWorld = m_angVel;
++    if (m_preset.isSleigh()) {
++        velocity = rotate(axisAngle({0,1,0}, -w.sleighHeading), velocity);
++        spinWorld.y -= w.sleighYawRate;
++    }
++    Vec3 body = rotate(conj(m_rot), spinWorld);
+     auto &s = w.sensor;
+-    s.vn = m_vel.z; s.ve = m_vel.x; s.vd = -m_vel.y;
++    s.vn = velocity.z; s.ve = velocity.x; s.vd = -velocity.y;
+     s.p = -body.z; s.q = -body.x; s.r = body.y;
+     w.contactPending = true;
+ }
+@@ -60,7 +68,8 @@
+ void Flight::stepWing(float dt, const float *channels, bool lost, std::unique_lock<std::mutex> &lock) {
+     auto &w = m_wing;
+     const bool gt = m_preset.isMojito();
+-    const ChupitoApi *backend = gt ? mojito : chupito;
++    const bool sleigh = m_preset.isSleigh();
++    const ChupitoApi *backend = (gt || sleigh) ? mojito : chupito;
+     updateRcLink();
+     const bool simulateLink = m_rcLink.config().enabled;
+     if (!simulateLink || m_simTime >= w.nextPacket) {
+@@ -104,7 +113,7 @@
+     Vec3 wind = updateWind(dt);
+     bool release = w.held && w.armed && throttle >= .30f;
+     const auto prefs = wingPanel.read();
+-    const auto &rates = gt ? prefs.mojitoRates : prefs.chupitoRates;
++    const auto &rates = sleigh ? prefs.sleighRates : gt ? prefs.mojitoRates : prefs.chupitoRates;
+     const auto mode = w.selector.select(wingPanel, prefs, w.rc+kAux2, w.armed && w.flying);
+     if (release || w.flying) {
+         // No callback touches the game, the input manager or a world mutex.
+@@ -118,6 +127,7 @@
+             w.home = m_pos;
+             w.launchHeight = m_pos.y;
+             w.remainder = 0;
++            w.sleighHeading = w.sleighYawRate = 0;
+             w.contactPending = false;
+             w.lastTouch = w.slowSince = w.pinnedSince = -1;
+             w.scrape = w.bump = 0;
+@@ -138,8 +148,26 @@
+             u.pitchRate=manual ? rates.manualPitch : rates.pitch;
+             u.expo=manual ? rates.manualExpo : rates.expo;
+             u.radius=prefs.radius; u.returnHeight=prefs.returnHeight;
+-            u.north=m_pos.z-w.home.z; u.east=m_pos.x-w.home.x; u.height=m_pos.y-w.home.y;
+-            u.wn=wind.z; u.we=wind.x; u.wd=-wind.y;
++            Vec3 offset = m_pos - w.home, breeze = wind;
++            if (sleigh) {
++                // Steer the team in a level arc. Rotate the GT's reference
++                // frame around home so bank, climb and airspeed stay intact.
++                // Freeze that frame while navigation owns the heading.
++                if (w.armed && (manual || u.mode == WingMode::Acro)) {
++                    const float stick = w.rc[kYaw];
++                    const float x = std::max(0.f, std::abs(stick) - .03f) / .97f;
++                    const float target = std::copysign(1.57079633f*x*(.8f + .2f*x*x), stick);
++                    constexpr float response = .105f;
++                    w.sleighYawRate += (target - w.sleighYawRate)*(1.f-std::exp(-float(step)/response));
++                    if (!x && std::abs(w.sleighYawRate) < .0001f) w.sleighYawRate = 0;
++                    w.sleighHeading = std::remainder(w.sleighHeading + w.sleighYawRate*float(step), 6.28318531f);
++                } else w.sleighYawRate = 0;
++                const Quat toGT = axisAngle({0,1,0}, -w.sleighHeading);
++                offset = rotate(toGT, offset);
++                breeze = rotate(toGT, breeze);
++            }
++            u.north=offset.z; u.east=offset.x; u.height=offset.y;
++            u.wn=breeze.z; u.we=breeze.x; u.wd=-breeze.y;
+             // Apply all collisions since the previous aerodynamic step once,
+             // without advancing time or resetting INAV, servos or guidance.
+             if ((w.contactPending && !backend->contact(&w.sensor)) || !backend->step(&u, &w.sensor)) {
+@@ -159,14 +187,20 @@
+         const auto &s = w.sensor;
+         // JSBSim north/east/down and FRD -> the simulation's right/up/forward.
+         m_vel = {s.ve, -s.vd, s.vn};
+-        m_rot = normalize(axisAngle({0,1,0},s.yaw) * axisAngle({1,0,0},-s.pitch) *
++        m_rot = normalize(axisAngle({0,1,0},s.yaw + w.sleighHeading) * axisAngle({1,0,0},-s.pitch) *
+                           axisAngle({0,0,1},-s.roll));
+         m_angVel = rotate(m_rot, {-s.q, s.r, -s.p});
++        if (sleigh) {
++            m_vel = rotate(axisAngle({0,1,0}, w.sleighHeading), m_vel);
++            // Shared with live and replay poses, the reins and swept probes.
++            m_angVel.y += w.sleighYawRate;
++        }
+     } else if (!w.held) {
+         // Parked or ready to arm. Keep following moving supports.
+         m_vel += m_gravity*dt;
+         m_angVel = {};
+     }
++    if (sleigh) buildSleigh(m_preset, m_shape, SleighPath(m_rot, m_vel, m_angVel, w.flying));
+     w.touch = {};
+     if (!w.held) {
+         int sub = std::clamp(int(std::ceil(length(m_vel)*dt/.009f)), 1, 64);
+@@ -180,7 +214,7 @@
+     }
+     wingPanel.orbit = w.armed && w.flying && w.sensor.circling;
+     w.power = w.armed && w.flying ? w.sensor.power : 0;
+-    const float fullRpm = gt ? m_preset.physics.propMaxRpm : 36000.f;
++    const float fullRpm = sleigh ? 0.f : gt ? m_preset.physics.propMaxRpm : 36000.f;
+     w.rpm += (w.power*fullRpm-w.rpm)*(1.f-std::exp(-dt*24.f));
+     m_snap.simTime = m_simTime;
+     m_snap.active = true;
+@@ -189,12 +223,12 @@
+     m_snap.teleports = m_teleports;
+     m_snap.motors = {};
+     for (int i = 0; i < 2; ++i)
+-        m_snap.elevons[i] = w.flying ? w.sensor.elevons[i] : 0.f;
++        m_snap.elevons[i] = w.flying && !sleigh ? w.sensor.elevons[i] : 0.f;
+     auto &motor = m_snap.motors[0];
+     motor.command = w.power;
+     motor.rpm = w.rpm;
+-    motor.thrust = (gt ? 43.f : 11.f)*w.power*w.power;
+-    motor.current = (gt ? 80.f : 32.f)*w.power*w.power;
++    motor.thrust = (sleigh ? 0.f : gt ? 43.f : 11.f)*w.power*w.power;
++    motor.current = (sleigh ? 0.f : gt ? 80.f : 32.f)*w.power*w.power;
+     motor.temperature = 25.f;
+     m_snap.batVoltage = m_snap.batVoltageSag = 25.2f - .03f*motor.current;
+     m_snap.batCurrent = motor.current;
+@@ -231,7 +265,7 @@
+         layout.write(osd, Field::Mode, mode == WingMode::Return ? (w.sensor.circling ? "RTH ORBIT" : "RTH") :
+                     mode == WingMode::Loiter ? "LOITER" : mode == WingMode::Manual ? "INAV MANUAL" : "INAV ACRO");
+         layout.write(osd, Field::Pilot, prefs.pilot.data());
+-        layout.writeAircraft(osd, gt);
++        layout.writeAircraft(osd, gt, sleigh);
+         put(Field::Airspeed, "%3.0f KM/H", w.flying ? w.sensor.airspeed * 3.6f : 0.f);
+         put(Field::Power, "%3.0f%%", w.power * 100.f);
+         put(Field::GroundSpeed, "GS %3.0f KM/H", std::hypot(m_vel.x, m_vel.z) * 3.6f);
+@@ -242,7 +276,8 @@
+             put(Field::Height, "%+.0f M", m_pos.y - w.launchHeight);
+             put(Field::Climb, "%+.1f M/S", m_vel.y);
+             constexpr float degrees = 57.2957795f;
+-            const int heading = int(std::lround(w.sensor.yaw * degrees));
++            const float yaw = w.sensor.yaw + w.sleighHeading;
++            const int heading = int(std::lround(yaw * degrees));
+             put(Field::Heading, "HDG %03d", (heading % 360 + 360) % 360);
+
+             const Vec3 home = w.home - m_pos;
+@@ -250,7 +285,7 @@
+             if (layout.homeAlways || (w.armed && (mode == WingMode::Return || mode == WingMode::Loiter)))
+                 put(Field::Home, "HOME %.0f M", distance);
+             if (distance >= 1.f) {
+-                const char arrow = char(wingHomeArrow(std::atan2(home.x, home.z) - w.sensor.yaw));
++                const char arrow = char(wingHomeArrow(std::atan2(home.x, home.z) - yaw));
+                 layout.write(osd, Field::Direction, std::string_view(&arrow, 1));
+             }
+         }
+diff --git a/src/server/sim/flight.h b/src/server/sim/flight.h
+--- a/src/server/sim/flight.h
++++ b/src/server/sim/flight.h
+@@ -233,6 +233,7 @@
+         Vec3 pinPoint{};
+         bool held = false, received = false;
+         float power = 0, rpm = 0, launchHeight = 0;
++        float sleighHeading = 0, sleighYawRate = 0;
+         float rc[kChannelCount]{};
+         double nextPacket = 0, lastReceived = -1, nextOsd = 0;
+     } m_wing;
+diff --git a/src/shared/config/preset.h b/src/shared/config/preset.h
+--- a/src/shared/config/preset.h
++++ b/src/shared/config/preset.h
+@@ -81,11 +81,12 @@
+ };
+
+ // Set only by the built-in presets, never accepted from a user quad JSON.
+-enum class WingModel { None, Chupito, MojitoGT };
++enum class WingModel { None, Chupito, MojitoGT, SantaSleigh };
+ struct DronePreset {
+     WingModel wing = WingModel::None;
+     bool isWing() const { return wing != WingModel::None; }
+     bool isMojito() const { return wing == WingModel::MojitoGT; }
++    bool isSleigh() const { return wing == WingModel::SantaSleigh; }
+     std::string name;       // display name
+     std::string fileName;   // without extension
+     std::string description;
+diff --git a/src/shared/wing_controls.h b/src/shared/wing_controls.h
+--- a/src/shared/wing_controls.h
++++ b/src/shared/wing_controls.h
+@@ -15,6 +15,9 @@
+ // Rates stay with the airframe, outside of the Betaflight EEPROM.
+ struct WingSettings {
+     WingRates chupitoRates{}, mojitoRates{18,9,30};
++    // The team turns more gently at the same speed as the GT. Keep these
++    // rates independent so changing or resetting one aircraft never retunes another.
++    WingRates sleighRates{15,7,30,82,82,30};
+     int radius=55, returnHeight=40;
+     int manualAux=0, loiterAux=0, returnAux=0; // 0 off, 1..5 AUX2..6, then spare axes/buttons
+     int ledAux=0; // Unassigned keeps both fin strips lit.
+diff --git a/src/shared/wing_osd.h b/src/shared/wing_osd.h
+--- a/src/shared/wing_osd.h
++++ b/src/shared/wing_osd.h
+@@ -98,8 +98,9 @@
+         const auto len = std::min(text.size(), size_t(width - inset));
+         std::copy_n(text.begin(), len, grid.begin() + pos.row * wingCols + pos.col + inset);
+     }
+-    void writeAircraft(WingGrid &grid, bool gt) const {
+-        write(grid, WingField::Name, wingElement(int(WingField::Name), gt).sample, 0, false, gt);
++    void writeAircraft(WingGrid &grid, bool gt, bool sleigh = false) const {
++        const char *name = sleigh ? "SLEIGH" : wingElement(int(WingField::Name), gt).sample;
++        write(grid, WingField::Name, name, 0, false, gt);
+     }
+ };
+ } // namespace fpv
+diff --git a/src/shared/world/drone_shape.cpp b/src/shared/world/drone_shape.cpp
+--- a/src/shared/world/drone_shape.cpp
++++ b/src/shared/world/drone_shape.cpp
+@@ -16,6 +16,39 @@
+         h.z = std::copysign(std::max(std::fabs(h.z), arm), h.z);
+     }
+     return h;
++}
++
++void buildSleigh(const DronePreset &p, std::vector<ShapeSphere> &out, const SleighPath &path) {
++    // Rewrite in place, keeping any payload or cargo appended by the server.
++    size_t index = 0;
++    auto emit = [&](ShapeSphere value) {
++        if (index < out.size()) out[index] = value;
++        else out.push_back(value);
++        ++index;
++    };
++    sleighTracks(path, [&](Vec3 at, float radius) { emit({at, radius, -1}); });
++    // The runners carry the load when parked. A moving hoof should not
++    // pull the aircraft off the ground as its visual pose changes.
++    // Bridge the runners for the small launch floor disc beneath the CG.
++    emit({{0, -.79f, 0}, .11f, -1});
++    for (int side : {-1, 1}) {
++        for (int i = 1; i < 11; ++i)
++            emit({{side*.62f, -.79f, -1.25f + i*(2.25f/11.f)}, .11f, -1, true});
++        for (float y : {-1.38f, -.84f, -.30f, .24f, .78f, 1.15f})
++            emit({{side*.46f, -.16f, y}, .34f, -1});
++        for (int row = 0; row < 4; ++row) {
++            emit({path.point(row, {side*.8f, -.05f, -.38f}), .25f, -1, true});
++            emit({path.point(row, {side*.8f, .02f, .38f}), .25f, -1, true});
++            emit({path.point(row, {side*.8f, .30f, .76f}), .21f, -1, true});
++            if (row < 3) // the lead pair already has its own antler sweep
++                emit({path.point(row, {side*.8f, .80f, .75f}), .20f, -1, true});
++            emit({path.point(row, {side*.8f,-.72f, -.476f}), .16f, -1, true});
++        }
++    }
++    for (float y : {-1.22f, -.54f, .14f, .82f})
++        emit({{0, -.04f, y}, .43f, -1});
++    emit({{0, .43f, -.16f}, .33f, -1});
++    emit({p.camera.offset, .18f, -1});
+ }
+
+ static void buildMojito(const DronePreset &p, std::vector<ShapeSphere> &out) {
+@@ -74,6 +107,10 @@
+ // (ensureCameraClearance).
+ void buildDroneShape(const DronePreset &p, std::vector<ShapeSphere> &out) {
+     out.clear();
++    if (p.isSleigh()) {
++        buildSleigh(p, out, SleighPath{});
++        return;
++    }
+     if (p.isMojito()) {
+         buildMojito(p, out);
+         return;
+diff --git a/src/shared/world/drone_shape.h b/src/shared/world/drone_shape.h
+--- a/src/shared/world/drone_shape.h
++++ b/src/shared/world/drone_shape.h
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later OR MIT
+ #pragma once
+
++#include <algorithm>
+ #include <vector>
+
+ #include "config/preset.h"
+@@ -28,6 +29,49 @@
+ };
+ inline constexpr Vec3 kMojitoBelly{0, -.069f, .095f};
+ inline constexpr Vec3 kMojitoFin{0, .178f, -.390f};
++
++// Body frame in metres (right, up, forward), relative to the sleigh at
++// 0.90 m. The 32 moving probes start here too. Keep them in sync with
++// mod/src/world.rs. Each pair has two necks, chests and sets of feet.
++struct SleighPath {
++    Vec3 at[4];
++    Quat facing[4];
++    SleighPath(Quat rot = {}, Vec3 velocity = {}, Vec3 spin = {}, bool flying = false) {
++        const Vec3 omega = flying ? rotate(conj(rot), spin) : Vec3{};
++        const float t = 10.11f/std::max(16.85f, length(velocity));
++        const Vec3 bend = omega*(t/std::sqrt(1.f + t*t*length2(omega)/(.62f*.62f)));
++        const float angle = length(bend);
++        Vec3 pin{0,-.058f,1.12f};
++        float travel = 0;
++        for (int i=0; i<4; ++i) {
++            const float step = i ? 2.65f : 2.16f;
++            const auto turn = [&](float d) {
++                return angle > 1.e-6f && angle <= .63f ? axisAngle(bend,angle*(d/10.11f)) : Quat{};
++            };
++            pin += rotate(turn(travel + .5f*step), {0,0,step});
++            travel += step;
++            at[i] = pin;
++            facing[i] = turn(travel);
++        }
++    }
++    Vec3 point(int row, Vec3 local) const {
++        return at[row] + rotate(facing[row], local-Vec3{0,-.058f,.28f});
++    }
++};
++void buildSleigh(const DronePreset &, std::vector<ShapeSphere> &, const SleighPath &);
++template<class Visit> inline void sleighTracks(const SleighPath &path, Visit visit) {
++    for (int side : {-1, 1}) {
++        for (int row = 0; row < 4; ++row) {
++            visit(path.point(row, {side*.80f, .29f, 1.09f}), .14f);
++            visit(path.point(row, {side*.91f,-.06f, .05f}), .22f);
++            visit(path.point(row, {side*.80f,-.72f, .355f}), .16f);
++        }
++        visit(path.point(3, {side*.80f, .80f, .75f}), .20f);
++        visit(Vec3{side*.62f,-.79f, 1.f}, .11f);
++        visit(Vec3{side*.62f,-.79f,-1.25f}, .11f);
++        visit(Vec3{side*.64f, .23f,-1.f}, .18f);
++    }
++}
+
+ // The prop disc's half thickness: a contact within it of a prop's plane
+ // strikes the prop.

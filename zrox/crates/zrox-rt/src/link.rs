@@ -7,7 +7,7 @@
 use core::ptr::{addr_of, read_volatile};
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use zrox_layout::{Imp, Link, CONFIG_SIZE, LINK_MAGIC};
+use zrox_layout::{Link, CONFIG_SIZE, LINK_MAGIC};
 
 static LINK: AtomicPtr<Link> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -67,7 +67,8 @@ pub fn config_text() -> &'static [u8] {
 
 /// The function the game's import slot for `i` currently points to.
 #[inline]
-pub(crate) fn import(i: Imp) -> usize {
+#[cfg(not(feature = "pengvin"))]
+pub(crate) fn import(i: zrox_layout::Imp) -> usize {
     // SAFETY: the patcher resolved this slot; the loader filled it before the game ran.
     unsafe {
         let slot = read_volatile(addr_of!((*block()).imports[i as usize])) as *const usize;

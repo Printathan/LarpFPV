@@ -5,7 +5,8 @@ use core::sync::atomic::AtomicUsize;
 // complete model covering the recorded aircraft while its parts stream.
 const RECORDED_MODEL: usize = 2 * MAX_PARTS;
 // Each of live and replay can also own an unlit frame and complete fallback.
-const SLOTS: usize = RECORDED_MODEL + 1 + 4;
+const TEAM_SLOTS: usize = RECORDED_MODEL + 1 + 4;
+const SLOTS: usize = TEAM_SLOTS + 2 * gait::COUNT;
 static PARTS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
 pub fn spin_part(a: usize) -> bool {
     a != 0 && PARTS.iter().any(|p| p.load(Ordering::Relaxed) == a)
@@ -25,7 +26,9 @@ impl Part {
             && unsafe { engine::model_of(self.obj) == self.hash }
     }
     fn create(kind: Airframe, idx: usize, recorded: bool, at: Vec3) -> Option<Self> {
-        let mesh = if kind.wing() { idx } else { [0, 1, 2, 2, 1][idx] };
+        let mesh = if kind.wing() { idx }
+            else if kind == Airframe::EraNano && idx == 0 { 4 } // same two rotor meshes
+            else { [0, 1, 2, 2, 1][idx] };
         let hash = crate::spin_files::FILES[kind.meshes()?.start + mesh].1;
         Self::spawn(hash, if recorded { idx + MAX_PARTS } else { idx }, at)
     }
@@ -100,8 +103,9 @@ impl UnlitBody {
         let index = match kind {
             Airframe::Chupito => UNLIT_INDEX,
             Airframe::MojitoGT => UNLIT_INDEX + 2,
+            Airframe::Sleigh => crate::spin_files::SANTA_INDEX + 13,
             _ => return false,
-        } + complete as usize;
+        } + (complete && kind != Airframe::Sleigh) as usize;
         let now = game.now_ms();
         if self.part.is_none() {
             if now < self.retry { return false; }
@@ -206,8 +210,9 @@ fn hub(kind: Airframe, rows: [Vec3; 3], k: usize) -> Vec3 {
         return rows[2] * 0.014 - rows[1] * 0.225;
     }
     let (h, z) = kind.hub();
+    let fore = if kind.era() { 0.0675 } else { h };
     rows[0] * if k % 2 == 0 { -h } else { h }
-        + rows[1] * if k < 2 { h } else { -h }
+        + rows[1] * if k < 2 { fore } else { -fore }
         + rows[2] * z
 }
 
@@ -375,7 +380,7 @@ impl Spin {
                 return false;
             }
             self.deadline = now + 6000;
-            zrox::log!("native spin: {kind:?} reusing frame and rotors after F2");
+            zrox::log!("native spin: {kind:?} reusing frame and rotors after {}", crate::FLY_LABEL);
         }
         let report = now >= self.next_report;
         if report {

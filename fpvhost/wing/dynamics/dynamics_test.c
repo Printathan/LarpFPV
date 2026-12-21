@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Exercise the public C ABI with no controller, game or renderer.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -181,16 +186,26 @@ static int compare(const void* a, const void* b) {
     return (x > y) - (x < y);
 }
 
+static double monotonic_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER hz, now;
+    QueryPerformanceFrequency(&hz);
+    QueryPerformanceCounter(&now);
+    return now.QuadPart * 1e6 / hz.QuadPart;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1e6 + now.tv_nsec / 1e3;
+#endif
+}
+
 static void timing(void) {
     static double us[N];
-    LARGE_INTEGER hz, begin, end;
-    QueryPerformanceFrequency(&hz);
     WingState s = launch(0);
     for (int i = 0; i < N; ++i) {
-        QueryPerformanceCounter(&begin);
+        const double begin = monotonic_us();
         if (!wing_step(0, 0, .443f, 0, 0, 0, &s)) exit(3);
-        QueryPerformanceCounter(&end);
-        us[i] = (end.QuadPart - begin.QuadPart)*1e6/hz.QuadPart;
+        us[i] = monotonic_us() - begin;
     }
     qsort(us, N, sizeof(*us), compare);
     printf("%d steps at 500 Hz  p50 %.1f, p95 %.1f, p99 %.1f, maximum %.1f us\n",
@@ -198,11 +213,17 @@ static void timing(void) {
     CHECK(us[N*99/100] < 2000);
 }
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     char path[32768];
-    WingState s;
     if (argc != 2 || !WideCharToMultiByte(CP_UTF8, 0, argv[1], -1, path, sizeof(path), NULL, NULL))
         return 2;
+#else
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
+    const char *path = argv[1];
+#endif
+    WingState s;
     CHECK(!wing_init(NULL) && !wing_launch(0, &s));
     if (!wing_init(path)) return 2;
     CHECK(!wing_step(0, 0, 1, 0, 0, 0, &s));

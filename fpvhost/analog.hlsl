@@ -1,7 +1,12 @@
 // LarpFPV analog receiver. Work on display codes, after the title's HDR
 // mapping. No SDR conversion, no PQ-to-linear clipping or extra tonemap.
+#ifdef LARPFPV_COMPUTE
+float3 fetch(float2 uv);
+#else
 Texture2D<float4> picture : register(t0);
 SamplerState bilinear : register(s0);
+float3 fetch(float2 uv) { return picture.SampleLevel(bilinear,uv,0).rgb; }
+#endif
 cbuffer Receiver : register(b0) {
     float activeWidth, fieldHeight, lumaCycles, chromaCycles;
     float sharp, fieldNo, mixAmount, pq;
@@ -20,7 +25,6 @@ Vertex vertex(uint i : SV_VertexID) {
     v.position = float4(v.uv * float2(2,-2) + float2(-1,1),0,1);
     return v;
 }
-float3 fetch(float2 uv) { return picture.SampleLevel(bilinear,uv,0).rgb; }
 float noise(float2 p) {
     float3 q = frac(float3(p.xyx) * float3(.1031,.1030,.0973));
     q += dot(q,q.yzx+33.33);

@@ -86,5 +86,5 @@ frame, pusher and complete fallback are `lfpv_chupito`, `lfpv_pusher` and
 suffixes `_l`, `_arm_l` and `_rod_l` on the left and `_r`, `_arm_r` and
 `_rod_r` on the right. The loader uses the player's own installation to
 build the drawables and type pack in
-`%LOCALAPPDATA%\Printathan\QuadCache\1021-boxer-v4`. Keep this generated
+`%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Keep this generated
 cache private.
