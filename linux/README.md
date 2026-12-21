@@ -47,7 +47,9 @@ The filter covers controller input delivered to the game while the mod has input
 
 The flight and game logic is shared with the Windows mod. Linux uses native ELF libraries, SDL input, PengVIn audio and menu callbacks, and a Vulkan analog receiver. The SDK delivers the receiver callback through an external upscaler before final HUD composition. The upscaler can smooth interference and some HUD elements may remain clean. Without a callback, expect reduced analog effects. Set `analog_gpu=1` under `[settings]` in `larpfpv.ini` to log video callback activity without filtering, `0` to disable the receiver or `2` for normal operation.
 
-**Validation so far** covers simulations, replay, camera math, a headless host and mod entry test with a simulated PengVIn interface, and Vulkan test images. Live game rendering, input devices, audio, other mods and real-world hardware performance still need testing. The optional Windows debug relay and Z-ROX Windows hot reload are absent. For desktop paste install `wl-clipboard` on Wayland or `xclip` or `xsel` on X11. Copy inside the menu uses ImGui's internal clipboard. The Betaflight Configurator connection also depends on PengVIn's process networking policy.
+**Tested on Fedora 43** with PengVIn 0.3.0, a Radeon 780M and a USB RadioMaster Boxer. Live checks covered the Freestyler, Chupito, menu, radio isolation, parking and camera switching. On this K8 Plus, Series X memory with Series S graphics let a stock save load. Flight averaged about 14–16 FPS while streaming. Stock gameplay was also slow. These runs used different routes and cannot isolate the cost of the mod. Mixed radio and gamepad use, reconnects and other GPUs still need testing.
+
+**Platform differences** include the absence of the optional Windows debug relay and Z-ROX Windows hot reload. For desktop paste install `wl-clipboard` on Wayland or `xclip` or `xsel` on X11. Copy inside the menu uses ImGui's internal clipboard. The Betaflight Configurator connection also depends on PengVIn's process networking policy.
 
 ## Troubleshooting
 
