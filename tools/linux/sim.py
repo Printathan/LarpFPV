@@ -55,15 +55,14 @@ def patches():
             yield subdir, path
 
 
-def prepare(build, archive, era=False):
+def prepare(build, archive, era=True):
     src = build / "src"
     digest = hashlib.sha256(SHA256.encode())
     series = list(patches())
     for _, path in series:
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
-    # Use libfpv's existing preset installer in experimental builds. No
-    # developer profile, external installer or edits to a live data dir.
+    # Use libfpv's preset installer so each pilot can tune the ERAs independently.
     tuning = {}
     if era:
         for name in ("motor/itsfpv-t-hobby-2306-5-1750kv.json",
@@ -164,7 +163,7 @@ def build_wings(src, build, stage, jobs):
         shutil.copy2(WING / "dynamics" / (model + ".xml"), stage / "wing")
 
 
-def test_wings(src, build, stage, sdk, era=False):
+def test_wings(src, build, stage, sdk, era=True):
     # A writable registry after .text would make the ELF code segment writable.
     for library in [stage / "libfpv.so", *(stage / "wing" / (name + ".so") for name in MODELS)]:
         segments = subprocess.check_output(["readelf", "-lW", library],
@@ -228,7 +227,8 @@ def main():
     parser.add_argument("--stage", type=Path, help="scratch mods/LarpFPV destination")
     parser.add_argument("--sdk", type=Path, help="PengVIn source root, required for --test")
     parser.add_argument("--test", action="store_true")
-    parser.add_argument("--era", action="store_true", help="include the two editable ERA tuning presets")
+    parser.add_argument("--era", action=argparse.BooleanOptionalAction, default=True,
+                        help="include both editable itsFPV ERA presets (default on)")
     parser.add_argument("--prepare-only", action="store_true", help="only unpack and patch the sources")
     parser.add_argument("-j", "--jobs", type=int, default=min(6, os.cpu_count() or 1))
     args = parser.parse_args()

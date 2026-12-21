@@ -78,6 +78,8 @@ if ($Test) {
             & .\session_test.exe $hz santa
             if ($LASTEXITCODE) { throw "Santa flight and replay checks failed at $hz Hz" }
         }
+        & .\session_test.exe 1000 era
+        if ($LASTEXITCODE) { throw 'Check that the ERA presets were staged before configuring libfpv.' }
         & .\session_test.exe 1000 santa-off
         if ($LASTEXITCODE) { throw 'Santa audio-off test failed' }
         & .\session_test.exe 1000 glide

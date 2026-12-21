@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Assemble a PengVIn test ZIP from the known build products only."""
+"""Assemble a PengVIn ZIP from the known build products only."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = "LarpFPV-PengVIn-x86_64-test.zip"
+ARCHIVE = "LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip"
 BINARIES = ("liblarpfpv_pengvin.so", "libfpvhost.so", "libanalog.so", "libfpv.so",
             "wing/chupito.so", "wing/mojito.so")
 WING_LICENSES = ("INAV-AUTHORS", "INAV-LICENSE", "JSBSim-LGPL-2.1", "JSBSim-Expat",

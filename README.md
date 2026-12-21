@@ -2,8 +2,16 @@
 
 Fly an FPV quad, a TBS Chupito, a TBS Mojito GT or Santa’s Sleigh through the city with your radio or a gamepad.
 
-LarpFPV runs in the `mods` folder on [Vodka](https://github.com/skuza-oss/vodka) and
-[Larp](https://github.com/larpcity/larp). Choose your aircraft in **F4 → Fly → Aircraft**.
+## Download v0.16.0
+
+Choose one player ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases).
+
+| Platform | Download | Menu | Fly or park |
+| --- | --- | --- | --- |
+| Windows x64 · [Larp](https://github.com/larpcity/larp) or [Vodka](https://github.com/skuza-oss/vodka) | `LarpFPV-v0.16.0-Windows-Larp-Vodka-x64.zip` | **F4** | **F2** |
+| Linux x86-64 · [PengVIn](linux/README.md) ABI 1.4 (experimental) | `LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip` | **Ctrl+4** | **Ctrl+2** |
+
+Choose your aircraft in **Fly → Aircraft** while disarmed.
 Quads use Betaflight through [libfpv](https://github.com/hammerill/libfpv).
 Both wings use the INAV fixed-wing controller and JSBSim. All aircraft share your
 input setup, analog and digital video, and local flight recordings.
@@ -11,17 +19,20 @@ input setup, analog and digital video, and local flight recordings.
 For the experimental Linux build, see [LarpFPV on PengVIn](linux/README.md) for installation,
 testing and the **Ctrl+1** through **Ctrl+4** shortcuts. The function keys below describe Windows.
 
-## Santa’s Sleigh
+## What's new in v0.16.0
+
+- **Linux support** brings the same aircraft to PengVIn with SDL radio input, Vulkan analog video and native menu controls.
+- **Two editable itsFPV ERA 5-inch presets** use olive ITS 2306.5 1750 KV motors. The blue version weighs 600 g ready to fly. The red version carries an Osmo Nano on a red mount and weighs 680 g. Each saves its own tune.
+- **RadioMaster Boxer** returns to full size, with an updated two-handed grip for both pilots.
+- **Santa’s Sleigh** puts you behind the reins of eight animated reindeer.
+
+### Santa’s Sleigh
 
 Choose **Santa's Sleigh** under **F4 → Fly → Aircraft** while disarmed. Leave at least 15 m of open ground ahead of the pilot for the sleigh and eight reindeer. Use the Mojito GT launch steps below. The sleigh has its own gentler rates and a separate **Santa's view (deg)** setting that starts at −9°.
 
 In FPV you look over Santa’s gloves and reins. Use yaw in Acro or Manual to steer left and right without banking. Press **Ctrl+F1** to watch the lead pair pull the team into each turn. The wing LED switch controls the Christmas lights. Bells jingle while airborne and soften when Santa speaks. Set **Motor sound volume** to zero or **Hear the drone from** to **Nowhere** to silence both.
 
-## What's new in v0.15.0
-
-- **TBS Mojito GT (INAV)** joins the Chupito under **F4 → Fly → Aircraft**. The 1.3 m GT has a two-blade pusher and its own rate settings. Press **Ctrl+F1** to see all four control surfaces and their linkages move in chase view.
-- **Skids and recoveries** let both wings scrape the ground, slide or pull away under power. You can hear the contact in live flight. Catching a wingtip can roll the aircraft. A hard hit can send it tumbling.
-- **Switchable tail lights** glow green on the Chupito and orange on the Mojito GT. They start on. New recordings capture switch changes and older wing recordings play with the lights on.
+**Known issue on Windows and Linux.** Santa's body and arms can intermittently disappear in FPV. They can stay visible throughout the first flight and disappear on a later flight.
 
 ### First wing flight
 
@@ -36,11 +47,13 @@ Choose **F4 → Fly → Wing switches and navigation → LED switch** to assign 
 
 See the [wing guide](fpvhost/wing/README.md) for radio assignments, OSD settings, tuning, wind and how the simulation works.
 
-Download the **LarpFPV-v0.15.0.zip** player build from [Releases](https://github.com/Printathan/LarpFPV/releases) and update all the mod files together. For source builds, follow the [build instructions](#building).
+For source builds, follow the [build instructions](#building).
 
 ## Install
 
-1. Download the latest `LarpFPV-v*.zip` from [Releases](https://github.com/Printathan/LarpFPV/releases).
+**Linux** users should follow the [PengVIn setup guide](linux/README.md#first-flight-on-fedora). On **Windows** follow these steps.
+
+1. Download the Windows player ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases).
 2. Close the game.
 3. Copy the mod in:
    - **Vodka:** open the zip's `Larp\mods` folder and copy `LarpFPV.dll` and the `LarpFPV` folder into
@@ -301,8 +314,10 @@ comment in `env.ps1`).
    applies it with the rest. `.gitattributes` keeps the patches' exact bytes (SimITL has CRLF files),
    so plain `git apply` works on Windows and Linux. Keep the patched library and host together.
    The in-process build needs no separate libfpv runtime. The prebuilt split DLL lacks the
-   custom frame fields and host controls.
+   custom frame fields and host controls. Copy the three ERA tuning files into the clean
+   simulator source before configuring CMake. The developer ZIP's PREPARE.ps1 does this for you.
    ```
+   Copy-Item -Path .\tools\era\presets\* -Destination .\refs\libfpv\assets\presets -Recurse -Force
    cmake -S refs/libfpv -B build/libfpv -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBFPV_SPLIT_PROCESS=OFF -DLIBFPV_BUILD_EXAMPLES=OFF
    cmake --build build/libfpv --parallel
    ```
@@ -330,7 +345,7 @@ comment in `env.ps1`).
    camera at different frame rates, near obstacles and through interruptions.
    Build `fpvhost/replay_test.c` the same way to record a synthetic flight and check the replay
    controls, paused live pose, restart and parking. Optional `.fpvrec` paths exercise more flights.
-5. Run `tools\package.ps1 -Version 0.15.0` to build the player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
+5. Run `tools\package.ps1 -Version 0.16.0` to build the Windows player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 

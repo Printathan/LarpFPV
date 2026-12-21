@@ -1,4 +1,11 @@
-LarpFPV v{VERSION} - Quads, TBS flying wings and Santa's Sleigh for Vodka and Larp
+LarpFPV v{VERSION} - Windows x64 for Vodka and Larp
+
+This ZIP contains the Windows mod. For Linux, use the separate PengVIn ZIP.
+
+itsFPV ERA 5-INCH
+Choose the blue 600 g ERA or the red 680 g ERA with an Osmo Nano in
+F4 > Fly > Aircraft. Both use olive 1750 KV motors. The two presets
+can be tuned independently. Leave Rates on Keep current when switching.
 
 SANTA'S SLEIGH
 Select Santa's Sleigh under F4 > Fly > Aircraft while disarmed. Allow 15 m
@@ -8,6 +15,10 @@ turn without banking. Ctrl+F1 shows the reindeer bending into each turn.
 The wing LED switch controls the Christmas lights. Set Motor sound volume
 to zero or Hear the drone from to Nowhere to silence the sleigh bells and
 all four Santa calls.
+
+Known issue on Windows and Linux
+Santa's body and arms can intermittently disappear in FPV. They can stay
+visible throughout the first flight and disappear on a later flight.
 
 FIRST WING FLIGHT
 Choose TBS Chupito (INAV) or TBS Mojito GT (INAV) under F4 > Fly > Aircraft.

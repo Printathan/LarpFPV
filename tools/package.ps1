@@ -24,7 +24,7 @@ if ((Get-FileHash "$wingBuild\libfpv.dll").Hash -ne (Get-FileHash 'build\libfpv\
     throw 'Rebuild the wing and host against this libfpv before packaging'
 }
 
-$root = "dist\LarpFPV-v$Version"
+$root = "dist\LarpFPV-v$Version-Windows-Larp-Vodka-x64"
 $zip = "$root.zip"
 if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $zip)) {
     throw "Move the existing $root and its ZIP out of dist before packaging again."
@@ -44,6 +44,7 @@ foreach ($notice in $notices) {
     Copy-Item -LiteralPath "$wingBuild\wing\licenses\$notice" -Destination "$wing\licenses\"
 }
 Copy-Item LICENSE "$root\licenses\GPL-3.0.txt"
+Copy-Item tools\santa\SOUND-NOTICES.txt "$root\licenses\Santa-audio.txt"
 Copy-Item tools\zdr\LICENSE.vicerpf "$root\licenses\vicerpf-MIT.txt"
 Copy-Item tools\quad\NOTICE.txt "$root\licenses\quad-dependencies.txt"
 Copy-Item tools\zdr\LICENSE.third-party "$root\licenses\vise-skate-MIT.txt"
@@ -55,6 +56,14 @@ $base = (Resolve-Path $m).Path
 $actual = Get-ChildItem $base -File -Recurse -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) }
 if (Compare-Object $expected $actual) { throw "Unexpected files in the mod package" }
 Copy-Item refs\libfpv\LICENSE-MIT "$root\licenses\libfpv-MIT.txt"
+Copy-Item refs\libfpv\LICENSE "$root\licenses\libfpv-GPL.txt"
+Copy-Item refs\libfpv\third_party\SDL\LICENSE.txt "$root\licenses\SDL.txt"
+Copy-Item refs\libfpv\third_party\betaflight\LICENSE "$root\licenses\betaflight.txt"
+Copy-Item refs\libfpv\third_party\SimITL\LICENSE "$root\licenses\SimITL.txt"
+Copy-Item refs\libfpv\third_party\fmt\LICENSE.rst "$root\licenses\fmt.txt"
+Copy-Item refs\libfpv\third_party\imgui\LICENSE.txt "$root\licenses\imgui.txt"
+Copy-Item refs\libfpv\third_party\libwebsockets\LICENSE "$root\licenses\libwebsockets.txt"
+Copy-Item refs\libfpv\third_party\nlohmann\LICENSE.MIT "$root\licenses\nlohmann.txt"
 Copy-Item refs\libfpv\third_party\zstd\LICENSE "$root\licenses\zstd-BSD.txt"
 Copy-Item mod\movie\DejaVu-LICENSE "$root\licenses\DejaVu-LICENSE.txt"
 Copy-Item mod\movie\BFONT-README.md "$root\licenses\Betaflight-font.md"

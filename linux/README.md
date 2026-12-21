@@ -1,12 +1,14 @@
 # LarpFPV for PengVIn
 
-Experimental x86-64 Linux build from LarpFPV main at `ee3a94d` (v0.15.0 plus the Boxer grip update). It uses the native [PengVIn mod interface](https://git.gtahub.st/joshdude/PengVIn/src/branch/main/mods/mods.md), ABI 1.4. It expects the same stock 1.0.2.1 game build as the Windows mod. No changes to the launcher, translator, game executable or archives are needed.
+Download **LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip** from [Releases](https://github.com/Printathan/LarpFPV/releases). Linux support is experimental. The mod uses the native [PengVIn mod interface](https://git.gtahub.st/joshdude/PengVIn/src/branch/main/mods/mods.md), ABI 1.4. It expects the same stock 1.0.2.1 game build as the Windows mod. No changes to the launcher, translator, game executable or archives are needed.
 
-## Aircraft test build
+## New aircraft in v0.16.0
 
-This build adds **Santa's Sleigh**. Leave 15 m clear ahead, arm at idle and raise the throttle past 30%. Press **Ctrl+F1** for chase view. Motor volume and the audio off setting also control Santa's bells and voice. This build embeds the audio in the Linux host and uses the Mojito GT flight module.
+Choose **Santa's Sleigh** in **Ctrl+4 → Fly → Aircraft**. Leave 15 m clear ahead, arm at idle and raise the throttle past 30%. Press **Ctrl+F1** for chase view. Motor volume and the audio off setting also control Santa's bells and voice. The sleigh uses the Mojito GT flight module.
 
-Builds made with `--era` add two editable **itsFPV ERA** tuning presets to the simulator. The blue cage is the 600 g quad. The red cage marks the 680 g version with an Osmo Nano. Each stores its own rates. Both models and the sleigh still need live Linux testing.
+**Known issue.** Santa's body and arms can intermittently disappear in FPV on both Linux and Windows. They can be visible throughout the first flight and disappear on a later flight.
+
+The two editable **itsFPV ERA** presets have separate tuning profiles. The blue cage is the 600 g quad. The red cage marks the 680 g version with an Osmo Nano.
 
 ## PengVIn shortcuts
 
@@ -25,7 +27,7 @@ PengVIn keeps its own function keys. LarpFPV on Windows (Vodka, LarpCity and Lar
 ## First flight on Fedora
 
 1. Use a [PengVIn build](https://git.gtahub.st/joshdude/PengVIn) supporting mod ABI 1.4. First load a save with all mods disabled. For a Radeon 780M try a 720p window and low graphics settings. Check that the selected Vulkan device is the Radeon. If the unmodified game fails, resolve that before installing LarpFPV.
-2. Close the game. Unpack the test ZIP to a writable Linux folder. It contains `mods/LarpFPV/mod.toml`, six shared libraries, two aircraft definitions and the notices. Keep the folder together. In **PengVIn Launcher → Mods**, choose that `mods` folder and **enable LarpFPV**. The package starts disabled. If using an existing Mods folder, copy just `LarpFPV` into it after backing up any earlier build.
+2. Close the game. Unpack the Linux ZIP to a writable Linux folder. It contains `mods/LarpFPV/mod.toml`, six shared libraries, two aircraft definitions and the notices. Keep the folder together. In **PengVIn Launcher → Mods**, choose that `mods` folder and **enable LarpFPV**. The package starts disabled. If using an existing Mods folder, copy just `LarpFPV` into it after backing up any earlier build.
 3. Connect the radio in joystick mode or connect a gamepad. Confirm your Fedora user can see the input device. Launch normally, load a save, then press **Ctrl+4** to set up inputs. Check the channel bars, calibrate and choose **Fly → Aircraft**. Use **Digital** first. A cold start may take longer while building native models.
 4. Close the menu and tap **Ctrl+2** in an open area. Tap again to park, again to resume, or hold for a fresh aircraft. **Ctrl+3** flips a quad. Tap **Ctrl+1** for the external view. Hold **Ctrl+1** on a 5-inch quad, Air65 or Meteor75 Pro for tracked line of sight. Tap Ctrl+1 to return to FPV. **Ctrl+F1** selects chase view on a wing.
 5. After the baseline flight, choose an external upscaler such as FSR in PengVIn, restart if required and try **Ctrl+4 → Video → Analog**. Check signal loss near the pilot and at distance, then switch back to Digital. Re-enable other mods one at a time. If another menu uses Ctrl+4, give it a separate key.
@@ -72,9 +74,9 @@ Use Linux x86-64, Rust 1.98 or newer with Cargo, GCC/G++, Git, Python 3.9+, CMak
 From the source root with a sibling PengVIn checkout at `bd66bedcb0c35edd55cee7e90a3a0a9e207dce47` run
 
 ```sh
-python3 tools/linux/build.py --sdk ../PengVIn --era --test -j 4
+python3 tools/linux/build.py --sdk ../PengVIn --test -j 4
 ```
 
 The builder checks the SDK digest, the SHA-256 of the [v0.15.0 source snapshot](https://github.com/Printathan/LarpFPV/releases/tag/v0.15.0) and Cargo's lockfile. The snapshot supplies upstream inputs. All mod changes and patches come from this tree. Pass `--source-zip /path/to/LarpFPV-source-v0.15.0.zip` to reuse a copy. Cargo requires its locked crates or access to crates.io. Use `--prepare-only` to check the inputs or `--test-vulkan` to add GPU tests. After modifying patches, use a fresh `--build` directory.
 
-The builder creates `dist/LarpFPV-PengVIn-x86_64-test.zip` and its SHA-256 file. It never deploys to the game. The build includes libfpv 1.8.0, INAV 9.0.1 and JSBSim 1.2.3. To relink a modified JSBSim, edit the prepared sources in `build/linux/sim/src/jsbsim` and repeat the build. Keep the corresponding source, notices and relinking materials together for any distribution. This is a local test package.
+The builder creates `dist/LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip` and its SHA-256 file. It never deploys to the game. The build includes libfpv 1.8.0, INAV 9.0.1 and JSBSim 1.2.3. To relink a modified JSBSim, edit the prepared sources in `build/linux/sim/src/jsbsim` and repeat the build. Keep the corresponding source, notices and relinking materials together for any distribution.

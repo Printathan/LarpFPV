@@ -13,11 +13,9 @@ The motor profile uses the olive [itsFPV ITS 2306.5](https://itsfpv.de/en-de/pro
 
 ## Trying the profiles
 
-On Linux, add `--era` to the [PengVIn build](../../linux/README.md) to include the editable presets. The Linux test ZIP built with that option is self-contained. Open **Ctrl+4 → Fly → Aircraft** and use **Ctrl+1** for external view.
+The Windows and [PengVIn](../../linux/README.md) downloads include the two presets and their motor profile. Open **Fly → Aircraft** while disarmed. Use **F4** on Windows or **Ctrl+4** on Linux.
 
-On Windows, use matching mod, host, loader and simulator builds through patch 0023. With the game closed, copy `presets/motor` and `presets/quad` into the test profile's matching preset folders. Keep both filenames intact. The tuning sandbox uses `local_profile=1` in `mods/LarpFPV/larpfpv.ini` and `mods/LarpFPV/data` as the profile. The presets stay optional while tuning.
-
-In **F4 → Fly → Aircraft**, select each model while disarmed. Check the cage colours, the Nano mount and all four animated rotors in F1. Try LOS, reflections and playback after switching to another quad. Check the separately saved rates after a restart.
+Check the cage colours, the Nano mount and all four animated rotors in external view (**F1** or **Ctrl+1**). Try LOS, reflections and playback after switching to another quad. Check the separately saved rates after a restart.
 
 ## Rebuilding the models
 
