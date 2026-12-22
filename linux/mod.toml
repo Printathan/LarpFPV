@@ -1,5 +1,5 @@
 name = "LarpFPV"
-version = "0.16.0"
+version = "0.17.0"
 author = "Printathan"
 description = "FPV quads and INAV wings. Ctrl+4 settings, Ctrl+2 fly or park. Experimental Linux build."
 library = "liblarpfpv_pengvin.so"

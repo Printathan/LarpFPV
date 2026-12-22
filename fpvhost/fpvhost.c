@@ -39,7 +39,7 @@
 #define BRIDGE_MAGIC 0x56504C46u /* "FLPV" */
 #define BRIDGE_VERSION 16u
 /* The release this is (tools/package.ps1 checks it against the Cargo.toml versions). */
-#define FPVHOST_VERSION "0.16.0"
+#define FPVHOST_VERSION "0.17.0"
 /* F4 opens libfpv's own settings window (ui.c) in place of the mod's menu. */
 #define LIBFPV_MENU 1
 #define MAX_SIGNAL_LINES 320  /* FPV_VIDEO_MAX_LINES */

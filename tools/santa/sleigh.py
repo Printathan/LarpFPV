@@ -18,16 +18,14 @@ FINISHES = {'skin': (4148, 7668), 'chocolate': (316, 420),
 ROW_Y = (3000, 5650, 8300, 10950)
 HALF_TRACK = 800
 PIVOT = (0, 280, 842)
-# The hands are only 52 cm ahead of the eyes. A visibility pass using
-# the preceding transform can put them behind the lens at cruise. Cover
-# 50 ms at 60 m/s plus clearance for the near plane and turning. Apply
-# to the suit and its meshlets only. The hidden head stays independent.
-SUIT_VISIBILITY = ((-.60, -.30, .40), (.60, 3.40, 2.35))
+# The lens can be a tick away from the pose sampled by the visibility pass.
+# Cover 70 ms at 72 m/s with room for turns. This only changes culling bounds.
+COACH_VISIBILITY = ((-.85, -.30, .25), (.85, 5.35, 2.70))
 # File order is also the relative mesh index used by mod/src/sleigh.rs.
-NAMES = ('lfpv_santa_suit', 'lfpv_santa_head', 'lfpv_santa_lines', 'lfpv_deer',
+NAMES = ('lfpv_santa_gifts', 'lfpv_santa_head', 'lfpv_santa_lines', 'lfpv_deer',
          *(f'lfpv_deer_{axle}_{group}_{part}' for axle in ('fore', 'hind')
            for group in 'ab' for part in ('upper', 'lower')),
-         'lfpv_santa_trace', 'lfpv_sleigh_off', 'lfpv_sleigh')
+         'lfpv_santa_trace', 'lfpv_sleigh_lights', 'lfpv_sleigh')
 
 
 def leather(m, a, b, radius, droop, color):
@@ -80,7 +78,7 @@ def paired_leg(front, group, lower):
 
 
 def parts():
-    yield pilot.body()
+    yield coach.cargo()
     yield pilot.head()
     yield hitch()
     yield pair()
@@ -89,28 +87,22 @@ def parts():
             for lower in (False, True):
                 yield paired_leg(front, group, lower)
     yield hitch(True)
-    shell = coach.build()
-    yield shell
-    lit = Mesh()
-    lit.instance(shell)
-    lights = coach.lights()
-    lights.colors = ['bulb_'+tag for tag in lights.colors]
-    lit.instance(lights)
-    yield lit
+    yield coach.lights()
+    yield coach.build()
 
 
 def bake(name, mesh):
     tags = {key for key in mesh.colors if key.startswith('bulb_')}
-    assert bool(tags) == (name == 'lfpv_sleigh')
+    assert bool(tags) == (name == 'lfpv_sleigh_lights')
     # Restrict emissive indices to the single contiguous bulb range, even
-    # when the same red or gold finish occurs on the coach.
+    # when the same finish occurs on a socket.
     if tags:
         from bake import z
         uv = {k: tuple(round(v*8192) for v in z.ATLAS[k[5:]][1]) for k in tags}
     else:
         uv = {}
     return encode(name, mesh, packed_uv={**FINISHES, **uv}, emission=tags,
-                  visibility=SUIT_VISIBILITY if name == 'lfpv_santa_suit' else ())
+                  visibility=COACH_VISIBILITY if name == 'lfpv_sleigh' else ())
 
 
 def generate(folder):

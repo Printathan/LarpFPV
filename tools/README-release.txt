@@ -1,4 +1,4 @@
-LarpFPV v{VERSION} - Windows x64 for Vodka and Larp
+LarpFPV v{VERSION} - Windows x64 for Vodka, Larp and LMB
 
 This ZIP contains the Windows mod. For Linux, use the separate PengVIn ZIP.
 
@@ -16,9 +16,9 @@ The wing LED switch controls the Christmas lights. Set Motor sound volume
 to zero or Hear the drone from to Nowhere to silence the sleigh bells and
 all four Santa calls.
 
-Known issue on Windows and Linux
-Santa's body and arms can intermittently disappear in FPV. They can stay
-visible throughout the first flight and disappear on a later flight.
+Hold F2 to start a fresh flight. Santa and the sleigh stay visible after
+respawning. Contact with people and obstacles no longer knocks parts of
+the team out of place. The LED switch changes only the lights.
 
 FIRST WING FLIGHT
 Choose TBS Chupito (INAV) or TBS Mojito GT (INAV) under F4 > Fly > Aircraft.
@@ -82,11 +82,14 @@ If you have graphics trouble, close the game and set analog_gpu=0 under
 [settings] in mods\LarpFPV\larpfpv.ini. Restart the game. Set it to 2
 to restore the default. Keep analog.dll and fpvhost.dll from the same ZIP.
 
-VODKA OR LARP? Vodka is recommended: it runs the game at a higher frame rate, and on Larp the
-drone camera can stutter when the frame rate drops. LarpFPV is now tested mainly on Vodka;
-Larp still works but gets less thorough testing.
+INSTALL
+Close the game before copying files. The same Windows ZIP works with all three translators.
 
-INSTALL (close the game first; nothing in the game folder is changed)
+Larp More Better (LMB) v0.8.1 is compatible and flight-tested.
+Copy LarpFPV.dll and the entire LarpFPV folder from this ZIP's Larp\mods
+into the mods folder beside larp-launcher.exe. Launch with mods enabled.
+LMB loads the mod directly.
+
 On Larp, any of these works:
   A. Copy the "Larp" folder from this zip into the folder that holds your Larp folder
      (the one with series-x.cmd in it) and say yes to merging folders.
@@ -95,8 +98,8 @@ On Larp, any of these works:
      LarpFPV folder (keep everything inside it) into it. Your other mods stay as they are.
 
 On Vodka: copy LarpFPV.dll and the LarpFPV folder from this zip's Larp\mods folder into the
-"mods" folder beside vodka.exe (make that folder if it isn't there). The files are the same for
-both. Where this file says Larp\mods, read Vodka's mods folder.
+"mods" folder beside vodka.exe (make that folder if it isn't there).
+Where this guide says Larp\mods, use the mods folder for your translator.
 
 Updating from an earlier version: replace all the old files. Your settings in larpfpv.ini,
 your spots (spots.txt) and your radio setup (%APPDATA%\libfpv) are kept. larp_fpv.toml is
@@ -259,7 +262,7 @@ MOVING VEHICLES AND PEOPLE
 
 UNINSTALL
   Delete Larp\mods\LarpFPV.dll and the Larp\mods\LarpFPV folder.
-  With the game closed, you can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2.
+  With the game closed, you can also delete %LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v3.
 
 Settings and logs are kept in Larp\mods\LarpFPV. Your radio setup and Betaflight tune are
 shared with other libfpv games in %APPDATA%\libfpv.

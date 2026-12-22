@@ -17,24 +17,6 @@ pub const LUCIA: u64 = 0x6b13_b6b4_3f95_9856;
 const IK: (u64, usize) = (0x9031_1326_3cd8_863e, 0x04bd_7220);
 pub const LENGTH_MS: u32 = 60_000;
 const PHASE: (u64, usize) = (0x61d7_758c_9d8a_dfc7, 0x03c0_9840);
-const GRAVITY: (u64, usize) = (0x5ef7_c058_f312_48d7, 0x03c1_3b20);
-const COLLISION: (u64, usize) = (0xf6ba_c473_0990_7df6, 0x03c1_34d0);
-
-// Apply only to our gear. Dynamic objects can push the pilot or fall.
-pub fn prepare_prop(game: &Game<'_>, radio: ScriptHandle) -> bool {
-    if radio.is_none() || !checked(game, GRAVITY) || !checked(game, COLLISION) {
-        return false;
-    }
-    let mut args = Args::new();
-    args.handle(radio).bool(false);
-    // SAFETY: verified 1.0.2.1 SET_ENTITY_HAS_GRAVITY(handle, bool).
-    if unsafe { game.call_by_hash(GRAVITY.0, &args, 0) }.is_none() {
-        return false;
-    }
-    args.bool(false).bool(false);
-    // SAFETY: verified SET_ENTITY_COLLISION(handle, bool, bool, bool).
-    unsafe { game.call_by_hash(COLLISION.0, &args, 0) }.is_some()
-}
 
 pub fn supported(game: &Game<'_>) -> bool {
     [HAND, PLAY, STOP, PLAYING]

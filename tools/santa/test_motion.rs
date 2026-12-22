@@ -35,7 +35,18 @@ pub fn sleigh() {
         ..p
     }
     .sleigh());
-    assert_eq!(gait::COUNT, 54);
+    assert_eq!(gait::COUNT, 55);
+    assert_eq!(gait::mesh_for(gait::LIGHTS), 13);
+    assert_eq!(gait::mesh_for(gait::HEAD), 1);
+    for eyes in [false, true] {
+        for i in 0..gait::COUNT {
+            let lit = gait::visible(i, eyes, false);
+            let dark = gait::visible(i, eyes, true);
+            assert_eq!(lit != dark, i == gait::LIGHTS);
+            assert_eq!(lit, !(eyes && i == gait::HEAD));
+            assert!(gait::mesh_for(i) < 14); // main coach is never a switched part
+        }
+    }
     let straight = gait::stations(coach, Vec3::ZERO);
     assert!(
         gait::stations(coach, Vec3::new(f32::NAN, 0., 0.))[3]
@@ -66,6 +77,18 @@ pub fn sleigh() {
                 }
             }
             let poses = gait::poses(coach, a, 1., bend);
+            for (i, &pose) in poses.iter().enumerate() {
+                assert!(!gait::disturbed(pose, pose));
+                let mut bumped = pose;
+                bumped.at = pose.at + rows[0] * 0.02;
+                assert!(gait::disturbed(pose, bumped));
+                let mut twisted = pose;
+                twisted.rows[2] = rows[0];
+                assert!(gait::disturbed(pose, twisted));
+                if i < gait::FIRST_PAIR {
+                    assert_eq!(pose.at.distance(coach.at), 0.);
+                }
+            }
             let mut moving = p;
             moving.hubs[6] = 1.;
             moving.hubs[8..11].copy_from_slice(&[bend.x, bend.y, bend.z]);

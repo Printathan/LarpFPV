@@ -5,7 +5,9 @@ use zrox::Vec3;
 
 pub const ROWS: usize = 4;
 pub const PER_PAIR: usize = 9;
-pub const FIRST_PAIR: usize = 2; // coat and hands, head
+pub const HEAD: usize = 1;
+pub const LIGHTS: usize = 2;
+pub const FIRST_PAIR: usize = 3; // cargo, head, lamp string
 pub const FIRST_STRAP: usize = FIRST_PAIR + ROWS * PER_PAIR;
 pub const COUNT: usize = FIRST_STRAP + ROWS * 4;
 pub const EYE_ABOVE_CG: f32 = 0.84;
@@ -53,7 +55,9 @@ pub fn eye_pose(cg: Pose, axes: [f32; 9], tan: f32) -> Option<(Pose, f32)> {
 }
 
 pub fn mesh_for(i: usize) -> usize {
-    if i < FIRST_PAIR {
+    if i == LIGHTS {
+        13
+    } else if i < FIRST_PAIR {
         i
     } else if i < FIRST_STRAP {
         3 + (i - FIRST_PAIR) % PER_PAIR
@@ -62,6 +66,25 @@ pub fn mesh_for(i: usize) -> usize {
     } else {
         12
     }
+}
+
+/// The coach is always separate. Neither switch affects the other parts.
+pub fn visible(i: usize, eyes: bool, leds_off: bool) -> bool {
+    !(i == HEAD && eyes || i == LIGHTS && leds_off)
+}
+
+/// Compare before placing the next pose. Large world travel, a flight
+/// reset and normal gait changes cannot register as a hit this way.
+pub fn disturbed(previous: Pose, observed: Pose) -> bool {
+    let close = |a: Vec3, b: Vec3, limit: f32| {
+        let d = a - b;
+        d.dot(d) <= limit * limit
+    };
+    // The two unit axes also catch limbs twisting about a stationary
+    // joint. The longitudinal axis is intentionally stretched on traces.
+    !close(previous.at, observed.at, 0.012)
+        || !close(previous.rows[0], observed.rows[0], 0.025)
+        || !close(previous.rows[2], observed.rows[2], 0.025)
 }
 
 fn cross(a: Vec3, b: Vec3) -> Vec3 {

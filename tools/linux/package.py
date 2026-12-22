@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = "LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip"
+ARCHIVE = "LarpFPV-v0.17.0-Linux-PengVIn-x86_64.zip"
 BINARIES = ("liblarpfpv_pengvin.so", "libfpvhost.so", "libanalog.so", "libfpv.so",
             "wing/chupito.so", "wing/mojito.so")
 WING_LICENSES = ("INAV-AUTHORS", "INAV-LICENSE", "JSBSim-LGPL-2.1", "JSBSim-Expat",

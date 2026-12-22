@@ -103,9 +103,8 @@ impl UnlitBody {
         let index = match kind {
             Airframe::Chupito => UNLIT_INDEX,
             Airframe::MojitoGT => UNLIT_INDEX + 2,
-            Airframe::Sleigh => crate::spin_files::SANTA_INDEX + 13,
             _ => return false,
-        } + (complete && kind != Airframe::Sleigh) as usize;
+        } + complete as usize;
         let now = game.now_ms();
         if self.part.is_none() {
             if now < self.retry { return false; }

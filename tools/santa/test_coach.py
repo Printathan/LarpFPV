@@ -20,6 +20,7 @@ class Coach(unittest.TestCase):
         cls.body = pilot.body()
         cls.head = pilot.head()
         cls.shell = coach.build()
+        cls.cargo = coach.cargo()
         cls.lights = coach.lights()
 
     def test_sleigh_scale_and_seat(self):
@@ -37,26 +38,26 @@ class Coach(unittest.TestCase):
         eye = pilot.EYE
         self.assertEqual(eye, (0, 0, 1740))
         self.assertLess(min(dist(eye, p) for p in self.head.positions), 20)
-        for mesh in (self.shell, self.lights, self.body):
+        for mesh in (self.shell, self.lights, self.body, self.cargo):
             self.assertGreater(min(dist(eye, p) for p in mesh.positions), 130)
         for hand in pilot.FISTS:
             x, y, z = sub(hand, eye)
             self.assertTrue(8 < abs(degrees(atan2(x, y))) < 22)
             self.assertTrue(15 < degrees(atan2(-z, y)) < 32)
 
-    def test_suit_visibility_covers_one_tick_at_speed(self):
-        data = sleigh.bake('lfpv_santa_suit', self.body)
+    def test_coach_visibility_covers_one_tick_at_speed(self):
+        data = sleigh.bake('lfpv_sleigh', self.shell)
         # Both the outer bounds and every independently culled cluster
-        # must include the pilot's eye path through the next 50 ms.
-        path = [(x, y, 1.74+dz) for x in (-.25, .25) for dz in (-.30, .30)
-                for y in (0., 3.2)]
+        # must include the pilot's eye path through the next 70 ms.
+        path = [(x, y, 1.74+dz) for x in (-.55, .55) for dz in (-.60, .60)
+                for y in (0., 2.89, 5.04)]
         center = struct.unpack_from('<3f', data, 28)
         radius, = struct.unpack_from('<f', data, 40)
         lo, hi = (struct.unpack_from('<3f', data, at) for at in (44, 60))
         for p in path:
             self.assertTrue(all(a < b < c for a,b,c in zip(lo,p,hi)))
             self.assertLess(dist(p, center), radius)
-        start = 84 + len(self.body.positions)*20
+        start = 84 + len(self.shell.positions)*20
         count = struct.unpack_from('<I', data, start)[0] & 0x7fffffff
         self.assertGreater(count, 0)
         for i in range(count):
@@ -80,21 +81,27 @@ class Coach(unittest.TestCase):
             pin = (side*668, 1030, 515)
             self.assertTrue(inside(reins, pin))
 
+    def test_switch_cannot_remove_santa_or_reins(self):
+        reins = Mesh()
+        coach.reins(reins)
+        permanent = set(self.shell.positions)
+        self.assertTrue(permanent.issuperset(self.body.positions))
+        self.assertTrue(permanent.issuperset(reins.positions))
+        self.assertTrue(set(self.lights.positions).isdisjoint(self.body.positions))
+        self.assertFalse(any(tag.startswith('bulb_') for tag in self.shell.colors))
+
     def test_native_geometry_and_emitter_partition(self):
-        lit = Mesh()
-        lit.instance(self.shell)
-        lit.instance(self.lights)
-        start = len(self.shell.positions)
-        lit.colors[start:] = ['bulb_'+tag for tag in self.lights.colors]
-        self.assertTrue({'red', 'white', 'yellow', 'teal', 'blue'} <= set(self.lights.colors))
-        for name, m in [('lfpv_santa_suit', self.body), ('lfpv_santa_head', self.head),
-                        ('lfpv_sleigh_off', self.shell), ('lfpv_sleigh', lit)]:
+        start = next(i for i, tag in enumerate(self.lights.colors) if tag.startswith('bulb_'))
+        self.assertGreater(start, 0)
+        self.assertTrue({'bulb_'+c for c in ('red','white','yellow','teal','blue')} <= set(self.lights.colors))
+        for name, m in [('lfpv_santa_gifts', self.cargo), ('lfpv_santa_head', self.head),
+                        ('lfpv_sleigh_lights', self.lights), ('lfpv_sleigh', self.shell)]:
             with self.subTest(name=name):
                 blob = sleigh.bake(name, m)
                 pts, normals = decode_vertices(blob)
                 marker = struct.unpack_from('<4sII', blob, 84+len(pts)*20)
-                if m is lit:
-                    self.assertEqual(marker, (b'LIT1', start, len(self.lights.positions)))
+                if m is self.lights:
+                    self.assertEqual(marker, (b'LIT1', start, len(self.lights.positions)-start))
                 else:
                     self.assertNotEqual(marker[0], b'LIT1')
                 self.assertEqual(len(pts), len(m.positions))

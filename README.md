@@ -2,14 +2,14 @@
 
 Fly an FPV quad, a TBS Chupito, a TBS Mojito GT or Santa’s Sleigh through the city with your radio or a gamepad.
 
-## Download v0.16.0
+## Download v0.17.0
 
 Choose one player ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases).
 
 | Platform | Download | Menu | Fly or park |
 | --- | --- | --- | --- |
-| Windows x64 · [Larp](https://github.com/larpcity/larp) or [Vodka](https://github.com/skuza-oss/vodka) | `LarpFPV-v0.16.0-Windows-Larp-Vodka-x64.zip` | **F4** | **F2** |
-| Linux x86-64 · [PengVIn](linux/README.md) ABI 1.4 (experimental) | `LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip` | **Ctrl+4** | **Ctrl+2** |
+| Windows x64 · [Larp](https://github.com/larpcity/larp), [Vodka](https://github.com/skuza-oss/vodka) or [LMB](#install) | `LarpFPV-v0.17.0-Windows-Larp-Vodka-x64.zip` | **F4** | **F2** |
+| Linux x86-64 · [PengVIn](linux/README.md) ABI 1.4 (experimental) | `LarpFPV-v0.17.0-Linux-PengVIn-x86_64.zip` | **Ctrl+4** | **Ctrl+2** |
 
 Choose your aircraft in **Fly → Aircraft** while disarmed.
 Quads use Betaflight through [libfpv](https://github.com/hammerill/libfpv).
@@ -19,11 +19,17 @@ input setup, analog and digital video, and local flight recordings.
 For the experimental Linux build, see [LarpFPV on PengVIn](linux/README.md) for installation,
 testing and the **Ctrl+1** through **Ctrl+4** shortcuts. The function keys below describe Windows.
 
-## What's new in v0.16.0
+## What's new in v0.17.0
+
+- **Santa stays in the sleigh after a respawn.** Starting a fresh flight keeps Santa, the sleigh and the harness together. The LED switch changes only the Christmas lights.
+- **The team stays together after contact.** Bumping a pedestrian or clipping an obstacle no longer leaves legs or reins behind.
+- **Larp More Better (LMB) v0.8.1** is compatible and flight-tested. Use the same Windows ZIP as Larp and Vodka. See [Install](#install).
+
+### Also included
 
 - **Linux support** brings the same aircraft to PengVIn with SDL radio input, Vulkan analog video and native menu controls.
 - **Two editable itsFPV ERA 5-inch presets** use olive ITS 2306.5 1750 KV motors. The blue version weighs 600 g ready to fly. The red version carries an Osmo Nano on a red mount and weighs 680 g. Each saves its own tune.
-- **RadioMaster Boxer** returns to full size, with an updated two-handed grip for both pilots.
+- **RadioMaster Boxer** is full size, with an updated two-handed grip for both pilots.
 - **Santa’s Sleigh** puts you behind the reins of eight animated reindeer.
 
 ### Santa’s Sleigh
@@ -31,8 +37,6 @@ testing and the **Ctrl+1** through **Ctrl+4** shortcuts. The function keys below
 Choose **Santa's Sleigh** under **F4 → Fly → Aircraft** while disarmed. Leave at least 15 m of open ground ahead of the pilot for the sleigh and eight reindeer. Use the Mojito GT launch steps below. The sleigh has its own gentler rates and a separate **Santa's view (deg)** setting that starts at −9°.
 
 In FPV you look over Santa’s gloves and reins. Use yaw in Acro or Manual to steer left and right without banking. Press **Ctrl+F1** to watch the lead pair pull the team into each turn. The wing LED switch controls the Christmas lights. Bells jingle while airborne and soften when Santa speaks. Set **Motor sound volume** to zero or **Hear the drone from** to **Nowhere** to silence both.
-
-**Known issue on Windows and Linux.** Santa's body and arms can intermittently disappear in FPV. They can stay visible throughout the first flight and disappear on a later flight.
 
 ### First wing flight
 
@@ -43,7 +47,7 @@ In FPV you look over Santa’s gloves and reins. Use yaw in Acro or Manual to st
 
 A fast skid can last longer than three seconds. The flight ends in place after three seconds below 1 m/s relative to a surface while touching it, or three seconds pinned against an obstacle. Flying clear cancels the timer. Hold **F2** to reset immediately.
 
-Choose **F4 → Fly → Wing switches and navigation → LED switch** to assign a spare AUX switch. High turns the strips on and low turns them off. The assignment applies to both wings.
+Choose **F4 → Fly → Wing switches and navigation → LED switch** to assign a spare AUX switch. High turns the strips on and low turns them off. The assignment applies to both wings and the sleigh.
 
 See the [wing guide](fpvhost/wing/README.md) for radio assignments, OSD settings, tuning, wind and how the simulation works.
 
@@ -55,7 +59,8 @@ For source builds, follow the [build instructions](#building).
 
 1. Download the Windows player ZIP from [Releases](https://github.com/Printathan/LarpFPV/releases).
 2. Close the game.
-3. Copy the mod in:
+3. Copy the mod to your translator's folder.
+   - **Larp More Better (LMB) v0.8.1** was tested with the standard Windows package. Copy both `LarpFPV.dll` and the `LarpFPV` folder from the ZIP's `Larp\mods` into `mods` beside `larp-launcher.exe`. LMB loads them directly. Start the game with mods enabled.
    - **Vodka:** open the zip's `Larp\mods` folder and copy `LarpFPV.dll` and the `LarpFPV` folder into
      the `mods` folder next to `vodka.exe` (make that folder if it isn't there).
    - **Larp:** copy the `Larp` folder from the zip next to your own `Larp` folder (the one with
@@ -66,7 +71,7 @@ When upgrading, merge the folders and replace all files included in the ZIP. Kee
 
 To uninstall, delete `LarpFPV.dll` and the `LarpFPV` folder from `mods`.
 
-To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Older builds use separate folders.
+To clear the generated models, close the game and delete `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v3`. Older builds use separate folders.
 
 ## Native quads and outside views
 
@@ -126,7 +131,7 @@ since a gamepad's throttle stick springs back to the middle.
 
 ### Good to know
 
-- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two optional [ERA tuning profiles](tools/era/), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/), [Santa's Sleigh](tools/santa/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v2`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
+- **Native models** include a [CC0 freestyle quad](tools/quad/README.md), two optional [ERA tuning profiles](tools/era/), two [original whoops](tools/whoops/README.md), the [Chupito](tools/chupito/), the [Mojito GT](tools/mojito/), [Santa's Sleigh](tools/santa/) and [original pilot gear](tools/pilot/README.md). The loader reads your 1.0.2.1 installation and assembles private resources in `%LOCALAPPDATA%\Printathan\QuadCache\1021-sleigh-era-v3`. Keep this cache local. Check `LarpFPV.log` if the stock model remains visible. No game or translator files are changed.
 - **Pick your quad** in F4 > Drone: 5" freestyle and racing quads, whoops like the BetaFPV Air65, and
   more. A heavy 5" hits harder than a whoop.
 - **New to FPV?** Stay in Angle mode and pick the Beginner rates in F4 > Fly.
@@ -183,7 +188,7 @@ Everything below is for changing how LarpFPV behaves or working on its code.
 ### Installed files
 
 ```
-mods\LarpFPV.dll                     loader, picked up by Larp or Vodka
+mods\LarpFPV.dll                     loader, picked up by Larp, Vodka or LMB
 mods\LarpFPV\analog.dll              analog video receiver
 mods\LarpFPV\fpvhost.dll             runs libfpv, camera, sound, the F4 window
 mods\LarpFPV\libfpv.dll              the simulator and Betaflight SITL
@@ -290,7 +295,7 @@ only. [tools/zdr/README.md](tools/zdr/README.md) has the whole route.
 
 | Part | Folder | What it does |
 | --- | --- | --- |
-| `LarpFPV.dll` | `loader/` | Loaded by Larp or Vodka from `mods`; links the Z-ROX mod into the game |
+| `LarpFPV.dll` | `loader/` | Loads the Z-ROX mod from the Larp, Vodka or LMB mods folder |
 | `larp_fpv.dll` | `mod/` | Rust, inside the game: collision probes, flight keys, overlay (OSD, props, video look), input blocking, pedestrians (`peds.rs`) |
 | `osd.gfx` | `mod/movie/` | The overlay movie (Haxe, built into `larp_fpv.dll`) |
 | `fpvhost.dll` | `fpvhost/` | C: runs libfpv on its own thread (1 kHz while flying), writes the game camera, plays sound, draws the F4 window (`ui.c`), owns `larpfpv.ini` |
@@ -345,7 +350,7 @@ comment in `env.ps1`).
    camera at different frame rates, near obstacles and through interruptions.
    Build `fpvhost/replay_test.c` the same way to record a synthetic flight and check the replay
    controls, paused live pose, restart and parking. Optional `.fpvrec` paths exercise more flights.
-5. Run `tools\package.ps1 -Version 0.16.0` to build the Windows player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
+5. Run `tools\package.ps1 -Version 0.17.0` to build the Windows player ZIP. The release also includes a separate source ZIP with the simulation libraries, patch series and rebuild instructions.
 
 F5 to F10 belong to Larp and Vodka; don't bind mod keys there.
 
