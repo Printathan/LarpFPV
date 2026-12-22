@@ -1,12 +1,12 @@
 # LarpFPV for PengVIn
 
-Download **LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip** from [Releases](https://github.com/Printathan/LarpFPV/releases). Linux support is experimental. The mod uses the native [PengVIn mod interface](https://git.gtahub.st/joshdude/PengVIn/src/branch/main/mods/mods.md), ABI 1.4. It expects the same stock 1.0.2.1 game build as the Windows mod. No changes to the launcher, translator, game executable or archives are needed.
+Download **LarpFPV-v0.17.0-Linux-PengVIn-x86_64.zip** from [Releases](https://github.com/Printathan/LarpFPV/releases). Linux support is experimental. The mod uses the native [PengVIn mod interface](https://git.gtahub.st/joshdude/PengVIn/src/branch/main/mods/mods.md), ABI 1.4. It expects the same stock 1.0.2.1 game build as the Windows mod. No changes to the launcher, translator, game executable or archives are needed.
 
-## New aircraft in v0.16.0
+## Santa’s Sleigh and the itsFPV ERA presets
 
 Choose **Santa's Sleigh** in **Ctrl+4 → Fly → Aircraft**. Leave 15 m clear ahead, arm at idle and raise the throttle past 30%. Press **Ctrl+F1** for chase view. Motor volume and the audio off setting also control Santa's bells and voice. The sleigh uses the Mojito GT flight module.
 
-**Known issue.** Santa's body and arms can intermittently disappear in FPV on both Linux and Windows. They can be visible throughout the first flight and disappear on a later flight.
+In v0.17.0, the sleigh keeps its model and harness when you respawn. The light switch controls only the Christmas lights. The reindeer, legs and reins stay together after bumps. These fixes are shared with Windows, where they were flight-tested. In-game confirmation on PengVIn is still pending.
 
 The two editable **itsFPV ERA** presets have separate tuning profiles. The blue cage is the 600 g quad. The red cage marks the 680 g version with an Osmo Nano.
 
@@ -79,4 +79,4 @@ python3 tools/linux/build.py --sdk ../PengVIn --test -j 4
 
 The builder checks the SDK digest, the SHA-256 of the [v0.15.0 source snapshot](https://github.com/Printathan/LarpFPV/releases/tag/v0.15.0) and Cargo's lockfile. The snapshot supplies upstream inputs. All mod changes and patches come from this tree. Pass `--source-zip /path/to/LarpFPV-source-v0.15.0.zip` to reuse a copy. Cargo requires its locked crates or access to crates.io. Use `--prepare-only` to check the inputs or `--test-vulkan` to add GPU tests. After modifying patches, use a fresh `--build` directory.
 
-The builder creates `dist/LarpFPV-v0.16.0-Linux-PengVIn-x86_64.zip` and its SHA-256 file. It never deploys to the game. The build includes libfpv 1.8.0, INAV 9.0.1 and JSBSim 1.2.3. To relink a modified JSBSim, edit the prepared sources in `build/linux/sim/src/jsbsim` and repeat the build. Keep the corresponding source, notices and relinking materials together for any distribution.
+The builder creates `dist/LarpFPV-v0.17.0-Linux-PengVIn-x86_64.zip` and its SHA-256 file. It never deploys to the game. The build includes libfpv 1.8.0, INAV 9.0.1 and JSBSim 1.2.3. To relink a modified JSBSim, edit the prepared sources in `build/linux/sim/src/jsbsim` and repeat the build. Keep the corresponding source, notices and relinking materials together for any distribution.

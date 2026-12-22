@@ -29,6 +29,26 @@ use zrox_rt::layout::game as g;
 /// prop_am_ld_bj_drone_dzy_01a: about 29 x 20 x 6 cm, its origin at the bottom of the body.
 pub const HASH: u64 = 0x755e_adb3_8914_2843;
 
+/// Only for our own render props, after checking the slot and model. Pilot
+/// gear follows bones and the sleigh has a single simulated collision rig.
+pub(crate) fn prepare_prop(game: &Game<'_>, handle: ScriptHandle) -> bool {
+    use crate::gear::checked;
+    const GRAVITY: (u64, usize) = (0x5ef7_c058_f312_48d7, 0x03c1_3b20);
+    const COLLISION: (u64, usize) = (0xf6ba_c473_0990_7df6, 0x03c1_34d0);
+    if handle.is_none() || !checked(game, GRAVITY) || !checked(game, COLLISION) {
+        return false;
+    }
+    let mut args = zrox::commands::Args::new();
+    args.handle(handle).bool(false);
+    // SAFETY: verified 1.0.2.1 SET_ENTITY_HAS_GRAVITY(handle, bool).
+    if unsafe { game.call_by_hash(GRAVITY.0, &args, 0) }.is_none() {
+        return false;
+    }
+    args.bool(false).bool(false);
+    // SAFETY: verified SET_ENTITY_COLLISION(handle, bool, bool, bool).
+    unsafe { game.call_by_hash(COLLISION.0, &args, 0) }.is_some()
+}
+
 fn complete_hash(kind: Airframe) -> u64 {
     kind.meshes().map_or(HASH, |files| crate::spin_files::FILES[files.end - 1].1)
 }
@@ -204,6 +224,16 @@ impl Model {
     /// Held F2 starts a fresh simulation. Keep only the render objects. The
     /// usual live geometry and preset check will replace a mismatched model.
     pub fn relaunch(&mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3]) -> bool {
+        if self.kind == Airframe::Sleigh {
+            // Keep the live coach and its harness together across the camera
+            // handoff. The provisional quad centre would bury the runners.
+            // Wait for the new sleigh pose before moving any of the props.
+            if self.spin.replay_rate.is_some() || !self.alive() { return false; }
+            self.team.relaunch(game.now_ms());
+            self.hidden = None;
+            zrox::log!("sleigh: fresh flight retaining coach slot={} and harness", self.slot);
+            return true;
+        }
         // The single complete whoop can also be the only object the game
         // accepted. Reuse it even when none of the animated parts fit.
         if !self.reflective_whoop() { return false; }
@@ -216,11 +246,12 @@ impl Model {
 
     pub fn place_flight(
         &mut self, game: &Game<'_>, at: Vec3, rows: [Vec3; 3], fpv: Option<zrox::Camera>,
-        b: &crate::bridge::Bridge, outside: bool, paused: bool,
+        b: &crate::bridge::Bridge, outside: bool, paused: bool, geometry: Option<crate::bridge::Props>,
     ) -> bool {
         if !self.alive() { return false; }
         if self.kind == Airframe::Sleigh {
-            return self.place_sleigh(game, at, rows, b.props(), !outside, true);
+            // Use the same host sample as the eye camera, including its switches.
+            return self.place_sleigh(game, at, rows, geometry, !outside, true);
         }
         // A wing spans both sides of the lens. Always hide the native objects
         // in the goggles and keep the real CG for outside and parked poses.
@@ -316,10 +347,19 @@ impl Model {
                 self.team.phase = phase.clamp(0., 1.);
             }
         }
-        if !self.place_body(game, at, rows, !draw) { return false; }
+        if !self.alive() { return false; }
+        let coach = gait::Pose { at: at - rows[2] * self.drop_m, rows };
+        if !coach.at.is_finite() || !rows.iter().all(|v| v.is_finite()) { return true; }
+        // This shell includes Santa, hands and reins. Only a separate
+        // string of bulbs changes visibility with the LED switch.
+        let recorded = self.spin.replay_rate.is_some();
+        if self.team.place_coach(game, self.obj, coach, draw, recorded) {
+            self.hidden = None;
+        }
+        self.drawn = self.team.coach_ready();
+        self.set_hidden(game, !draw);
         if draw {
-            self.team.place(game, at - rows[2] * self.drop_m, rows,
-                self.spin.replay_rate.is_some(), eyes);
+            self.team.place(game, coach, recorded, eyes, self.leds_off);
         } else {
             self.team.hide(game);
         }

@@ -604,8 +604,7 @@ fn take_off(game: &Game<'_>) -> Result<()> {
     b.set_game_running(false);
     b.spawn(spawn, yaw, ground);
     b.attach_camera(object);
-    // Avoid destroying a complete whoop and creating a temporary stock drone
-    // in the same tick that switches cameras and replaces the physics body.
+    // Keep reusable render objects across the camera and physics handoff.
     let rows = zrox_rt::math::basis(yaw);
     let enabled = b.drone_model() != 0;
     let model = parked_model().take().and_then(|mut m| {
@@ -855,9 +854,14 @@ fn keep_flying(game: &Game<'_>, paused: bool, probe_kind: &mut Airframe) -> Opti
         }
     }
     if let Some(m) = f.model.as_mut() {
-        // Until fpvhost has handled the spawn the prop stays where it was created; a non-finite
-        // rotation would write NaN rows into the live prop: skip this tick.
-        if b.idle() && rotation.iter().all(|v| v.is_finite()) && !m.place_flight(game, drone, model::rows(rotation), fpv_view.then_some(f.camera), b, f.outside, paused) {
+        // The host can finish spawning mid-tick, after we read the placeholder
+        // position. Move a retained sleigh only with a confirmed flight sample.
+        let ready = m.kind != Airframe::Sleigh || (idle && f.kind == Airframe::Sleigh
+            && geometry.as_ref().is_some_and(bridge::Props::sleigh));
+        if ready && b.idle() && rotation.iter().all(|v| v.is_finite())
+            && !m.place_flight(game, drone, model::rows(rotation), fpv_view.then_some(f.camera),
+                b, f.outside, paused, geometry)
+        {
             f.model = None;
             f.next_model_check = now;
             zrox::log!("larp-fpv: drone model: the game removed it; flying on without it");

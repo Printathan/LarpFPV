@@ -1,4 +1,4 @@
-pub const CACHE: &str = r"Printathan\QuadCache\1021-sleigh-era-v2";
+pub const CACHE: &str = r"Printathan\QuadCache\1021-sleigh-era-v3";
 pub fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()
@@ -308,11 +308,11 @@ pub const FILES: [(&str, u64, u32, usize, u32); 64] = [
         0xf2d1ddad,
     ),
     (
-        "lfpv_santa_suit.zdr",
-        0xe7eedb2b9115a51f,
-        0xb4f128ce,
-        621152,
-        0x198a8092,
+        "lfpv_santa_gifts.zdr",
+        0x6c551237e7116f2a,
+        0xe3831cef,
+        359008,
+        0x5a6eb41a,
     ),
     (
         "lfpv_santa_head.zdr",
@@ -399,18 +399,18 @@ pub const FILES: [(&str, u64, u32, usize, u32); 64] = [
         0xdf67d9ae,
     ),
     (
-        "lfpv_sleigh_off.zdr",
-        0xcb5bbcc993f94d9f,
-        0xcfa92c30,
-        1210976,
-        0x00fb19fa,
+        "lfpv_sleigh_lights.zdr",
+        0x932a9ce04278f5fa,
+        0x51537d74,
+        333184,
+        0x53d9f18b,
     ),
     (
         "lfpv_sleigh.zdr",
         0x006677085294b8ec,
         0x34071ab4,
-        1381760,
-        0x17d980ff,
+        1342048,
+        0x774a7198,
     ),
     (
         "lfpv_era_frame.zdr",
@@ -459,6 +459,6 @@ pub const FILES: [(&str, u64, u32, usize, u32); 64] = [
         0x8160fd9bd1e3a7ef,
         0xf9e606c4,
         851984,
-        0x5e316cab,
+        0x87bce5d3,
     ),
 ];

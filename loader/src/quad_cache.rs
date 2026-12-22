@@ -57,7 +57,7 @@ const DIGESTS: [&str; 64] = [
     "1f11aeddc1ea60dc9fe5cbcd6da6c3c8a0fc4c78548cfbf2ac1ecc774f99e361",
     "81081fe278af384e52877fd8c2594024acc096e45af917d8dae21296d4a281f7",
     "4fb33b88dc07764877f6149dbf270305344aec08c3f035509c6210500c35ba1b",
-    "cc436af77d7499430d18aa79edf2a7195c48a1d1f112309b0a9b7693831507a5",
+    "00ae175c43b9977f94044215ab72f3ccd46f03535c9c88d1cb671caddacde2c0",
     "30eb49fd30ea95130015bd2f69d013b86859f8ed225f49229de24562af7390fb",
     "2e2635072d7113a8acc70537a59d641059155773a1b1d3fe3aa68aeefa342f83",
     "c942bd0bec6059a26a26c25dd721462cbcef1bed3e7e03f9d3cf6f326f3551fe",
@@ -70,15 +70,15 @@ const DIGESTS: [&str; 64] = [
     "b4007773ddec3cdbafaf3386f8bc756ef5c6eca21b6a2eaab24b3b7bcec44dbb",
     "1ff36c44528426706fa689aa607e02c2573cd6632414e50b6c1d6e515bbe1534",
     "7736109b9f1ed1e4e5ee7982191601db645007ebbf9e8421a418c4fa1447d824",
-    "1aefb04cfb7844308aaae767ba83c8726bf3c2e6fcc69cfe03ed95a86aea5adf",
-    "7134927955f4b4152d7c21542512e1fc0ab9f354267eaec3a56e2cb30da5bbc5",
+    "d8fa0044ead40fa2690929f61d0d3cb9ef6810c00ece63dd42dfac8491c890e3",
+    "d085fac0336fc3a86df924d053dee96707b661f0a5a5a3725367dfd0bdae8628",
     "d1471456d98075f2f13693511a9b16163f655ec63a74fe7c5f7267df1d67d847",
     "b1c0f518104097122b35fb60f34b3922279e322592ea76685ee984668d256a2e",
     "9862dc0e7f0e0b6ef70160e11994be779dbcdf9d55fe8d8bbd02db3a455813cc",
     "f8e69fb701fe30edcce1c58abc73153f2204ae146d55ec39629b272fd7354188",
     "72bdd71c83b6a09b16c0e8f2fedecac92d0cdfcd9206fe55a06a109bab5991f9",
     "7207d339e8b3cfbfcbf9481b80ed69a15fc026bcfa792bb861398dee470a4d09",
-    "bac3a1568cc81e072b06492f4002262c2a2098a8f9ffd2676da6b8e59cf27873",
+    "73f136f2ec8095898d9612280b9bbd21c5cb759ac977f1b7ade93a6a274b3754",
 ];
 fn verified(i: usize, data: &[u8]) -> bool {
     format!("{:x}", Sha256::digest(data)) == DIGESTS[i]
@@ -253,8 +253,8 @@ const MESHES: [(&[u8], u64); 63] = [
         0x8fcc7e6853d03d00,
     ),
     (
-        include_bytes!("../quad/lfpv_santa_suit.mesh"),
-        0x5e3caf804fdd5700,
+        include_bytes!("../quad/lfpv_santa_gifts.mesh"),
+        0xe01933992bdf5900,
     ),
     (
         include_bytes!("../quad/lfpv_santa_head.mesh"),
@@ -305,12 +305,12 @@ const MESHES: [(&[u8], u64); 63] = [
         0xfe50e2cc594d4a00,
     ),
     (
-        include_bytes!("../quad/lfpv_sleigh_off.mesh"),
-        0x46974a7b3d4e3700,
+        include_bytes!("../quad/lfpv_sleigh_lights.mesh"),
+        0x4af53f4862631e00,
     ),
     (
         include_bytes!("../quad/lfpv_sleigh.mesh"),
-        0xe7427aa3bd5b7000,
+        0xa7f7ecd5d7ae9f00,
     ),
     (
         include_bytes!("../quad/lfpv_era_frame.mesh"),

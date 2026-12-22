@@ -106,7 +106,7 @@ impl Prop {
         Ok(h)
     }
     fn prepare(&mut self, game: &Game<'_>) -> Step {
-        if !pose::prepare_prop(game, self.handle()?) {
+        if !model::prepare_prop(game, self.handle()?) {
             return Err("gear physics unavailable");
         }
         self.visible = None;

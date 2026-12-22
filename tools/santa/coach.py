@@ -341,7 +341,7 @@ def lantern(m, lit, base, front):
     oval(m, (x, y, z+222), (19, 19, 21), GOLD, 9, 5)
 
 
-def string(m, lit, path, spacing, seed, down):
+def string(m, sockets, lit, path, spacing, seed, down):
     colors = ('red', 'white', 'teal', 'yellow', 'blue', 'white')
     sweep(m, path, 7, 'dark', 6)
     count = seed
@@ -351,7 +351,7 @@ def string(m, lit, path, spacing, seed, down):
         length = hypot(*v)
         while distance <= length:
             p = add(a, mul(v, distance/length))
-            sweep(m, [p, add(p, mul(down, 17))], 11, LEATHER, 6)
+            sweep(sockets, [p, add(p, mul(down, 17))], 11, LEATHER, 6)
             # Small classic pear bulbs, bright cores over dark wire.
             lit.lathe(add(p, mul(down, 11)), [(8, 0), (14, 12), (13, 25), (5, 38)],
                       colors[count % len(colors)], 7, down)
@@ -361,7 +361,7 @@ def string(m, lit, path, spacing, seed, down):
 
 
 def illuminate():
-    hard, lit = Mesh(), Mesh()
+    hard, sockets, lit = Mesh(), Mesh(), Mesh()
     for s in (-1, 1):
         lantern(hard, lit, (s*646, 1115, 1161), True)
         lantern(hard, lit, (s*540, -1698, 848), False)
@@ -372,7 +372,7 @@ def illuminate():
             if not i % 8 or i == len(PROFILE)-1:
                 sweep(hard, [(s*(x-39), y, z), side[-1]], 7, LEATHER, 7)
                 oval(hard, side[-1], (11, 11, 11), GOLD, 7, 4)
-        string(hard, lit, side, 113, s, unit((s*.35, 0, -1)))
+        string(hard, sockets, lit, side, 113, s, unit((s*.35, 0, -1)))
         sweep(hard, [side[0], (s*665, -1740, 1320), (s*600, -1740, 1321)],
               7, 'dark', 6)
         sweep(hard, [side[-1], (s*665, 1174, 1111), (s*600, 1177, 1116)],
@@ -381,23 +381,35 @@ def illuminate():
         y = 1177 if f > 0 else -1740
         z = 1116 if f > 0 else 1321
         arc = [(x, y, z-51*(1-cos(pi*x/300))) for x in range(-600, 601, 50)]
-        string(hard, lit, arc, 100, f+1, unit((0, f*.45, -1)))
+        string(hard, sockets, lit, arc, 100, f+1, unit((0, f*.45, -1)))
         sweep(hard, [(0, y, z), (0, y-f*33, z+31)], 8, LEATHER, 7)
         oval(hard, (0, y, z), (12, 12, 12), GOLD, 8, 4)
     # The strand inside the dash is visible from the driver's seat.
     path = [(x, 1093, 1154-20*(1-cos(x*pi/260))) for x in range(-520, 521, 40)]
-    string(hard, lit, path, 93, 2, unit((0, -1, -.44)))
-    return hard, lit
+    string(hard, sockets, lit, path, 93, 2, unit((0, -1, -.44)))
+    return hard, sockets, lit
 
 
 def build():
-    m = Mesh()
-    for fn in (sides, ornament, runners, bench, gifts, reins):
+    # The gloves and their contact points must survive every lighting change.
+    # Split the cargo out to stay under the 16-bit triangle limit.
+    m = pilot.body()
+    for fn in (sides, ornament, runners, bench, reins):
         fn(m)
     m.instance(illuminate()[0])
     return m
 
 
+def cargo():
+    m = Mesh()
+    gifts(m)
+    return m
+
+
 def lights():
-    # Appended last so the emitter occupies a single contiguous vertex span.
-    return illuminate()[1]
+    # The two-material lamp object has its own non-emissive socket geometry.
+    # Wires and lantern housings stay attached to the permanent coach.
+    _, sockets, bulbs = illuminate()
+    bulbs.colors = ['bulb_'+tag for tag in bulbs.colors]
+    sockets.instance(bulbs)
+    return sockets
